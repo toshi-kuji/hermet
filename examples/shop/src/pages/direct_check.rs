@@ -1,6 +1,6 @@
 //! Check pages: a page's `load` function passed to `Page::at` as it is, with no `PageBody` (2026-11-25).
 //! Their view is a whole document of its own (not the shop's layout), which is what a directly registered `load` must
-//! return. tests/direct.cjs checks them in a running Worker: a `None` is a 404, and a `load` that takes a context with
+//! return. tests/direct.mjs checks them in a running Worker: a `None` is a 404, and a `load` that takes a context with
 //! `member()` is rendered once per member type behind `only_for`.
 //! `with_island` has a Server Island wired in its template (`islands { … }`; prototype, 2026-11-26): the manifest still
 //! gets only the `load`, and the Island comes with the view.
@@ -134,7 +134,7 @@ async fn island_with_context(ctx: context::ServerIsland) -> Result<ContextCheck>
     let who = ctx
         .session()
         .map_or("guest".to_string(), |s| s.member.name().to_string());
-    // A cookie of the request, read through the context (tests/direct.cjs sends `check=on`)
+    // A cookie of the request, read through the context (tests/direct.mjs sends `check=on`)
     let cookie = ctx.cookie("check").unwrap_or_else(|| "none".to_string());
     // `ctx.shared()` is made once, on the first call, and every later call in this Island gives the same value
     let shared = if std::ptr::eq(ctx.shared(), ctx.shared()) {
@@ -152,7 +152,7 @@ async fn island_with_context(ctx: context::ServerIsland) -> Result<ContextCheck>
 }
 
 async fn island_with_query(ctx: context::ServerIslandWithQuery) -> Result<Option<ContextCheck>> {
-    // Only the declared name (`sort`) is in the query: tests/direct.cjs also sends `utm_source`, which must not arrive
+    // Only the declared name (`sort`) is in the query: tests/direct.mjs also sends `utm_source`, which must not arrive
     let undeclared = ctx.query().get("utm_source").unwrap_or("none");
     Ok(ctx.query().get("sort").map(|sort| ContextCheck {
         check: "context-query",

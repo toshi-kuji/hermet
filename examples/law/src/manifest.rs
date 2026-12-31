@@ -55,11 +55,11 @@ pub fn app() -> App {
                 .cache(Cache::Ttl(LAW_TTL))
                 .tags(|_| vec!["laws".to_string()]),
         )
-        // Routes for checks (tests/text.cjs). Even when the {name} public text is registered before the fixed paths at the same depth,
+        // Routes for checks (tests/text.mjs). Even when the {name} public text is registered before the fixed paths at the same depth,
         // the fixed paths (the page and the XML) win (fixed on 2026-11-19 after review feedback)
         .api(Api::get(bundled("/checks/{name}"), feeds::route_check).until_deploy())
         .page(Page::at("/checks/route-page", pages::route_check::page()).until_deploy())
-        // XML for checks (it deliberately contains a <script>; tests/text.cjs)
+        // XML for checks (it deliberately contains a <script>; tests/text.mjs)
         .api(Api::get(bundled("/checks/xml-script.xml"), feeds::xml_script_check).until_deploy())
         .form(Form::at(LOGIN_PATH, api::auth::login))
         .form(Form::at("/logout", api::auth::logout))
@@ -92,7 +92,7 @@ pub fn app() -> App {
             Verify::stripe(api::billing::SECRET),
             api::billing::subscription_changed_per_user,
         ))
-        // Entry point for checks: a webhook whose secret is not set rejects everything with 500 (tests/webhook.cjs)
+        // Entry point for checks: a webhook whose secret is not set rejects everything with 500 (tests/webhook.mjs)
         .webhook(Webhook::at(
             "/webhooks/unset",
             Verify::stripe("DEMO_WEBHOOK_SECRET_UNSET"),
@@ -117,19 +117,19 @@ pub fn app() -> App {
                 .tags(law_tags)
                 .not_found_ttl(60),
         )
-        // For checks: the same audio with a Shared Renderer TTL of 120 seconds. Shows the browser max-age shrinking to match the time left in the Shared Renderer cache (tests/audio-shared.cjs)
+        // For checks: the same audio with a Shared Renderer TTL of 120 seconds. Shows the browser max-age shrinking to match the time left in the Shared Renderer cache (tests/audio-shared.mjs)
         .api(
             Api::get(shared("/checks/audio-ttl/{slug}/{num}"), api::audio::shared)
                 .cache(Cache::Ttl(120)),
         )
-        // For checks: a public entry point that returns a key outside the declared location (shared/). Shows Hermet returning 500 without reading it (tests/audio-shared.cjs)
+        // For checks: a public entry point that returns a key outside the declared location (shared/). Shows Hermet returning 500 without reading it (tests/audio-shared.mjs)
         .api(Api::get(shared("/checks/audio-outside"), api::audio::outside).cache(Cache::Ttl(60)))
         // Per-user files: article read-aloud (members only; the session is checked on every Range request; plan 12.1, D32 stage 3)
         .api(Api::get(
             only_for([READER], "/audio/{slug}/{num}"),
             api::audio::article,
         ))
-        // Entry point for checks: guests cannot get it even without only_for (tests/audio.cjs)
+        // Entry point for checks: guests cannot get it even without only_for (tests/audio.mjs)
         .api(Api::get(
             logged_in("/checks/private-default"),
             api::audio::private_default,
@@ -139,7 +139,7 @@ pub fn app() -> App {
     local_checks(app)
 }
 
-/// For checks: a name registered only in .or() cannot be read from Bindings either (tests/webhook-or-only.cjs).
+/// For checks: a name registered only in .or() cannot be read from Bindings either (tests/webhook-or-only.mjs).
 /// Registered only in the Worker for local tests (feature local-checks). Production builds do not include this route
 #[cfg(feature = "local-checks")]
 fn local_checks(app: App) -> App {

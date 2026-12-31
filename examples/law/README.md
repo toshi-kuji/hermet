@@ -38,16 +38,16 @@ Fetch the XML of the revision currently in force from the e-Gov Law API v2 and c
 curl -s "https://laws.e-gov.go.jp/api/2/law_revisions/%E6%98%AD%E5%92%8C%E4%BA%8C%E5%8D%81%E4%B8%80%E5%B9%B4%E6%86%B2%E6%B3%95?response_format=json"
 # The XML of the text
 curl -s "https://laws.e-gov.go.jp/api/2/law_data/321CONSTITUTION_19470503_000000000000000?response_format=xml&law_full_text_format=xml" -o kenpo.xml
-node tools/egov-to-sql.cjs kenpo 1 kenpo.xml > db/law-kenpo.sql
+node tools/egov-to-sql.mjs kenpo 1 kenpo.xml > db/law-kenpo.sql
 ```
 
 `db/law-kenpo.sql` is checked into the repository.
 
-As an example of a large statute, you can also load the Civil Code (1,173 articles, 192 table-of-contents entries, five levels of parts, chapters, sections, subsections, and divisions; used by `tests/law-big.cjs`). Its SQL is about 1.4 MB, so it is not in the repository; generate it from a specific revision.
+As an example of a large statute, you can also load the Civil Code (1,173 articles, 192 table-of-contents entries, five levels of parts, chapters, sections, subsections, and divisions; used by `tests/law-big.mjs`). Its SQL is about 1.4 MB, so it is not in the repository; generate it from a specific revision.
 
 ```sh
 curl -s "https://laws.e-gov.go.jp/api/2/law_data/129AC0000000089_20260624_508AC0000000045?response_format=xml&law_full_text_format=xml" -o minpo.xml
-node tools/egov-to-sql.cjs minpo 2 minpo.xml > minpo.sql
+node tools/egov-to-sql.mjs minpo 2 minpo.xml > minpo.sql
 hermet dev d1 DB --file minpo.sql      # into the local database of the running hermet dev
 ```
 
@@ -63,8 +63,8 @@ sh tools/fonts.sh     # puts the serif fonts in assets/fonts/ (fetched from the 
 hermet dev --port 8789                      # builds, applies db/migrations/DB/ to the local database, and serves with workerd alone
 # in another terminal, in this folder:
 hermet dev d1 DB --file db/law-kenpo.sql    # the statute's data (all of the file, or none of it)
-hermet dev r2 AUDIO put kenpo/1.mp3 --path kenpo-1.mp3 --content-type audio/mpeg          # the read-aloud of tests/audio.cjs
-hermet dev r2 AUDIO put shared/kenpo/1.mp3 --path kenpo-1.mp3 --content-type audio/mpeg   # the public one of tests/audio-shared.cjs
+hermet dev r2 AUDIO put kenpo/1.mp3 --path kenpo-1.mp3 --content-type audio/mpeg          # the read-aloud of tests/audio.mjs
+hermet dev r2 AUDIO put shared/kenpo/1.mp3 --path kenpo-1.mp3 --content-type audio/mpeg   # the public one of tests/audio-shared.mjs
 ```
 
 Neither Node.js nor Wrangler is needed to run it (the tests are Node.js scripts). The local D1, KV and R2 stay in `.hermet/dev/default/state`; `hermet dev --fresh` empties them.
@@ -72,15 +72,15 @@ Neither Node.js nor Wrangler is needed to run it (the tests are Node.js scripts)
 Open `http://127.0.0.1:8789/laws`. Tests (require Playwright):
 
 ```sh
-node tests/law.cjs                 # list → table of contents → article, log in and return, favorites, no user name in the shared HTML, CSP
-node tests/islands.cjs             # each page's Server Islands once (an article: header and favorite; the contents: header and my-favorites)
-node tests/law-big.cjs             # with the Civil Code loaded: five-level table of contents, branch numbers, deleted ranges, columns, sub-items, ruby, sitemap, size and timing
-node tests/fonts.cjs               # opens pages with no browser cache and measures the number of fonts fetched, transfer size, and HTML size
-node tests/form-redirect.cjs       # external form redirects (form_redirects): CSP, 500 for an undeclared destination, the browser arrives at the shop page
+node tests/law.mjs                 # list → table of contents → article, log in and return, favorites, no user name in the shared HTML, CSP
+node tests/islands.mjs             # each page's Server Islands once (an article: header and favorite; the contents: header and my-favorites)
+node tests/law-big.mjs             # with the Civil Code loaded: five-level table of contents, branch numbers, deleted ranges, columns, sub-items, ruby, sitemap, size and timing
+node tests/fonts.mjs               # opens pages with no browser cache and measures the number of fonts fetched, transfer size, and HTML size
+node tests/form-redirect.mjs       # external form redirects (form_redirects): CSP, 500 for an undeclared destination, the browser arrives at the shop page
 # A secret registered only in a webhook's .or() is also unreadable from Bindings (local only; the value goes only into a test Worker)
 #   hermet build --mode local-checks
 #   add DEMO_OR_ONLY=whsec_or_only_local and DEMO_PLAIN_VAR=plain to .dev.vars, then: hermet dev --mode local-checks --port 8789
-node tests/webhook-or-only.cjs
+node tests/webhook-or-only.mjs
 ```
 
 This sample sets `.preview_urls(false)` in `cloudflare.rs` to keep older Worker versions with earlier session keys off preview URLs.

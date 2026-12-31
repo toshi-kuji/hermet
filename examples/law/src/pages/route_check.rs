@@ -1,4 +1,4 @@
-//! A page for checks (tests/text.cjs): `/checks/route-page`. At the same depth there is also the public text `/checks/{name}`.
+//! A page for checks (tests/text.mjs): `/checks/route-page`. At the same depth there is also the public text `/checks/{name}`.
 //! The route with a fixed segment first wins, so this page is served (fixed on 2026-11-19 after review feedback).
 use hermet::{context, BundledPageBody, PageBody, Result};
 

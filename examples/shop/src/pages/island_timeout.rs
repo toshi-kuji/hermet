@@ -1,5 +1,5 @@
 //! A check page: Island timeout (`App::island_timeout`; plan 8.1).
-//! It has one fast Island and one Island that deliberately never returns. tests/island-timeout.cjs checks that the fast one
+//! It has one fast Island and one Island that deliberately never returns. tests/island-timeout.mjs checks that the fast one
 //! arrives first, only the slow one times out with "Could not load.", and the response arrives in full.
 
 use std::time::Duration;

@@ -3,7 +3,7 @@
 //! the document it makes, so the page would run the recent Island (which writes the viewing history) twice: `.layout`
 //! compares a page with its layout at build time, but not two `.map`s. The Gate stops it after the access decision and
 //! before the Shared Renderer and any Island: a guest still gets the login page, a member not allowed 403, and an allowed member
-//! 500 with nothing written. Other pages are served. tests/islands.cjs checks it in a running Worker.
+//! 500 with nothing written. Other pages are served. tests/islands.mjs checks it in a running Worker.
 
 use hermet::{context, BundledPageBody, Closed, PageBody, Result};
 
