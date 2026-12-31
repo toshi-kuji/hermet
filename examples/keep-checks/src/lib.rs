@@ -24,7 +24,7 @@
 //!
 //! The fifth change is a template: `src/pages/stamp.html`. Changed, the build's value is another, and `/kept` is rendered again.
 //!
-//! `tests/local.cjs` runs the site on `hermet dev` (one run stands for one deploy); `tests/deploys.cjs` deploys it to
+//! `tests/local.mjs` runs the site on `hermet dev` (one run stands for one deploy); `tests/deploys.mjs` deploys it to
 //! Cloudflare several times and looks at the same data center before and after each. `tests/versions.mjs` runs the build as
 //! two versions of the Worker at once, as while a deploy spreads: the Gate of one reaches the Shared Renderer of the other.
 

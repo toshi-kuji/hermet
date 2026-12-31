@@ -1,4 +1,4 @@
-//! A test site, not a sample (2026-11-27): pages the manifest refuses, for examples/prerender-worker/tests/prerender.cjs.
+//! A test site, not a sample (2026-11-27): pages the manifest refuses, for examples/prerender-worker/tests/prerender.mjs.
 //! Each must stop the manifest at startup: pages that cannot be prerendered, and a page rendered on request whose
 //! `load` exists only at build time. They were in the sample behind a feature, but the build reads every HTML file of
 //! a site: the Server Island's placeholder put hermet-patch in the sample's {hermet:head}, so its generated page carried

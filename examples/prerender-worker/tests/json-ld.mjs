@@ -10,11 +10,11 @@
 // Exits with status 1 if a check fails.
 //
 // Usage, in examples/prerender-worker after hermet build:
-//   sh ../../scripts/with-hermet-dev.sh 8798 /on-request default node tests/json-ld.cjs http://127.0.0.1:8798
-const { chromium } = require("playwright");
+//   sh ../../scripts/with-hermet-dev.sh 8798 /on-request default node tests/json-ld.mjs http://127.0.0.1:8798
+import { chromium } from "../../../scripts/playwright.mjs";
 
 const base = process.argv[2];
-if (!base) { console.error("usage: node tests/json-ld.cjs <base URL>"); process.exit(2); }
+if (!base) { console.error("usage: node tests/json-ld.mjs <base URL>"); process.exit(2); }
 
 let failed = 0;
 const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`); if (!ok) failed++; };

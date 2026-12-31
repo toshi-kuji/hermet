@@ -2,13 +2,13 @@
 // answered as Cloudflare's Static Assets would answer it. What to expect is read from .hermet/public itself (the files
 // and the rules of _headers), so the test follows the content.
 // Usage, in examples/guide after `hermet build` (CI: .github/workflows/ci.yml, job guide):
-//   sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.cjs http://127.0.0.1:8786
-const fs = require("fs");
-const path = require("path");
+//   sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.mjs http://127.0.0.1:8786
+import fs from "node:fs";
+import path from "node:path";
 
 const base = process.argv[2];
-if (!base) { console.error("usage: node tests/dev.cjs <URL of the running hermet dev>"); process.exit(2); }
-const pub = path.join(__dirname, "..", ".hermet", "public");
+if (!base) { console.error("usage: node tests/dev.mjs <URL of the running hermet dev>"); process.exit(2); }
+const pub = path.join(import.meta.dirname, "..", ".hermet", "public");
 let failed = 0;
 const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + (typeof detail === "string" ? detail : JSON.stringify(detail))}`); };
 const ask = (url, init = {}) => fetch(base + url, { redirect: "manual", ...init });

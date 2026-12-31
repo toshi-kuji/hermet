@@ -1,12 +1,14 @@
 // The posting form in Chromium, on the sample served by hermet dev with local storage (run it with
 // `sh tests/local.sh`; not for the public demo: it saves a post). Needs Playwright.
-// Usage: node tests/posting-browser.cjs [base URL] [folder for screenshots]
+// Usage: node tests/posting-browser.mjs [base URL] [folder for screenshots]
 // It logs in as a new writer and saves one post. Then, as the editor (KB_EDITOR, set by tests/local.sh), it rejects one.
 // The sequence, once with JS off and once with JS on: a title of spaces with a 3,000-character body -> the form's own
 // answer (422) is the posting page again, with the body and the reason -> the title fixed -> the post is saved.
 // Then on /review: a post rejected with its confirmation ticked -> the browser's Back button -> no other post is ticked.
-const { chromium } = require("playwright");
-const fs = require("fs"), os = require("os"), path = require("path");
+import { chromium } from "../../../scripts/playwright.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 const B = (process.argv[2] || "http://127.0.0.1:8790").replace(/\/$/, "");
 const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-posting-"));
 (async () => {

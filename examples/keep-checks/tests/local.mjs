@@ -1,10 +1,10 @@
 // The test site on hermet dev, where one run stands for one deploy: every cached response is a MISS and then a HIT under
 // the key the Gate names for it, and Purge::Page removes the kept page and nothing else. What a deploy does to each is
-// seen on Cloudflare only (tests/deploys.cjs).
+// seen on Cloudflare only (tests/deploys.mjs).
 //
 // Usage, in this folder after hermet build:
-//   sh ../../scripts/with-hermet-dev.sh 8795 /fixed default node tests/local.cjs http://127.0.0.1:8795
-const { request, check, failures } = require("./http.cjs");
+//   sh ../../scripts/with-hermet-dev.sh 8795 /fixed default node tests/local.mjs http://127.0.0.1:8795
+import { request, check, failures } from "./http.mjs";
 
 const base = (process.argv[2] || "http://127.0.0.1:8795").replace(/\/$/, "");
 const get = (path) => request(base, path);

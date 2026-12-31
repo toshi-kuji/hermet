@@ -231,7 +231,7 @@ worker-build 0.9.0 from crates.io does not write the Shared Renderer entrypoint 
 
 ## The site's Service Worker
 
-On 2026-12-05, `tests/offline.cjs` of `examples/offline` ran in Chromium (Chrome for Testing 158.0.8127.36, headless) against `hermet dev`, which the test starts. The browser reaches it through a proxy of the test that can close every connection (the network cannot be reached) and can answer one URL with other contents or other headers (an answer from another deploy). The test makes eight deploys by editing the site's files; `hermet dev` builds and serves each. 39 checks, all passed:
+On 2026-12-05, `tests/offline.mjs` of `examples/offline` ran in Chromium (Chrome for Testing 158.0.8127.36, headless) against `hermet dev`, which the test starts. The browser reaches it through a proxy of the test that can close every connection (the network cannot be reached) and can answer one URL with other contents or other headers (an answer from another deploy). The test makes eight deploys by editing the site's files; `hermet dev` builds and serves each. 39 checks, all passed:
 
 - **Registration**: a page rendered on request has `trusted-types hermet-sw; worker-src 'self'` and registers the Service Worker for `/`; the browser reports no CSP or Trusted Types violation. The one cache (`hermet-sw / <version>`) holds the three generated pages, the font CSS file and its font, the image of `static/`, both images of `public/` (one is only in a `srcset`) and the Client Island's JS, and the entry that marks the cache as complete; not the rendered page.
 - **Offline**: a page that was never opened shows its text, styles, the font and the images, and its Client Island (`load="hover"`) works; it also opens with a query string. The rendered page does not open.

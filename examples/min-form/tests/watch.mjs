@@ -2,12 +2,12 @@
 // still served, a build that passes takes its place, a build that fails leaves the version from before in place, and a build
 // with the same output as what is served restarts nothing.
 // The test edits this sample's own files (src/pages/home.html, src/lib.rs) and puts them back as they were.
-// Usage (in examples/min-form; hermet on PATH, which installs the worker-build it needs on the first build): node tests/watch.cjs
-const { spawn, spawnSync } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+// Usage (in examples/min-form; hermet on PATH, which installs the worker-build it needs on the first build): node tests/watch.mjs
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const PORT = 8785;
 const base = `http://127.0.0.1:${PORT}`;
 const page = path.join(root, "src/pages/home.html");

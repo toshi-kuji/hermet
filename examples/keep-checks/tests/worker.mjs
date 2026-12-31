@@ -1,8 +1,8 @@
 // The deploy checks use synchronous commands. Run them on a thread so the main
 // thread can request a stop, wait for the current command, then clean up.
-const { randomBytes } = require("node:crypto");
-const { once } = require("node:events");
-const { Worker } = require("node:worker_threads");
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 
 async function withWorker(env, checks, send = fetch) {
   const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = env;
@@ -76,4 +76,4 @@ async function run(file, environment = process.env, send = fetch) {
   }
 }
 
-module.exports = { run, withWorker };
+export { run, withWorker };

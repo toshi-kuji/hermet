@@ -1,7 +1,7 @@
 // The logout form of this test site in a browser: what a visitor sees when a logout could not be confirmed, and that
 // the logout can be sent again from that page. Needs Playwright.
 // Usage (in examples/websocket-checks, after hermet build --mode default, with hermet dev running on that build):
-//   node tests/logout.cjs http://127.0.0.1:8805
+//   node tests/logout.mjs http://127.0.0.1:8805
 //
 // tests/members.mjs reads the form's answers (303, where to, the cookie). Here a browser follows them:
 //  1. A logout whose marker cannot be written (hermet's test-faults): the browser is on the site's page that says the
@@ -11,7 +11,7 @@
 //     same page. Here the session is not accepted at this moment, although the logout failed and the cookie is kept
 //     (the page does not say "you are still logged in"). Sent again at once it fails again, on the same page; sent
 //     again once the session KV shows the session, it ends the session
-const { chromium } = require("playwright");
+import { chromium } from "../../../scripts/playwright.mjs";
 
 const base = (process.argv[2] || "http://127.0.0.1:8805").replace(/\/$/, "");
 const run = Date.now().toString(36);

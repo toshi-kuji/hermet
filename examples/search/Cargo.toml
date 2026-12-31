@@ -3,7 +3,7 @@ name = "hermet-search"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for tests/search.cjs: a render package of its own with a Client Island (a search box) that reads a module the render program made at build time (the search index). The site declares a Service Worker, so the search works offline"
+description = "Test site for tests/search.mjs: a render package of its own with a Client Island (a search box) that reads a module the render program made at build time (the search index). The site declares a Service Worker, so the search works offline"
 
 [lib]
 crate-type = ["cdylib"]

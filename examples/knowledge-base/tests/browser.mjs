@@ -1,5 +1,5 @@
 // Chromium checks of the knowledge base on a deployed Worker (stage 1). Needs Playwright.
-// Usage: node tests/browser.cjs [base URL] [folder for the screenshots and the downloaded CSV]
+// Usage: node tests/browser.mjs [base URL] [folder for the screenshots and the downloaded CSV]
 // It logs in as alice (a session in the Worker's KV); it writes nothing else.
 //  1. With JS: the search form appears; a search shows the matches and hides the full list, keeps the words in ?q=, and a
 //     reload shows them again; typed markup stays text; a search that fails (the API made to fail) leaves no earlier
@@ -8,10 +8,10 @@
 //  2b. A tag's page: with ?sort=oldest the Island replaces the listing, Next keeps the order, and without a query the
 //      Shared Renderer's listing stays
 //  3. No JS errors (the CSP and Trusted Types allow the Islands); with JS off, no search form on screen and the full list
-const { chromium } = require("playwright");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
+import { chromium } from "../../../scripts/playwright.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 const B = (process.argv[2] || "https://hermet-knowledge-base.zushi323.workers.dev").replace(/\/$/, "");
 const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-"));
 (async () => {

@@ -1,5 +1,5 @@
 // Browser checks of a render package of its own with JavaScript (Issue #125) on hermet dev. Needs Playwright.
-// Usage (in examples/search; hermet on PATH, which installs the worker-build it needs on the first build): node tests/search.cjs
+// Usage (in examples/search; hermet on PATH, which installs the worker-build it needs on the first build): node tests/search.mjs
 //
 // The pages, the search box (a Client Island of the package in render/) and the search index (a module the render
 // program makes from the notes) are all written by the render program. The test starts hermet dev itself and makes a
@@ -13,13 +13,13 @@
 //  3. Offline (the site's Service Worker stores the pages and both files), a page that was never opened searches too
 //  4. After a note is added and the site is built again: the index has another name, the file from before is gone,
 //     and the search finds the new note, online and then offline
-const { spawn } = require("child_process");
-const fs = require("fs");
-const http = require("http");
-const path = require("path");
-const playwright = require("playwright");
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import * as playwright from "../../../scripts/playwright.mjs";
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const DEV = 8797, PORT = 8798;
 const upstream = `http://127.0.0.1:${DEV}`, base = `http://127.0.0.1:${PORT}`;
 const added = path.join(root, "content", "purge.txt");

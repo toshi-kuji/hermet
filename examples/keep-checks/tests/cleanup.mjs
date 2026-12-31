@@ -1,12 +1,13 @@
 // Offline tests. No CLI, account or network.
-const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
-const { once } = require("node:events");
-const test = require("node:test");
-const { run, withWorker } = require("./worker.cjs");
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import test from "node:test";
+import { isMainThread } from "node:worker_threads";
+import { checkStop, sleep } from "./http.mjs";
+import { run, withWorker } from "./worker.mjs";
 
-if (!require("node:worker_threads").isMainThread) {
-  const { sleep, checkStop } = require("./http.cjs");
+if (!isMainThread) {
   sleep(5000);
   checkStop();
   throw new Error("Missed the interruption");
@@ -57,7 +58,7 @@ for (const scenario of ["success", "failed deploy", "no upload", "preexisting", 
 
 test("SIGTERM wakes a sleeping check and cleanup still runs", async () => {
   const calls = [];
-  await assert.rejects(run(__filename, env, async (url, { method }) => {
+  await assert.rejects(run(import.meta.filename, env, async (url, { method }) => {
     calls.push(method);
     if (calls.length === 1) setImmediate(() => process.emit("SIGTERM"));
     return absent();
@@ -67,10 +68,11 @@ test("SIGTERM wakes a sleeping check and cleanup still runs", async () => {
 
 test("Ctrl+C lets the running command finish", async () => {
   // A runner in its own process group, with a command that says when it has started and when it has finished
-  const runner = spawn(process.execPath, ["-e", `
+  const runner = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { runToEnd } from "./http.mjs";
     process.on("SIGINT", () => {});
-    require("./http.cjs").runToEnd("sh", ["-c", "echo started; sleep 1; echo finished"], { stdio: "inherit" });
-  `], { cwd: __dirname, detached: true, stdio: ["ignore", "pipe", "inherit"] });
+    runToEnd("sh", ["-c", "echo started; sleep 1; echo finished"], { stdio: "inherit" });
+  `], { cwd: import.meta.dirname, detached: true, stdio: ["ignore", "pipe", "inherit"] });
   let said = "";
   runner.stdout.on("data", data => {
     if (!said) process.kill(-runner.pid, "SIGINT");

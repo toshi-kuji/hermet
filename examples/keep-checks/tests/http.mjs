@@ -1,8 +1,9 @@
-// Shared by local.cjs and deploys.cjs: requests with curl (as the other samples' tests; it follows the proxy settings of
+// Shared by local.mjs and deploys.mjs: requests with curl (as the other samples' tests; it follows the proxy settings of
 // the machine), and the parts of an answer the checks read.
-const { execFileSync } = require("child_process");
+import { execFileSync } from "node:child_process";
+import { workerData } from "node:worker_threads";
 
-const stop = require("node:worker_threads").workerData?.stop || new Int32Array(new SharedArrayBuffer(4));
+const stop = workerData?.stop || new Int32Array(new SharedArrayBuffer(4));
 
 function checkStop() {
   if (Atomics.load(stop, 0)) throw new Error("Interrupted");
@@ -10,7 +11,7 @@ function checkStop() {
 
 // Runs a command that must not be cut short, in its own process group: Ctrl+C in a terminal goes to every process of the
 // runner's group, and Cloudflare could still finish an upload whose command was stopped, after the cleanup.
-// `detached` works with execFileSync although Node.js documents it for spawn only; cleanup.cjs checks it
+// `detached` works with execFileSync although Node.js documents it for spawn only; cleanup.mjs checks it
 function runToEnd(command, args, options) {
   return execFileSync(command, args, { ...options, detached: true });
 }
@@ -43,4 +44,6 @@ function check(name, ok, detail = "") {
 
 const sleep = (ms) => Atomics.wait(stop, 0, 0, ms);
 
-module.exports = { runToEnd, request, check, sleep, checkStop, failures: () => failed };
+const failures = () => failed;
+
+export { runToEnd, request, check, sleep, checkStop, failures };

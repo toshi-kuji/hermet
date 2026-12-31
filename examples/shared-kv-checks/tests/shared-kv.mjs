@@ -23,13 +23,13 @@
 //      comes back to the page the form was sent from, and there is none when that is the login page, the 422 page
 //      itself (a second refusal), or unknown.
 //
-// Usage (in examples/shared-kv-checks, with hermet on PATH): node tests/shared-kv.cjs
-const { spawn, spawnSync } = require("child_process");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
+// Usage (in examples/shared-kv-checks, with hermet on PATH): node tests/shared-kv.mjs
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const PORT = 8790;
 const base = `http://127.0.0.1:${PORT}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

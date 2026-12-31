@@ -1,5 +1,5 @@
 // Browser checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
-// Usage (in examples/offline; hermet on PATH, which installs the worker-build it needs on the first build): node tests/offline.cjs
+// Usage (in examples/offline; hermet on PATH, which installs the worker-build it needs on the first build): node tests/offline.mjs
 // The browser is Chromium; BROWSER=firefox or BROWSER=webkit runs the same checks in Playwright's Firefox or WebKit
 // (.github/workflows/offline-browsers.yml). PROFILE=1 gives the browser a profile folder (kept on disk for the run), as
 // a browser a person uses has; without it the pages are in a context that keeps nothing on disk.
@@ -32,15 +32,16 @@
 //     removes the <script>, the pages have no JS of their own
 //  9. A deploy with another scope: the registration of the scope from before removes itself and its caches
 // 10. ServiceWorker::removed(): no registration is left and none of the caches Hermet made; another cache is left alone
-const { spawn } = require("child_process");
-const fs = require("fs");
-const http = require("http");
-const path = require("path");
-const playwright = require("playwright");
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import * as playwright from "../../../scripts/playwright.mjs";
 const engine = process.env.BROWSER || "chromium";
 if (!["chromium", "firefox", "webkit"].includes(engine)) throw new Error(`BROWSER is ${engine}: chromium, firefox or webkit`);
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const DEV = 8795, PORT = 8796;
 const upstream = `http://127.0.0.1:${DEV}`, base = `http://127.0.0.1:${PORT}`;
 const files = { config: "cloudflare.rs", logo: "public/logo.svg", note: "src/components/note.html", doc: "src/pages/doc.rs", notesCss: "content/notes/style.css", journal: "content/journal/layout.html", log: "content/log/layout.html" };
@@ -110,7 +111,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     return versionOf(now);
   };
   await new Promise((r) => proxy.listen(PORT, "127.0.0.1", r));
-  const profile = process.env.PROFILE ? fs.mkdtempSync(path.join(require("os").tmpdir(), "offline-profile-")) : "";
+  const profile = process.env.PROFILE ? fs.mkdtempSync(path.join(os.tmpdir(), "offline-profile-")) : "";
   const kept = profile ? await playwright[engine].launchPersistentContext(profile) : null;
   const browser = kept ? { newContext: async () => kept, close: () => kept.close(), version: () => `${kept.browser()?.version() || ""} (with a profile folder)` } : await playwright[engine].launch();
   console.log(`${engine} ${browser.version()}\n`);

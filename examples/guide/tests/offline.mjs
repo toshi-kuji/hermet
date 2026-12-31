@@ -1,12 +1,12 @@
-// Run with Playwright and Chromium: node examples/guide/tests/offline.cjs
+// Run with Playwright and Chromium: node examples/guide/tests/offline.mjs
 // A local server lets us change the response while the same worker controls the page.
-const assert = require("node:assert/strict");
-const { once } = require("node:events");
-const { readFileSync } = require("node:fs");
-const { createServer } = require("node:http");
-const { chromium } = require("playwright");
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { chromium } from "../../../scripts/playwright.mjs";
 
-const pwa = (file) => readFileSync(`${__dirname}/../render/pwa/${file}`, "utf8");
+const pwa = (file) => readFileSync(`${import.meta.dirname}/../render/pwa/${file}`, "utf8");
 const register = pwa("sw-register.js");
 const source = pwa("sw.js");
 const pages = ["/guide", "/other"];

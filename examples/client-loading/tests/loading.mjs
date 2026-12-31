@@ -1,5 +1,5 @@
 // Chromium checks of this test site on hermet dev (Issue #53). Needs Playwright.
-// Usage, after hermet build: sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.cjs http://127.0.0.1:8793
+// Usage, after hermet build: sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.mjs http://127.0.0.1:8793
 //  1. A library in src/modules/ (uPlot): the page's Client Island loads it with import("uplot") and draws the chart. The
 //     policy is the one every Hermet site has (scripts by hash only, Trusted Types), and nothing is reported against it.
 //     The import map names the library's URL and its integrity; the library is fetched only where it is imported.
@@ -16,9 +16,9 @@
 //  3. for="x-chart": the chart's JS is in the <head> of the pages that have an <x-chart>, and not of the others, on a page
 //     rendered on request and on a page generated at build time. The policy is the same on both. A page whose Server
 //     Island returns the chart gets the JS ahead of the Island's fragment, and the chart is drawn
-const { chromium } = require("playwright");
-const crypto = require("crypto");
-const http = require("http");
+import { chromium } from "../../../scripts/playwright.mjs";
+import crypto from "node:crypto";
+import http from "node:http";
 const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
 (async () => {
   const browser = await chromium.launch();
