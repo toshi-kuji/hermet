@@ -175,6 +175,8 @@ jobs:
         run: node scripts/check-deps.mjs
       - name: Pinned contrast pairs of the examples
         run: node scripts/check-example-contrast.mjs
+      - name: Law - the SQL of the README's webhook example parses (examples/law/tests/readme-sql.mjs)
+        run: node examples/law/tests/readme-sql.mjs
       - name: Build the public directory check command hermet-check-public (plan 5.8)
         run: cargo build --locked -p hermet-build --bin hermet-check-public
       - name: Playwright and Chromium

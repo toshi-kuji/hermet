@@ -1,7 +1,6 @@
 // Webhook (Webhook::at, Verify::stripe; plan 12.1, D33): POST /webhooks/demo (a signal that this subscription changed)
 // The example re-fetches the current state from the sender (the fake payment provider: set per subscription with POST /webhooks/provider),
 // processes one event at a time per subscription, and writes state per subscription. Entitlements (GET /api/plan) are decided at read time from the user's active subscriptions.
-//  0. The SQL in the README's Webhook example parses in SQLite (no syntax errors)
 //  1. A correct signature gets 200 (no body, no-store). paid with an active subscription. A second delivery of the same event gets 200 and does nothing
 //  2. 400 (no reason given) when the signature differs by one character, the body was altered, another secret was used, the timestamp is more than 5 minutes old or ahead, or the header is missing or broken
 //  3. Requests from a browser (with Sec-Fetch-Site) get 403 even with a correct signature. Origin alone passes
@@ -13,6 +12,7 @@
 //  8. Resubscription: cancel subscription 1 and activate subscription 2. Even if the notice for 2 arrives first and the cancellation of 1 arrives later, it stays paid
 //  9. For comparison: the version without one-at-a-time (/webhooks/check-unlocked) keeps a stale paid after the interleaving in 6.
 //     The one-row-per-user version (/webhooks/check-per-user) goes back to free after the resubscription in 8 (both reproduce the hole)
+// The SQL of the README's example is checked by tests/readme-sql.mjs.
 //
 // Usage: WEBHOOK_SECRET=… node tests/webhook.mjs [http://127.0.0.1:8789]
 //   Locally, DEMO_WEBHOOK_SECRET=whsec_local_test from .dev.vars (the default). In production, pass the value set with hermet secret put as WEBHOOK_SECRET
@@ -21,7 +21,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 const base = (process.argv[2] || "http://127.0.0.1:8789").replace(/\/$/, "");
 const SECRET = process.env.WEBHOOK_SECRET || "whsec_local_test";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "webhook-test-"));
@@ -57,20 +56,6 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const planOf = (cookie, view = "") => JSON.parse(curl(base + "/api/plan" + (view ? `?view=${view}` : ""), [...so, "-H", `cookie: ${cookie}`]).body).plan;
   const provider = (subscription, user, status) => { const b = JSON.stringify({ subscription, user, status }); return send(b, sign(b), [], "/webhooks/provider").status; };
   const ev = (k, subscription, delay_ms = 0) => JSON.stringify({ id: `evt_${run}_${k}`, subscription, ...(delay_ms ? { delay_ms } : {}) });
-
-  // 0: does the SQL in the README example parse in SQLite (prepare only, no execution)
-  {
-    const db = new DatabaseSync(":memory:");
-    db.exec(fs.readFileSync(path.join(import.meta.dirname, "../db/migrations/DB/0002_users.sql"), "utf8"));
-    const readme = fs.readFileSync(path.join(import.meta.dirname, "../../../README.md"), "utf8");
-    const part = readme.slice(readme.indexOf("### Webhook"), readme.indexOf("### Middleware"));
-    const held = (part.match(/let held = "([^"]+)"/) || [])[1];
-    const sqls = [...part.matchAll(/prepare\((?:format!\()?"((?:[^"\\]|\\[\s\S])*)"/g)].map((m) => m[1].replace(/\\\n\s*/g, "").replace("{held}", held));
-    sqls.push(...[...part.matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1].trim()));
-    const bad = [];
-    for (const q of sqls) { try { db.prepare(q); } catch (e) { bad.push(`${e.message}: ${q.slice(0, 60)}`); } }
-    check(`the README example SQL (${sqls.length} statements) parses in SQLite`, held && sqls.length >= 6 && bad.length === 0, { bad });
-  }
 
   const user = `hook-${run}`;
   const sub = `sub_${run}_1`;
