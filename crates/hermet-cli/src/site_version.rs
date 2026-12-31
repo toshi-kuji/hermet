@@ -35,7 +35,10 @@ const OWN: &str = env!("CARGO_PKG_VERSION");
 /// The warnings about the Hermet version the site builds with. Empty when it is the same, is a path, or the site's build
 /// does not use `hermet-build`.
 pub(crate) fn diagnose(site: &SiteCrates) -> Vec<Diagnostic> {
-    site.hermet_build.iter().filter_map(|found| problem(&found.version, found.source.as_deref()?, OWN, &site.lock)).collect()
+    site.hermet_build
+        .iter()
+        .filter_map(|found| problem(&found.version, found.source.as_deref()?, OWN, &site.lock))
+        .collect()
 }
 
 /// [`diagnose`], said once in this process: `hermet dev` checks the site again at every rebuild.
@@ -81,7 +84,13 @@ mod tests {
     fn site(found: &[(&str, Option<&str>)], lock: &str) -> SiteCrates {
         SiteCrates {
             config_dir: std::path::PathBuf::new(),
-            hermet_build: found.iter().map(|(version, source)| HermetBuild { version: version.to_string(), source: source.map(str::to_string) }).collect(),
+            hermet_build: found
+                .iter()
+                .map(|(version, source)| HermetBuild {
+                    version: version.to_string(),
+                    source: source.map(str::to_string),
+                })
+                .collect(),
             lock: lock.to_string(),
         }
     }
@@ -90,14 +99,36 @@ mod tests {
     fn warns_only_when_the_versions_differ() {
         assert!(problem("0.1.0", SOURCE, "0.1.0", "Cargo.lock").is_none());
         let d = problem("0.1.0", SOURCE, "0.2.0", "Cargo.lock").unwrap();
-        assert_eq!((d.code, d.severity, d.file.as_str()), ("site.hermet_version", hermet_build::diag::Severity::Warning, "Cargo.lock"));
+        assert_eq!(
+            (d.code, d.severity, d.file.as_str()),
+            (
+                "site.hermet_version",
+                hermet_build::diag::Severity::Warning,
+                "Cargo.lock"
+            )
+        );
         // Both versions and where the site's comes from, without the commit; the fix names the tag to write and the version to install
-        assert!(d.message.contains("builds with Hermet 0.1.0") && d.message.contains("this hermet is 0.2.0") && d.message.contains("(hermet-build, from git+https://github.com/toshi-kuji/hermet?tag=v0.1.0)"), "{}", d.message);
+        assert!(
+            d.message.contains("builds with Hermet 0.1.0")
+                && d.message.contains("this hermet is 0.2.0")
+                && d.message.contains(
+                    "(hermet-build, from git+https://github.com/toshi-kuji/hermet?tag=v0.1.0)"
+                ),
+            "{}",
+            d.message
+        );
         assert!(!d.message.contains("a2e067e"), "{}", d.message);
         let fix = d.fix.unwrap();
-        assert!(fix.contains("To move the site to 0.2.0: hermet update") && fix.contains("install hermet 0.1.0"), "{fix}");
+        assert!(
+            fix.contains("To move the site to 0.2.0: hermet update")
+                && fix.contains("install hermet 0.1.0"),
+            "{fix}"
+        );
         // An older command on a newer site is told the same way
-        assert!(problem("0.2.0", SOURCE, "0.1.0", "Cargo.lock").unwrap().message.contains("builds with Hermet 0.2.0"));
+        assert!(problem("0.2.0", SOURCE, "0.1.0", "Cargo.lock")
+            .unwrap()
+            .message
+            .contains("builds with Hermet 0.2.0"));
     }
 
     #[test]
@@ -110,7 +141,22 @@ mod tests {
         assert!(diagnose(&site(&[(OWN, Some(SOURCE))], "Cargo.lock")).is_empty());
         // Another version from a tag or a registry: the file is the lock file Cargo named, relative to the site folder
         let found = diagnose(&site(&[("9.9.9", Some(SOURCE))], "../Cargo.lock"));
-        assert!(found.len() == 1 && found[0].file == "../Cargo.lock" && found[0].message.contains("builds with Hermet 9.9.9"), "{found:?}");
-        assert_eq!(diagnose(&site(&[("0.0.1", Some("registry+https://github.com/rust-lang/crates.io-index"))], "Cargo.lock")).len(), 1);
+        assert!(
+            found.len() == 1
+                && found[0].file == "../Cargo.lock"
+                && found[0].message.contains("builds with Hermet 9.9.9"),
+            "{found:?}"
+        );
+        assert_eq!(
+            diagnose(&site(
+                &[(
+                    "0.0.1",
+                    Some("registry+https://github.com/rust-lang/crates.io-index")
+                )],
+                "Cargo.lock"
+            ))
+            .len(),
+            1
+        );
     }
 }

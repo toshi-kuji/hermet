@@ -2,7 +2,10 @@
 //! The favorite button is per user, so it is layered on with a Server Island.
 use hermet::{context, Markup, PageBody, Result, Url};
 
-use crate::{components::{framed, PageView}, laws};
+use crate::{
+    components::{framed, PageView},
+    laws,
+};
 
 pub struct ArticleView {
     law_title: String,
@@ -54,19 +57,35 @@ pub async fn load(ctx: context::Page) -> Result<Option<ArticleView>> {
     let slug = ctx.params().require("slug")?;
     let num = ctx.params().require("num")?;
     // Read the statute, the article, and the previous and next ones in one round trip to D1
-    let Some(a) = laws::article_page(ctx.shared(), slug, num).await? else { return Ok(None) };
+    let Some(a) = laws::article_page(ctx.shared(), slug, num).await? else {
+        return Ok(None);
+    };
     let link = |n: &str| Url::local(&format!("/law/{slug}/{n}")).expect("a same-site path");
     let prev = a.prev_num.clone().zip(a.prev_title.clone());
     let next = a.next_num.clone().zip(a.next_title.clone());
-    let body = laws::paragraphs(&a.body_json)?.into_iter().map(|p| ParagraphView {
-        num: p.num,
-        text: p.text,
-        items: Markup::each(p.items.into_iter().map(|i| ItemView { depth: i.depth, title: i.title, text: i.text })),
-    });
-    let nav = prev
-        .map(|(num, title)| NavLink { rel: "prev", url: link(&num), label: format!("← {title}") })
+    let body = laws::paragraphs(&a.body_json)?
         .into_iter()
-        .chain(next.map(|(num, title)| NavLink { rel: "next", url: link(&num), label: format!("{title} →") }));
+        .map(|p| ParagraphView {
+            num: p.num,
+            text: p.text,
+            items: Markup::each(p.items.into_iter().map(|i| ItemView {
+                depth: i.depth,
+                title: i.title,
+                text: i.text,
+            })),
+        });
+    let nav = prev
+        .map(|(num, title)| NavLink {
+            rel: "prev",
+            url: link(&num),
+            label: format!("← {title}"),
+        })
+        .into_iter()
+        .chain(next.map(|(num, title)| NavLink {
+            rel: "next",
+            url: link(&num),
+            label: format!("{title} →"),
+        }));
     Ok(Some(ArticleView {
         law_url: Url::local(&format!("/law/{slug}")).expect("a same-site path"),
         law_title: a.law_title,

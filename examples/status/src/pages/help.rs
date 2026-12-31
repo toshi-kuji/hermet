@@ -36,5 +36,9 @@ pub fn paths() -> Vec<String> {
 /// URL of this pattern that reaches the Gate was not generated, and gets a 404 without calling this
 pub async fn load(ctx: context::BundledPage) -> Result<Option<Help>> {
     let topic = ctx.params().require("topic")?;
-    Ok(TOPICS.iter().find(|t| t.0 == topic).map(|t| Help { title: t.1, lead: t.2, body: t.3 }))
+    Ok(TOPICS.iter().find(|t| t.0 == topic).map(|t| Help {
+        title: t.1,
+        lead: t.2,
+        body: t.3,
+    }))
 }

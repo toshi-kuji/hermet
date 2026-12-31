@@ -118,40 +118,91 @@ mod tests {
     use super::*;
 
     fn sent<'a>() -> Upload<'a> {
-        Upload { worker: "my-site", modules: vec![("index.js", 2 * 1024 * 1024), ("index_bg.wasm", 70 * 1024 * 1024)], vars: vec![("GREETING".into(), 5), ("LARGE".into(), 6000)], secrets: 1 }
+        Upload {
+            worker: "my-site",
+            modules: vec![
+                ("index.js", 2 * 1024 * 1024),
+                ("index_bg.wasm", 70 * 1024 * 1024),
+            ],
+            vars: vec![("GREETING".into(), 5), ("LARGE".into(), 6000)],
+            secrets: 1,
+        }
     }
 
     #[test]
     fn each_code_hermet_knows_is_explained() {
         let s = sent();
-        assert!(upload(&[REFUSED], &s)[0].contains("may not upload the Worker my-site. This takes the permission Workers Scripts: Edit"));
-        assert!(upload(&[STARTUP_FAILED], &s)[0].starts_with("code 10021: Cloudflare loads the Worker to check an upload"));
-        assert!(upload(&[TOO_LARGE], &s)[0].contains("The modules of this upload came to 72.0 MiB, the largest index_bg.wasm (70.0 MiB)"));
-        assert!(upload(&[BUSY], &s)[0].contains("changing the Worker my-site") && upload(&[BUSY], &s)[0].ends_with("Run the same command again once that has finished"));
+        assert!(upload(&[REFUSED], &s)[0].contains(
+            "may not upload the Worker my-site. This takes the permission Workers Scripts: Edit"
+        ));
+        assert!(upload(&[STARTUP_FAILED], &s)[0]
+            .starts_with("code 10021: Cloudflare loads the Worker to check an upload"));
+        assert!(upload(&[TOO_LARGE], &s)[0].contains(
+            "The modules of this upload came to 72.0 MiB, the largest index_bg.wasm (70.0 MiB)"
+        ));
+        assert!(
+            upload(&[BUSY], &s)[0].contains("changing the Worker my-site")
+                && upload(&[BUSY], &s)[0]
+                    .ends_with("Run the same command again once that has finished")
+        );
         assert!(upload(&[TOO_MANY_WORKERS], &s)[0].contains("does not make the Worker my-site"));
         assert!(upload(&[VALUE_TOO_LARGE], &s)[0].contains("The largest variable this upload sent, LARGE (6000 bytes), is over 5 KB: make it smaller in cloudflare.rs"));
-        assert!(upload(&[TOO_MANY_VALUES], &s)[0].contains("This upload sent 2 text variables and 1 secret, and the Worker's secrets count too"));
-        let none = Upload { worker: "w", modules: Vec::new(), vars: Vec::new(), secrets: 0 };
+        assert!(upload(&[TOO_MANY_VALUES], &s)[0].contains(
+            "This upload sent 2 text variables and 1 secret, and the Worker's secrets count too"
+        ));
+        let none = Upload {
+            worker: "w",
+            modules: Vec::new(),
+            vars: Vec::new(),
+            secrets: 0,
+        };
         // 10054 with no variable, with variables all under the limit, and with one close to it: the variables are a
         // clue, and nothing tells to make a variable smaller that is not over the limit
         let empty = &upload(&[VALUE_TOO_LARGE], &none)[0];
         assert!(empty.contains("This upload sent no text variable, so the value over the limit is another. Check the sizes of the Worker's secrets") && !empty.contains("cloudflare.rs"), "{empty}");
-        let small = Upload { worker: "w", modules: Vec::new(), vars: vec![("A".into(), 12), ("B".into(), 5000)], secrets: 1 };
+        let small = Upload {
+            worker: "w",
+            modules: Vec::new(),
+            vars: vec![("A".into(), 12), ("B".into(), 5000)],
+            secrets: 1,
+        };
         let under = &upload(&[VALUE_TOO_LARGE], &small)[0];
         assert!(under.contains("The largest variable this upload sent, B (5000 bytes), is under 5 KB, so the value over the limit is another") && !under.contains("make it smaller"), "{under}");
-        let near = Upload { worker: "w", modules: Vec::new(), vars: vec![("C".into(), 5100)], secrets: 0 };
+        let near = Upload {
+            worker: "w",
+            modules: Vec::new(),
+            vars: vec![("C".into(), 5100)],
+            secrets: 0,
+        };
         let close = &upload(&[VALUE_TOO_LARGE], &near)[0];
         assert!(close.contains("C (5100 bytes), is close to 5 KB and may be the one. Check the sizes of the Worker's variables and secrets") && !close.contains("make it smaller"), "{close}");
-        let over = Upload { worker: "w", modules: Vec::new(), vars: vec![("D".into(), 5121)], secrets: 0 };
-        assert!(upload(&[VALUE_TOO_LARGE], &over)[0].contains("D (5121 bytes), is over 5 KB: make it smaller"));
+        let over = Upload {
+            worker: "w",
+            modules: Vec::new(),
+            vars: vec![("D".into(), 5121)],
+            secrets: 0,
+        };
+        assert!(upload(&[VALUE_TOO_LARGE], &over)[0]
+            .contains("D (5121 bytes), is over 5 KB: make it smaller"));
         // No line names KV, D1 or R2 for a secret: only for a variable over the limit, and not for a credential
-        for line in [empty, under, close].into_iter().chain(&secret(&[VALUE_TOO_LARGE], "w", "x")) {
+        for line in [empty, under, close]
+            .into_iter()
+            .chain(&secret(&[VALUE_TOO_LARGE], "w", "x"))
+        {
             assert!(!line.contains("KV, D1 or R2"), "{line}");
         }
-        assert!(upload(&[TOO_MANY_VALUES], &none)[0].contains("This upload sent 0 text variables, and"));
-        assert!(secret(&[BUSY], "w", "hermet secret put").iter().any(|l| l.ends_with("Run hermet secret put again once that has finished")));
-        assert!(secret(&[VALUE_TOO_LARGE], "w", "x")[0].starts_with("code 10054: the value is larger") && secret(&[VALUE_TOO_LARGE], "w", "x")[0].contains("secret manager"));
-        assert!(secret(&[TOO_MANY_VALUES], "w", "x")[0].contains("the Worker w has as many variables and secrets"));
+        assert!(
+            upload(&[TOO_MANY_VALUES], &none)[0].contains("This upload sent 0 text variables, and")
+        );
+        assert!(secret(&[BUSY], "w", "hermet secret put")
+            .iter()
+            .any(|l| l.ends_with("Run hermet secret put again once that has finished")));
+        assert!(
+            secret(&[VALUE_TOO_LARGE], "w", "x")[0].starts_with("code 10054: the value is larger")
+                && secret(&[VALUE_TOO_LARGE], "w", "x")[0].contains("secret manager")
+        );
+        assert!(secret(&[TOO_MANY_VALUES], "w", "x")[0]
+            .contains("the Worker w has as many variables and secrets"));
     }
 
     #[test]
@@ -162,6 +213,11 @@ mod tests {
         assert!(secret(&[STARTUP_FAILED, TOO_LARGE, 10007], "w", "x").is_empty());
         assert_eq!(upload(&[BUSY, BUSY], &s).len(), 1);
         let both = upload(&[TOO_MANY_VALUES, 9999, VALUE_TOO_LARGE], &s);
-        assert!(both.len() == 2 && both[0].starts_with("code 10055") && both[1].starts_with("code 10054"), "{both:?}");
+        assert!(
+            both.len() == 2
+                && both[0].starts_with("code 10055")
+                && both[1].starts_with("code 10054"),
+            "{both:?}"
+        );
     }
 }

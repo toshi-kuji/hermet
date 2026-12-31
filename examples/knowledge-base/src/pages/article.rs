@@ -39,9 +39,21 @@ pub fn page() -> PageBody {
 
 pub async fn load(ctx: context::Page) -> Result<Option<ArticleView>> {
     let slug = ctx.params().require("slug")?;
-    let Some(a) = articles::one(ctx.shared(), slug).await? else { return Ok(None) };
-    let body = a.body.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).map(|p| Paragraph { text: p.to_string() });
-    let tags = crate::tags::of_column(&a.tags).map(|t| Tag { name: t.to_string(), url: crate::tags::View::DEFAULT.url(t) });
+    let Some(a) = articles::one(ctx.shared(), slug).await? else {
+        return Ok(None);
+    };
+    let body = a
+        .body
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| Paragraph {
+            text: p.to_string(),
+        });
+    let tags = crate::tags::of_column(&a.tags).map(|t| Tag {
+        name: t.to_string(),
+        url: crate::tags::View::DEFAULT.url(t),
+    });
     Ok(Some(ArticleView {
         byline: format!("{} · {}", a.author, a.published_at),
         title: a.title,

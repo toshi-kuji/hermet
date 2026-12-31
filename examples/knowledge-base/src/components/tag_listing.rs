@@ -52,14 +52,39 @@ pub async fn listing(shared: &Shared, tag: &str, view: View) -> Result<Option<Ta
         title: a.title,
         summary: a.summary,
     });
-    let link = |show: bool, page: u32, label: &'static str| Markup::each(show.then(|| PagerLink { url: View { page, ..view }.url(tag), label }));
+    let link = |show: bool, page: u32, label: &'static str| {
+        Markup::each(show.then(|| PagerLink {
+            url: View { page, ..view }.url(tag),
+            label,
+        }))
+    };
     Ok(Some(TagListing {
-        newest: View { sort: Sort::Newest, page: 1 }.url(tag),
-        oldest: View { sort: Sort::Oldest, page: 1 }.url(tag),
-        newest_current: if view.sort == Sort::Newest { "true" } else { "false" },
-        oldest_current: if view.sort == Sort::Oldest { "true" } else { "false" },
+        newest: View {
+            sort: Sort::Newest,
+            page: 1,
+        }
+        .url(tag),
+        oldest: View {
+            sort: Sort::Oldest,
+            page: 1,
+        }
+        .url(tag),
+        newest_current: if view.sort == Sort::Newest {
+            "true"
+        } else {
+            "false"
+        },
+        oldest_current: if view.sort == Sort::Oldest {
+            "true"
+        } else {
+            "false"
+        },
         rows: Markup::each(rows),
-        empty: Markup::each(empty.then(|| Empty { back: Markup::each((view.page > 1).then(|| BackLink { first: View { page: 1, ..view }.url(tag) })) })),
+        empty: Markup::each(empty.then(|| Empty {
+            back: Markup::each((view.page > 1).then(|| BackLink {
+                first: View { page: 1, ..view }.url(tag),
+            })),
+        })),
         page: view.page,
         previous: link(view.page > 1 && !empty, view.page - 1, "Previous"),
         next: link(view.links_next(more), view.page + 1, "Next"),

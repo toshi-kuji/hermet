@@ -312,7 +312,10 @@ pub struct Markup(String);
 
 impl Markup {
     #[cfg(feature = "markdown")]
-    pub(crate) fn markdown_images(body: &TrustedHtml, select: impl FnMut(&str) -> Option<crate::markdown::Image>) -> Result<Self, String> {
+    pub(crate) fn markdown_images(
+        body: &TrustedHtml,
+        select: impl FnMut(&str) -> Option<crate::markdown::Image>,
+    ) -> Result<Self, String> {
         crate::markdown::images::render(body, select).map(Markup)
     }
 
@@ -336,7 +339,9 @@ impl Markup {
         let Some(first) = iter.next() else {
             return Markup::empty();
         };
-        let cap = first.__hermet_size_hint().saturating_mul(iter.size_hint().0.saturating_add(1));
+        let cap = first
+            .__hermet_size_hint()
+            .saturating_mul(iter.size_hint().0.saturating_add(1));
         // One large Markup followed by many small ones can overestimate the
         // output by orders of magnitude. Bound only the speculative reservation.
         let mut out = String::with_capacity(cap.min(64 * 1024));
@@ -380,7 +385,11 @@ impl Markup {
     ///
     /// `Err` when `value` does not serialize (a map with a key that is not a string, a `Serialize` of the site that fails).
     pub fn json_ld<T: serde::Serialize + ?Sized>(value: &T) -> crate::Result<Self> {
-        let json = serde_json::to_string(value).map_err(|e| worker::Error::RustError(format!("Markup::json_ld: the value does not serialize: {e}")))?;
+        let json = serde_json::to_string(value).map_err(|e| {
+            worker::Error::RustError(format!(
+                "Markup::json_ld: the value does not serialize: {e}"
+            ))
+        })?;
         let mut out = String::with_capacity(json.len() + 44);
         out.push_str("<script type=\"application/ld+json\">");
         // JSON has these characters only inside strings, where a \uXXXX escape means the same character
@@ -526,8 +535,13 @@ impl Url {
     pub fn https(url: &str) -> Option<Url> {
         // Also check the form as written: it starts with lowercase https:// followed directly by a host name.
         // The URL standard accepts https:///a and reads it as "host a", but it is a typo, so it is refused
-        let written_ok = url.strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
-        if !written_ok || url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('\\') {
+        let written_ok = url
+            .strip_prefix("https://")
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+        if !written_ok
+            || url.chars().any(|c| c.is_control() || c.is_whitespace())
+            || url.contains('\\')
+        {
             return None;
         }
         let parsed = url::Url::parse(url).ok()?;
@@ -613,7 +627,10 @@ impl SrcsetUrl {
     /// refused and not encoded: a server may answer `%2C` with another resource than `,`. With `?` in a page's `load`, the
     /// page is answered 500 and not cached, and static generation stops. A URL of `hermet::static_url!` has neither.
     pub fn new(url: Url) -> crate::Result<SrcsetUrl> {
-        if url.0.contains(|c: char| c == ',' || c.is_ascii_whitespace()) {
+        if url
+            .0
+            .contains(|c: char| c == ',' || c.is_ascii_whitespace())
+        {
             return Err(worker::Error::RustError(format!("SrcsetUrl::new: the URL {:?} contains whitespace or a comma, which separate the candidates of a srcset", url.0)));
         }
         Ok(SrcsetUrl(url))
@@ -649,7 +666,10 @@ pub struct LocalUrl(String);
 
 impl LocalUrl {
     pub fn new(path: &str) -> Option<LocalUrl> {
-        let ok = path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') && path.bytes().all(|b| (0x21..=0x7e).contains(&b));
+        let ok = path.starts_with('/')
+            && !path.starts_with("//")
+            && !path.contains('\\')
+            && path.bytes().all(|b| (0x21..=0x7e).contains(&b));
         ok.then(|| LocalUrl(path.to_string()))
     }
 
@@ -696,8 +716,16 @@ mod tests {
             Markup::json_ld(value).unwrap().write_text(&mut out);
             out
         };
-        let inside = |html: &str| html.strip_prefix("<script type=\"application/ld+json\">").and_then(|rest| rest.strip_suffix("</script>")).map(str::to_string).unwrap_or_else(|| panic!("{html}"));
-        assert_eq!(written(&serde_json::json!({ "@type": "Product", "name": "Tea" })), r#"<script type="application/ld+json">{"@type":"Product","name":"Tea"}</script>"#);
+        let inside = |html: &str| {
+            html.strip_prefix("<script type=\"application/ld+json\">")
+                .and_then(|rest| rest.strip_suffix("</script>"))
+                .map(str::to_string)
+                .unwrap_or_else(|| panic!("{html}"))
+        };
+        assert_eq!(
+            written(&serde_json::json!({ "@type": "Product", "name": "Tea" })),
+            r#"<script type="application/ld+json">{"@type":"Product","name":"Tea"}</script>"#
+        );
         // What could end the element, start a comment or a character reference, or end a line in older JavaScript
         let name = "a </script><script>alert(1)</script> <!-- b --> &amp; c \u{2028}d\u{2029} \"e\" \\ 日本語";
         let value = serde_json::json!({ "@context": "https://schema.org", "name": name, "<key>": ["<", ">", "&"] });
@@ -708,7 +736,10 @@ mod tests {
         }
         assert!(json.contains(r"a \u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e \u003c!-- b --\u003e \u0026amp; c \u2028d\u2029"), "{json}");
         // A reader of the JSON gets the value back as it was
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap(), value);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            value
+        );
         // A type of the site, and a value that is not an object
         #[derive(serde::Serialize)]
         struct Crumb {
@@ -716,38 +747,90 @@ mod tests {
             position: u32,
         }
         let mut out = String::new();
-        Markup::json_ld(&[Crumb { name: "Home", position: 1 }]).unwrap().write_text(&mut out);
+        Markup::json_ld(&[Crumb {
+            name: "Home",
+            position: 1,
+        }])
+        .unwrap()
+        .write_text(&mut out);
         assert_eq!(inside(&out), r#"[{"name":"Home","position":1}]"#);
         // A value that does not serialize is an error, and nothing is written
         let keys: std::collections::BTreeMap<(u8, u8), u8> = [((1, 2), 3)].into();
-        let why = Markup::json_ld(&keys).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(why.contains("Markup::json_ld: the value does not serialize"), "{why}");
+        let why = Markup::json_ld(&keys)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            why.contains("Markup::json_ld: the value does not serialize"),
+            "{why}"
+        );
     }
 
     #[test]
     fn redirect_targets() {
         use super::{ExternalUrl, LocalUrl};
-        for ok in ["/", "/laws", "/login?next=%2Flaw%2Fkenpo%2F1", "/a/b#c", "/law/%E6%86%B2"] {
-            assert_eq!(LocalUrl::new(ok).map(|u| u.as_str().to_string()).as_deref(), Some(ok));
+        for ok in [
+            "/",
+            "/laws",
+            "/login?next=%2Flaw%2Fkenpo%2F1",
+            "/a/b#c",
+            "/law/%E6%86%B2",
+        ] {
+            assert_eq!(
+                LocalUrl::new(ok).map(|u| u.as_str().to_string()).as_deref(),
+                Some(ok)
+            );
         }
-        for ng in ["", "laws", "//evil.example/", "/\\evil", "https://evil.example/", "/a b", "/日本語", "/a\n", "/a\u{7f}", "javascript:alert(1)"] {
+        for ng in [
+            "",
+            "laws",
+            "//evil.example/",
+            "/\\evil",
+            "https://evil.example/",
+            "/a b",
+            "/日本語",
+            "/a\n",
+            "/a\u{7f}",
+            "javascript:alert(1)",
+        ] {
             assert!(LocalUrl::new(ng).is_none(), "{ng:?}");
         }
-        assert_eq!(ExternalUrl::https("https://pay.example/checkout?id=1").unwrap().as_str(), "https://pay.example/checkout?id=1");
-        for ng in ["/local", "http://pay.example/", "https://user:pw@pay.example/", "https:///a", "javascript:alert(1)", "https://pay.example/a b"] {
+        assert_eq!(
+            ExternalUrl::https("https://pay.example/checkout?id=1")
+                .unwrap()
+                .as_str(),
+            "https://pay.example/checkout?id=1"
+        );
+        for ng in [
+            "/local",
+            "http://pay.example/",
+            "https://user:pw@pay.example/",
+            "https:///a",
+            "javascript:alert(1)",
+            "https://pay.example/a b",
+        ] {
             assert!(ExternalUrl::https(ng).is_none(), "{ng:?}");
         }
-        assert_eq!(LocalUrl::new("/x").unwrap().to_url(), super::Url::local("/x").unwrap());
+        assert_eq!(
+            LocalUrl::new("/x").unwrap().to_url(),
+            super::Url::local("/x").unwrap()
+        );
     }
 
     #[test]
     fn markup_is_a_template() {
         // Rendered HTML can be returned as is (without a wrapper template). The content is output as is, not escaped twice
-        struct Row { name: String }
+        struct Row {
+            name: String,
+        }
         impl super::Islands for Row {}
         impl super::EmbeddableTemplate for Row {}
         impl super::Template for Row {
-            fn __hermet_render(&self, out: &mut String) { out.push_str("<b>"); super::TextValue::write_text(&self.name, out); out.push_str("</b>"); }
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<b>");
+                super::TextValue::write_text(&self.name, out);
+                out.push_str("</b>");
+            }
         }
         let m = super::Markup::of(&Row { name: "<x>".into() });
         assert_eq!(super::Template::to_html(&m), "<b>&lt;x&gt;</b>");
@@ -758,11 +841,17 @@ mod tests {
     #[test]
     fn each_over_references() {
         // `Markup::each(&rows)` renders the rows as `Markup::each(rows)` does, and leaves them to the caller (#314)
-        struct Row { name: String }
+        struct Row {
+            name: String,
+        }
         impl super::Islands for Row {}
         impl super::EmbeddableTemplate for Row {}
         impl super::Template for Row {
-            fn __hermet_render(&self, out: &mut String) { out.push_str("<li>"); super::TextValue::write_text(&self.name, out); out.push_str("</li>"); }
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<li>");
+                super::TextValue::write_text(&self.name, out);
+                out.push_str("</li>");
+            }
         }
         let rows = vec![Row { name: "a".into() }, Row { name: "<b>".into() }];
         let by_ref = super::Markup::each(&rows).into_html();
@@ -771,7 +860,9 @@ mod tests {
         assert_eq!(super::Markup::each(rows).into_html(), by_ref);
         // A reference keeps the template's placeholders, so a template that has one is refused through a reference too
         struct Wired;
-        impl super::Islands for Wired { const PLACEHOLDER_NAMES: &'static [&'static str] = &["cart"]; }
+        impl super::Islands for Wired {
+            const PLACEHOLDER_NAMES: &'static [&'static str] = &["cart"];
+        }
         assert_eq!(<&Wired as super::Islands>::PLACEHOLDER_NAMES, ["cart"]);
     }
 
@@ -794,7 +885,11 @@ mod tests {
             ("plain ascii text", "plain ascii text", "plain ascii text"),
             ("日本語と絵文字🦀", "日本語と絵文字🦀", "日本語と絵文字🦀"),
             ("&<>\"'", "&amp;&lt;&gt;\"'", "&amp;&lt;&gt;&quot;&#39;"),
-            ("第一条<a href=\"x\"> & '第二条'🦀", "第一条&lt;a href=\"x\"&gt; &amp; '第二条'🦀", "第一条&lt;a href=&quot;x&quot;&gt; &amp; &#39;第二条&#39;🦀"),
+            (
+                "第一条<a href=\"x\"> & '第二条'🦀",
+                "第一条&lt;a href=\"x\"&gt; &amp; '第二条'🦀",
+                "第一条&lt;a href=&quot;x&quot;&gt; &amp; &#39;第二条&#39;🦀",
+            ),
             ("&leading", "&amp;leading", "&amp;leading"),
             ("trailing>", "trailing&gt;", "trailing&gt;"),
         ] {
@@ -851,7 +946,8 @@ mod tests {
 
     #[test]
     fn trusted_html_only_after_check() {
-        let ok = TrustedHtml::checked("<p>第一条　<a href=\"/law/x/2\">第二条</a></p>".into()).unwrap();
+        let ok =
+            TrustedHtml::checked("<p>第一条　<a href=\"/law/x/2\">第二条</a></p>".into()).unwrap();
         let mut out = String::new();
         ok.write_text(&mut out);
         assert_eq!(out, "<p>第一条　<a href=\"/law/x/2\">第二条</a></p>");
@@ -862,33 +958,80 @@ mod tests {
     #[test]
     fn a_query_is_built_with_every_value_encoded() {
         let base = Url::local("/tags/d1").unwrap();
-        assert_eq!(base.with_query(&[("sort", "oldest"), ("page", "2")]).unwrap().as_str(), "/tags/d1?sort=oldest&page=2");
+        assert_eq!(
+            base.with_query(&[("sort", "oldest"), ("page", "2")])
+                .unwrap()
+                .as_str(),
+            "/tags/d1?sort=oldest&page=2"
+        );
         // A value with & = # space or non-ASCII stays one value, and reads back as it was
         let odd = "a&b=c #d あ+";
         let built = base.with_query(&[("q", odd), ("page", "1")]).unwrap();
-        assert_eq!(built.as_str(), "/tags/d1?q=a%26b%3Dc%20%23d%20%E3%81%82%2B&page=1");
+        assert_eq!(
+            built.as_str(),
+            "/tags/d1?q=a%26b%3Dc%20%23d%20%E3%81%82%2B&page=1"
+        );
         let read = crate::island_query(built.as_str().split_once('?').unwrap().1, &["q", "page"]);
         assert_eq!((read.get("q"), read.get("page")), (Some(odd), Some("1")));
         // No pairs: unchanged. A URL that already has a query or a fragment is refused
         assert_eq!(base.with_query(&[]).unwrap(), base);
-        assert!(Url::local("/a?x=1").unwrap().with_query(&[("y", "2")]).is_none());
-        assert!(Url::local("/a#top").unwrap().with_query(&[("y", "2")]).is_none());
+        assert!(Url::local("/a?x=1")
+            .unwrap()
+            .with_query(&[("y", "2")])
+            .is_none());
+        assert!(Url::local("/a#top")
+            .unwrap()
+            .with_query(&[("y", "2")])
+            .is_none());
     }
 
     #[test]
     fn a_fragment_is_a_name_after_a_hash() {
         assert_eq!(Url::fragment("install").unwrap().as_str(), "#install");
         assert_eq!(Url::fragment("c-fn:1").unwrap().as_str(), "#c-fn:1");
-        assert_eq!(Url::fragment("ストレージが2種類あった理由").unwrap().as_str(), "#ストレージが2種類あった理由");
-        for bad in ["", "a b", "a\tb", "a\nb", "a\u{3000}b", "a\"b", "a'b", "a<b", "a>b", "a&b", "a`b", "a\u{202E}b", "a\u{200F}b", "a\u{2066}b", "a\u{061C}b", "a\u{0}b"] {
+        assert_eq!(
+            Url::fragment("ストレージが2種類あった理由")
+                .unwrap()
+                .as_str(),
+            "#ストレージが2種類あった理由"
+        );
+        for bad in [
+            "",
+            "a b",
+            "a\tb",
+            "a\nb",
+            "a\u{3000}b",
+            "a\"b",
+            "a'b",
+            "a<b",
+            "a>b",
+            "a&b",
+            "a`b",
+            "a\u{202E}b",
+            "a\u{200F}b",
+            "a\u{2066}b",
+            "a\u{061C}b",
+            "a\u{0}b",
+        ] {
             assert!(Url::fragment(bad).is_none(), "{bad:?}");
         }
         // What a browser would read as something else than the id is encoded (checked in Chromium: each reaches its id)
-        for (id, written) in [("100%", "#100%25"), ("節%41", "#節%2541"), ("part:~:notes", "#part:%7E:notes"), ("a:~:b%20c", "#a:%7E:b%2520c"), ("a:~b", "#a:~b"), ("a:~:~:b", "#a:%7E:%7E:b"), ("a:~::~:b", "#a:%7E::%7E:b")] {
+        for (id, written) in [
+            ("100%", "#100%25"),
+            ("節%41", "#節%2541"),
+            ("part:~:notes", "#part:%7E:notes"),
+            ("a:~:b%20c", "#a:%7E:b%2520c"),
+            ("a:~b", "#a:~b"),
+            ("a:~:~:b", "#a:%7E:%7E:b"),
+            ("a:~::~:b", "#a:%7E::%7E:b"),
+        ] {
             assert_eq!(Url::fragment(id).unwrap().as_str(), written);
         }
         // No query after a fragment
-        assert!(Url::fragment("top").unwrap().with_query(&[("y", "2")]).is_none());
+        assert!(Url::fragment("top")
+            .unwrap()
+            .with_query(&[("y", "2")])
+            .is_none());
         let mut out = String::new();
         Url::fragment("install").unwrap().write_attr_url(&mut out);
         assert_eq!(out, "#install");
@@ -897,13 +1040,28 @@ mod tests {
     #[test]
     fn url_rules() {
         assert!(Url::local("/products/1").is_some());
-        for bad in ["products/1", "//evil.example/x", "javascript:alert(1)", "/a\\b", "/a\nb"] {
+        for bad in [
+            "products/1",
+            "//evil.example/x",
+            "javascript:alert(1)",
+            "/a\\b",
+            "/a\nb",
+        ] {
             assert!(Url::local(bad).is_none(), "{bad}");
         }
-        assert_eq!(Url::https("https://example.com/a?b=1").unwrap().as_str(), "https://example.com/a?b=1");
+        assert_eq!(
+            Url::https("https://example.com/a?b=1").unwrap().as_str(),
+            "https://example.com/a?b=1"
+        );
         // The normalized form is stored (the same form browsers read)
-        assert_eq!(Url::https("https://EXAMPLE.com").unwrap().as_str(), "https://example.com/");
-        assert_eq!(Url::https("https://例え.jp/").unwrap().as_str(), "https://xn--r8jz45g.jp/");
+        assert_eq!(
+            Url::https("https://EXAMPLE.com").unwrap().as_str(),
+            "https://example.com/"
+        );
+        assert_eq!(
+            Url::https("https://例え.jp/").unwrap().as_str(),
+            "https://xn--r8jz45g.jp/"
+        );
         for bad in [
             "http://example.com",
             "https://",

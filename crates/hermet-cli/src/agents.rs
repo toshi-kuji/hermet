@@ -51,7 +51,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
 /// The notes as they are written: the first line, the text, the last line. Lines end with `\n`.
 pub(crate) fn notes() -> String {
     let body = BODY.replace("\r\n", "\n");
-    format!("{FIRST_START}{}{LINE_END}\n{body}{LAST_START}{}{LINE_END}\n", env!("CARGO_PKG_VERSION"), hash(&body))
+    format!(
+        "{FIRST_START}{}{LINE_END}\n{body}{LAST_START}{}{LINE_END}\n",
+        env!("CARGO_PKG_VERSION"),
+        hash(&body)
+    )
 }
 
 fn hash(body: &str) -> String {
@@ -92,7 +96,12 @@ pub(crate) fn find(text: &str) -> Vec<Found> {
         lines.push((at, line.strip_suffix('\n').unwrap_or(line)));
         at += line.len();
     }
-    let version_of = |line: &str| line.trim_end().strip_prefix(FIRST_START).and_then(|rest| rest.strip_suffix(LINE_END)).map(str::to_string);
+    let version_of = |line: &str| {
+        line.trim_end()
+            .strip_prefix(FIRST_START)
+            .and_then(|rest| rest.strip_suffix(LINE_END))
+            .map(str::to_string)
+    };
     let mut fence: Option<&str> = None;
     let mut index = 0;
     while index < lines.len() {
@@ -107,13 +116,18 @@ pub(crate) fn find(text: &str) -> Vec<Found> {
                 continue;
             }
             None => {
-                if let Some(marks) = ["```", "~~~"].into_iter().find(|marks| trimmed.starts_with(marks)) {
+                if let Some(marks) = ["```", "~~~"]
+                    .into_iter()
+                    .find(|marks| trimmed.starts_with(marks))
+                {
                     fence = Some(marks);
                     continue;
                 }
             }
         }
-        let Some(version) = version_of(line) else { continue };
+        let Some(version) = version_of(line) else {
+            continue;
+        };
         let first = index - 1;
         // The last line: before the next first line, or the notes have no end
         let mut last = None;
@@ -151,7 +165,12 @@ pub(crate) fn find(text: &str) -> Vec<Found> {
                 None => State::Kept("their last line does not carry the hash of the text, so whether the text was changed cannot be told".to_string()),
             }
         };
-        found.push(Found { line: first, span: (start, end), crlf, state });
+        found.push(Found {
+            line: first,
+            span: (start, end),
+            crlf,
+            state,
+        });
     }
     found
 }
@@ -163,8 +182,16 @@ pub(crate) fn replaced(text: &str, found: &[Found]) -> String {
     let own = notes();
     let own = own.trim_end_matches('\n');
     // From the end, so that an earlier place is not moved by a later one
-    for notes in found.iter().rev().filter(|f| matches!(f.state, State::Old(_))) {
-        let new = if notes.crlf { own.replace('\n', "\r\n") } else { own.to_string() };
+    for notes in found
+        .iter()
+        .rev()
+        .filter(|f| matches!(f.state, State::Old(_)))
+    {
+        let new = if notes.crlf {
+            own.replace('\n', "\r\n")
+        } else {
+            own.to_string()
+        };
         out.replace_range(notes.span.0..notes.span.1, &new);
     }
     out
@@ -178,14 +205,19 @@ pub(crate) fn search(site: &Path) -> Vec<(PathBuf, String, Vec<Found>)> {
     let mut out = Vec::new();
     let mut folders = vec![site.to_path_buf()];
     while let Some(folder) = folders.pop() {
-        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
         for entry in entries.flatten() {
             // The type of the entry itself: a symbolic link is neither a file nor a folder here
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
             let name = entry.file_name();
             if kind.is_dir() {
-                let skipped = SKIPPED_FOLDERS.iter().any(|skipped| name == *skipped) || (folder == site && name == BUILD_FOLDER);
+                let skipped = SKIPPED_FOLDERS.iter().any(|skipped| name == *skipped)
+                    || (folder == site && name == BUILD_FOLDER);
                 if !skipped {
                     folders.push(path);
                 }
@@ -193,7 +225,9 @@ pub(crate) fn search(site: &Path) -> Vec<(PathBuf, String, Vec<Found>)> {
                 if entry.metadata().map_or(true, |m| m.len() > LARGEST_FILE) {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(&path) else { continue };
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
                 if !text.contains(FIRST_START) {
                     continue;
                 }
@@ -214,23 +248,55 @@ mod tests {
 
     /// Notes as an older `hermet` wrote them: another version and another text, with the hash of that text.
     fn older(version: &str, body: &str) -> String {
-        format!("{FIRST_START}{version}{LINE_END}\n{body}{LAST_START}{}{LINE_END}\n", hash(body))
+        format!(
+            "{FIRST_START}{version}{LINE_END}\n{body}{LAST_START}{}{LINE_END}\n",
+            hash(body)
+        )
     }
 
     #[test]
     fn the_notes_are_short_and_carry_their_version_and_the_hash_of_their_text() {
         let notes = notes();
         let lines: Vec<&str> = notes.lines().collect();
-        assert_eq!(lines[0], concat!("<!-- hermet agents, ", env!("CARGO_PKG_VERSION"), " -->"));
+        assert_eq!(
+            lines[0],
+            concat!("<!-- hermet agents, ", env!("CARGO_PKG_VERSION"), " -->")
+        );
         let last = lines.last().unwrap();
-        let named = last.strip_prefix("<!-- end of hermet agents, sha256 ").and_then(|rest| rest.strip_suffix(" -->")).unwrap();
+        let named = last
+            .strip_prefix("<!-- end of hermet agents, sha256 ")
+            .and_then(|rest| rest.strip_suffix(" -->"))
+            .unwrap();
         assert_eq!(named.len(), 64);
-        assert_eq!(named, hash(&lines[1..lines.len() - 1].iter().map(|l| format!("{l}\n")).collect::<String>()));
+        assert_eq!(
+            named,
+            hash(
+                &lines[1..lines.len() - 1]
+                    .iter()
+                    .map(|l| format!("{l}\n"))
+                    .collect::<String>()
+            )
+        );
         assert!(notes.ends_with(" -->\n") && !notes.contains('\r'));
         // Short enough to be read whole each time: the rules, the commands, where the guide is
-        assert!(lines.len() <= 53 && lines[1..lines.len() - 1].iter().all(|l| l.chars().count() <= 80), "{} lines", lines.len());
+        assert!(
+            lines.len() <= 53
+                && lines[1..lines.len() - 1]
+                    .iter()
+                    .all(|l| l.chars().count() <= 80),
+            "{} lines",
+            lines.len()
+        );
         // And what this command finds in them is the notes of this version
-        assert_eq!(find(&notes), [Found { line: 0, span: (0, notes.len() - 1), crlf: false, state: State::Current }]);
+        assert_eq!(
+            find(&notes),
+            [Found {
+                line: 0,
+                span: (0, notes.len() - 1),
+                crlf: false,
+                state: State::Current
+            }]
+        );
     }
 
     /// What can be checked without a person: the commands and the files the notes name, and the guide's address.
@@ -238,20 +304,49 @@ mod tests {
     fn what_the_notes_name_is_there() {
         let named: Vec<&str> = BODY.split('`').skip(1).step_by(2).collect();
         // Every `hermet <command>` is a command of this CLI
-        let commands: Vec<&str> = named.iter().filter_map(|n| n.strip_prefix("hermet ")).collect();
-        assert_eq!(commands, ["check", "check --full", "build", "dev", "update", "check"]);
+        let commands: Vec<&str> = named
+            .iter()
+            .filter_map(|n| n.strip_prefix("hermet "))
+            .collect();
+        assert_eq!(
+            commands,
+            ["check", "check --full", "build", "dev", "update", "check"]
+        );
         for command in commands {
             // The command is the first word; what follows it is a flag of that command, named in its help too
             let (name, flag) = command.split_once(' ').unwrap_or((command, ""));
-            let help = crate::help::asked(&[name.to_string(), "--help".to_string()]).expect(command);
+            let help =
+                crate::help::asked(&[name.to_string(), "--help".to_string()]).expect(command);
             assert!(help.contains(flag), "{command}");
         }
         // Every file is one hermet new writes, except the one the notes say not to add, and the layout a folder of
         // Markdown can have (a site adds that folder itself)
         let written = crate::new::files("site", None).unwrap();
-        let files: Vec<&str> = named.iter().copied().filter(|n| [".rs", ".html", ".toml", ".md"].iter().any(|end| n.ends_with(end))).collect();
-        assert_eq!(files, ["src/pages/home.html", "src/pages/home.rs", "src/manifest.rs", "layout.html", "cloudflare.rs", "wrangler.toml", "Cargo.toml"]);
-        for file in files.iter().filter(|f| !["wrangler.toml", "layout.html"].contains(*f)) {
+        let files: Vec<&str> = named
+            .iter()
+            .copied()
+            .filter(|n| {
+                [".rs", ".html", ".toml", ".md"]
+                    .iter()
+                    .any(|end| n.ends_with(end))
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "src/pages/home.html",
+                "src/pages/home.rs",
+                "src/manifest.rs",
+                "layout.html",
+                "cloudflare.rs",
+                "wrangler.toml",
+                "Cargo.toml"
+            ]
+        );
+        for file in files
+            .iter()
+            .filter(|f| !["wrangler.toml", "layout.html"].contains(*f))
+        {
             assert!(written.iter().any(|(name, _)| name == file), "{file}");
         }
         // The whole guide is where the website writes it, on the site's own address
@@ -259,8 +354,12 @@ mod tests {
         let website = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../website");
         // The package on crates.io has no website beside it: the check is for the repository
         if website.is_dir() {
-            assert!(fs::read_to_string(website.join("src/bin/render.rs")).unwrap().contains("write(\"llms-full.txt\""));
-            assert!(fs::read_to_string(website.join("cloudflare.rs")).unwrap().contains("hermet.build"));
+            assert!(fs::read_to_string(website.join("src/bin/render.rs"))
+                .unwrap()
+                .contains("write(\"llms-full.txt\""));
+            assert!(fs::read_to_string(website.join("cloudflare.rs"))
+                .unwrap()
+                .contains("hermet.build"));
         }
     }
 
@@ -269,8 +368,14 @@ mod tests {
         let old = older("0.0.1", "# Old notes\n\nA rule.\n");
         let text = format!("# My site\n\nMine, before.\n\n{old}\nMine, after.\n");
         let found = find(&text);
-        assert_eq!(found.iter().map(|f| (f.line, &f.state)).collect::<Vec<_>>(), [(4, &State::Old("0.0.1".to_string()))]);
-        assert_eq!(replaced(&text, &found), format!("# My site\n\nMine, before.\n\n{}\nMine, after.\n", notes()));
+        assert_eq!(
+            found.iter().map(|f| (f.line, &f.state)).collect::<Vec<_>>(),
+            [(4, &State::Old("0.0.1".to_string()))]
+        );
+        assert_eq!(
+            replaced(&text, &found),
+            format!("# My site\n\nMine, before.\n\n{}\nMine, after.\n", notes())
+        );
         // Run again, there is nothing to do
         assert_eq!(find(&replaced(&text, &found))[0].state, State::Current);
 
@@ -279,17 +384,27 @@ mod tests {
         let found = find(&text);
         assert_eq!(found[0].state, State::Old("0.0.1".to_string()));
         let new = replaced(&text, &found);
-        assert_eq!(new, format!("# My site\n\nMine, before.\n\n{}\nMine, after.\n", notes()).replace('\n', "\r\n"));
+        assert_eq!(
+            new,
+            format!("# My site\n\nMine, before.\n\n{}\nMine, after.\n", notes())
+                .replace('\n', "\r\n")
+        );
         assert_eq!(find(&new)[0].state, State::Current);
 
         // Two copies in one file (hermet agents >> twice), and a file that ends without a line ending
         let text = format!("{old}between\n{}", old.trim_end());
         let found = find(&text);
         assert_eq!(found.len(), 2);
-        assert_eq!(replaced(&text, &found), format!("{}between\n{}", notes(), notes().trim_end()));
+        assert_eq!(
+            replaced(&text, &found),
+            format!("{}between\n{}", notes(), notes().trim_end())
+        );
 
         // The same text under another version (a release that did not change the notes): the two lines follow
-        let same = notes().replace(concat!("agents, ", env!("CARGO_PKG_VERSION")), "agents, 0.0.1");
+        let same = notes().replace(
+            concat!("agents, ", env!("CARGO_PKG_VERSION")),
+            "agents, 0.0.1",
+        );
         assert_eq!(find(&same)[0].state, State::Old("0.0.1".to_string()));
         assert_eq!(replaced(&same, &find(&same)), notes());
     }
@@ -298,27 +413,45 @@ mod tests {
     fn notes_that_were_changed_or_cannot_be_judged_are_kept() {
         let old = older("0.0.1", "# Old notes\n\nA rule.\n");
         let kept = |text: &str| match &find(text)[..] {
-            [Found { state: State::Kept(why), .. }] => {
+            [Found {
+                state: State::Kept(why),
+                ..
+            }] => {
                 assert_eq!(replaced(text, &find(text)), text);
                 why.clone()
             }
             other => panic!("{other:?}"),
         };
         // A rule the owner changed, and a line the owner added between the two lines
-        assert!(kept(&old.replace("A rule.", "My rule.")).contains("was changed since hermet wrote it"));
+        assert!(
+            kept(&old.replace("A rule.", "My rule.")).contains("was changed since hermet wrote it")
+        );
         assert!(kept(&old.replace("A rule.\n", "A rule.\nAnd mine.\n")).contains("was changed"));
         // The notes of this version, edited
-        assert!(kept(&notes().replacen(BODY, &format!("My rule.\n{BODY}"), 1)).contains("was changed"));
+        assert!(
+            kept(&notes().replacen(BODY, &format!("My rule.\n{BODY}"), 1)).contains("was changed")
+        );
         // No last line; a last line without a hash (cut short by hand)
         assert!(kept(old.rsplit_once("<!-- end").unwrap().0).contains("no last line"));
-        assert!(kept(&format!("{}<!-- end of hermet agents -->\n", old.rsplit_once("<!-- end").unwrap().0)).contains("does not carry the hash"));
+        assert!(kept(&format!(
+            "{}<!-- end of hermet agents -->\n",
+            old.rsplit_once("<!-- end").unwrap().0
+        ))
+        .contains("does not carry the hash"));
         // Newer than this hermet: not moved back. A first line that names no version
-        assert!(kept(&older("999.0.0", "# Newer\n")).contains("the notes of hermet 999.0.0, newer than this hermet"));
+        assert!(kept(&older("999.0.0", "# Newer\n"))
+            .contains("the notes of hermet 999.0.0, newer than this hermet"));
         assert!(kept(&older("soon", "# Notes\n")).contains("names no version"));
         // Notes without a last line, then whole ones: the first is kept, the second replaced
         let text = format!("{}{old}", old.rsplit_once("<!-- end").unwrap().0);
         let found = find(&text);
-        assert!(matches!((&found[0].state, &found[1].state), (State::Kept(_), State::Old(_))), "{found:?}");
+        assert!(
+            matches!(
+                (&found[0].state, &found[1].state),
+                (State::Kept(_), State::Old(_))
+            ),
+            "{found:?}"
+        );
         assert!(replaced(&text, &found).ends_with(&notes()));
     }
 
@@ -326,7 +459,12 @@ mod tests {
     fn a_first_line_that_is_shown_and_not_written_is_not_the_notes() {
         let old = older("0.0.1", "# Old notes\n");
         // In a fenced code block, inside a line, after spaces
-        for text in [format!("An example:\n\n```markdown\n{old}```\n"), format!("~~~\n{old}~~~\n"), format!("The line `{}` is the first.\n", old.lines().next().unwrap()), format!("  {old}")] {
+        for text in [
+            format!("An example:\n\n```markdown\n{old}```\n"),
+            format!("~~~\n{old}~~~\n"),
+            format!("The line `{}` is the first.\n", old.lines().next().unwrap()),
+            format!("  {old}"),
+        ] {
             assert_eq!(find(&text), [], "{text}");
         }
         // After the block, the notes count again
@@ -339,7 +477,18 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let old = older("0.0.1", "# Old notes\n");
         let site = dir.join("site");
-        for file in ["AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md", ".cursor/rules/hermet.mdc", "docs/build/notes.txt", "target/AGENTS.md", "build/AGENTS.md", ".hermet/AGENTS.md", "sub/node_modules/x/AGENTS.md", ".git/AGENTS.md"] {
+        for file in [
+            "AGENTS.md",
+            "CLAUDE.md",
+            ".github/copilot-instructions.md",
+            ".cursor/rules/hermet.mdc",
+            "docs/build/notes.txt",
+            "target/AGENTS.md",
+            "build/AGENTS.md",
+            ".hermet/AGENTS.md",
+            "sub/node_modules/x/AGENTS.md",
+            ".git/AGENTS.md",
+        ] {
             fs::create_dir_all(site.join(file).parent().unwrap()).unwrap();
             fs::write(site.join(file), &old).unwrap();
         }
@@ -351,10 +500,28 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.join("shared"), site.join("linked")).unwrap();
-            std::os::unix::fs::symlink(dir.join("shared/AGENTS.md"), site.join("LINKED.md")).unwrap();
+            std::os::unix::fs::symlink(dir.join("shared/AGENTS.md"), site.join("LINKED.md"))
+                .unwrap();
         }
-        let found: Vec<String> = search(&site).into_iter().map(|(path, _, _)| path.strip_prefix(&site).unwrap().to_string_lossy().replace('\\', "/")).collect();
-        assert_eq!(found, [".cursor/rules/hermet.mdc", ".github/copilot-instructions.md", "AGENTS.md", "CLAUDE.md", "docs/build/notes.txt"]);
+        let found: Vec<String> = search(&site)
+            .into_iter()
+            .map(|(path, _, _)| {
+                path.strip_prefix(&site)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ".cursor/rules/hermet.mdc",
+                ".github/copilot-instructions.md",
+                "AGENTS.md",
+                "CLAUDE.md",
+                "docs/build/notes.txt"
+            ]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

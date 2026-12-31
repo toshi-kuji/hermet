@@ -2,7 +2,10 @@
 //! "Your favorites" is per user, so it is layered on with a Server Island.
 use hermet::{context, Markup, PageBody, Result, Url};
 
-use crate::{components::{framed, PageView}, laws};
+use crate::{
+    components::{framed, PageView},
+    laws,
+};
 
 pub struct LawIndexView {
     title: String,
@@ -44,13 +47,20 @@ pub fn page() -> PageBody {
 
 pub async fn load(ctx: context::Page) -> Result<Option<LawIndexView>> {
     let slug = ctx.params().require("slug")?;
-    let Some(law) = laws::find(ctx.shared(), slug).await? else { return Ok(None) };
+    let Some(law) = laws::find(ctx.shared(), slug).await? else {
+        return Ok(None);
+    };
     let toc = laws::toc(ctx.shared(), slug).await?;
     let link = |num: &str| Url::local(&format!("/law/{slug}/{num}")).expect("a same-site path");
-    let preamble: Vec<String> = serde_json::from_str(&law.preamble_json).map_err(|e| worker::Error::RustError(e.to_string()))?;
+    let preamble: Vec<String> = serde_json::from_str(&law.preamble_json)
+        .map_err(|e| worker::Error::RustError(e.to_string()))?;
     let top = toc.iter().map(|t| t.level).min().unwrap_or(0);
     let rows = toc.iter().filter_map(|t| {
-        Some(TocRow { depth: t.level - top, url: link(t.first_article.as_deref()?), title: t.title.clone() })
+        Some(TocRow {
+            depth: t.level - top,
+            url: link(t.first_article.as_deref()?),
+            title: t.title.clone(),
+        })
     });
     Ok(Some(LawIndexView {
         first: link("1"),

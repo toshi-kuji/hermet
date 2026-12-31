@@ -45,7 +45,9 @@ fn module_check(src: &str) -> Result<ModuleFacts, String> {
     if let Some(e) = parsed.diagnostics.first() {
         return Err(e.to_string());
     }
-    let semantic = SemanticBuilder::new().with_check_syntax_error(true).build(&parsed.program);
+    let semantic = SemanticBuilder::new()
+        .with_check_syntax_error(true)
+        .build(&parsed.program);
     if let Some(e) = semantic.diagnostics.first() {
         return Err(e.to_string());
     }
@@ -58,7 +60,8 @@ fn module_check(src: &str) -> Result<ModuleFacts, String> {
 
 /// Checks an original Client Island. Only code that parses as an ES Module and keeps its meaning when wrapped passes.
 pub fn check_island(script: &str) -> Result<(), String> {
-    let facts = module_check(script).map_err(|e| format!("cannot parse the Client Island <script> as an ES module: {e}"))?;
+    let facts = module_check(script)
+        .map_err(|e| format!("cannot parse the Client Island <script> as an ES module: {e}"))?;
     if facts.has_module_syntax {
         return Err("import and export declarations are not allowed when Client Island JS is bundled (experimental-island-bundle)".into());
     }
@@ -78,10 +81,16 @@ fn wrap(name: &str, body: &str) -> String {
 
 /// Bundles the Client Islands (name and JS) into one, in order. The bundle is also checked as an ES Module; if it does not parse, returns which Client Island broke it.
 pub fn bundle(islands: &[(String, String)]) -> Result<String, String> {
-    let out: String = islands.iter().map(|(name, body)| wrap(name, body)).collect();
+    let out: String = islands
+        .iter()
+        .map(|(name, body)| wrap(name, body))
+        .collect();
     if let Some(e) = module_problem(&out) {
         // Which Client Island: check each wrapped section on its own
-        let culprit = islands.iter().find(|(name, body)| module_problem(&wrap(name, body)).is_some()).map(|(name, _)| name.as_str());
+        let culprit = islands
+            .iter()
+            .find(|(name, body)| module_problem(&wrap(name, body)).is_some())
+            .map(|(name, _)| name.as_str());
         return Err(match culprit {
             Some(name) => format!("after bundling the Client Island JS, the section for {name} does not parse as an ES module: {e}"),
             None => format!("after bundling, the Client Island JS does not parse as an ES module: {e}"),
@@ -101,7 +110,10 @@ mod tests {
     #[test]
     fn bundles_and_keeps_each_island_in_its_own_scope() {
         let out = bundle(&[
-            isl("a", "const shared = 1; await new Promise((r) => setTimeout(r, 1));"),
+            isl(
+                "a",
+                "const shared = 1; await new Promise((r) => setTimeout(r, 1));",
+            ),
             isl("b", "const shared = 2; // last line is a comment"),
         ])
         .unwrap();
@@ -113,16 +125,18 @@ mod tests {
 
     #[test]
     fn original_islands_must_be_modules_that_survive_wrapping() {
-        assert!(check_island("customElements.define('x-a', class extends HTMLElement {});").is_ok());
+        assert!(
+            check_island("customElements.define('x-a', class extends HTMLElement {});").is_ok()
+        );
         assert!(check_island("await fetch('/api/x');").is_ok());
         for bad in [
-            "log.push('x';",            // syntax error
-            "let a; let a;",            // early error (duplicate declaration)
-            "with (a) {}",              // modules are strict
-            "break;",                   // break outside a loop
-            "return;",                  // top-level return (would pass once moved inside a function)
-            "import './x.js';",         // import declaration
-            "export const x = 1;",      // export declaration
+            "log.push('x';",                     // syntax error
+            "let a; let a;",                     // early error (duplicate declaration)
+            "with (a) {}",                       // modules are strict
+            "break;",                            // break outside a loop
+            "return;", // top-level return (would pass once moved inside a function)
+            "import './x.js';", // import declaration
+            "export const x = 1;", // export declaration
             "const u = import.meta.url;", // value changes
             "#!/usr/bin/env node\nconst a = 1;", // syntax error once moved inside a function
         ] {
@@ -223,9 +237,14 @@ mod tests {
     #[test]
     fn the_bundle_itself_is_checked() {
         // Forms that fail the original Client Island check are also stopped by the bundle check alone (verified on the final output)
-        let err = bundle(&[isl("ok", "const a = 1;"), isl("shebang", "#!/usr/bin/env node\nconst b = 1;")]).unwrap_err();
+        let err = bundle(&[
+            isl("ok", "const a = 1;"),
+            isl("shebang", "#!/usr/bin/env node\nconst b = 1;"),
+        ])
+        .unwrap_err();
         assert!(err.contains("shebang"), "{err}");
-        let err = bundle(&[isl("ok", "const a = 1;"), isl("exp", "export const b = 1;")]).unwrap_err();
+        let err =
+            bundle(&[isl("ok", "const a = 1;"), isl("exp", "export const b = 1;")]).unwrap_err();
         assert!(err.contains("exp"), "{err}");
     }
 }

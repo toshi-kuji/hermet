@@ -13,8 +13,15 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(
-        Worker::new("hermet-programs").compatibility_date("2026-11-13")
-            .env(DB, bindings::d1().id("programs-local").name("hermet-programs"))
-            .env(BRAKE, bindings::rate_limit().namespace("1609").simple(3, 60)),
+        Worker::new("hermet-programs")
+            .compatibility_date("2026-11-13")
+            .env(
+                DB,
+                bindings::d1().id("programs-local").name("hermet-programs"),
+            )
+            .env(
+                BRAKE,
+                bindings::rate_limit().namespace("1609").simple(3, 60),
+            ),
     ))
 }

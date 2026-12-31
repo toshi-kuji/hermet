@@ -52,17 +52,29 @@ impl Figures {
         };
         let name = format!("{lang}-{id}");
         let (alt, file, image, entry) = if let Some(alt) = illustration(lang, id) {
-            let (wide_svg, w, h) = read_artwork(&format!("{name}-wide.svg")).map_err(io::Error::other)?;
-            let (small_svg, sw, sh) = read_artwork(&format!("{name}-small.svg")).map_err(io::Error::other)?;
+            let (wide_svg, w, h) =
+                read_artwork(&format!("{name}-wide.svg")).map_err(io::Error::other)?;
+            let (small_svg, sw, sh) =
+                read_artwork(&format!("{name}-small.svg")).map_err(io::Error::other)?;
             let wide = hashed_svg_name(&format!("{name}-wide"), wide_svg.as_bytes());
             let small = hashed_svg_name(&format!("{name}-small"), small_svg.as_bytes());
             let image = Image::new(w, h).small(700, format!("/assets/figures/{small}"), sw, sh);
-            (alt.to_owned(), wide.clone(), image, FigureFiles::Illustrated { wide, small })
+            (
+                alt.to_owned(),
+                wide.clone(),
+                image,
+                FigureFiles::Illustrated { wide, small },
+            )
         } else {
             let (svg, w, h) = draw(source, lang);
             let file = hashed_svg_name(&name, svg.as_bytes());
             let image = Image::new(w as u32, h as u32).scrollable(format!("{prefix}{id}"));
-            (alternative(source), file.clone(), image, FigureFiles::Generated { file, svg })
+            (
+                alternative(source),
+                file.clone(),
+                image,
+                FigureFiles::Generated { file, svg },
+            )
         };
         let path = format!("/assets/figures/{file}");
         self.images.insert(path.clone(), image.lazy());
@@ -127,7 +139,10 @@ fn parse_view_box(svg: &str) -> Result<(u32, u32), String> {
         .split_ascii_whitespace()
         .collect();
     if parts.len() != 4 {
-        return Err(format!("invalid viewBox: {:?}", &tag[val_start..val_start + val_len]));
+        return Err(format!(
+            "invalid viewBox: {:?}",
+            &tag[val_start..val_start + val_len]
+        ));
     }
     let w: u32 = parts[2]
         .parse()
@@ -344,7 +359,11 @@ mod tests {
     use super::*;
 
     fn rewrite(figures: &mut Figures, body: &str, lang: &str) -> io::Result<String> {
-        super::super::rewrite_body(body, Some((figures, lang)), &mut std::collections::HashMap::new())
+        super::super::rewrite_body(
+            body,
+            Some((figures, lang)),
+            &mut std::collections::HashMap::new(),
+        )
     }
 
     #[test]
@@ -390,14 +409,20 @@ plain text
         let ja = "```text\n本A → [注文]\n```\n\n図1-3　受け付ける\n";
         let en = "```text\r\nA → <form> & B\r\n```\r\n\r\nFigure 1-3  The `form`\r\n";
         let page = rewrite(&mut figures, ja, "ja").unwrap();
-        let FigureFiles::Generated { file: ja_file, svg: ja_svg } = &figures.files["ja-1-3"] else {
+        let FigureFiles::Generated {
+            file: ja_file,
+            svg: ja_svg,
+        } = &figures.files["ja-1-3"]
+        else {
             panic!("expected generated diagram for ja-1-3");
         };
         let expected_ja_hash = hermet_syntax::hex(&hermet_syntax::sha256(ja_svg.as_bytes())[..8]);
         assert_eq!(ja_file, &format!("ja-1-3.{expected_ja_hash}.svg"));
         assert!(page.contains(&format!(r"![本A → \[注文\]](/assets/figures/{ja_file})")));
         assert!(page.ends_with("**図1-3** 受け付ける\n"));
-        assert!(figures.image(&format!("/assets/figures/{ja_file}")).is_some());
+        assert!(figures
+            .image(&format!("/assets/figures/{ja_file}"))
+            .is_some());
 
         let page = rewrite(&mut figures, en, "en").unwrap();
         assert!(page.ends_with("**Figure 1-3** The `form`\r\n"));
@@ -443,5 +468,4 @@ plain text
         assert!(parse_view_box("<svg viewBox=\"0 0 0 468\"></svg>").is_err());
         assert!(parse_view_box("<svg viewBox=\"0 0 10000 468\"></svg>").is_err());
     }
-
 }

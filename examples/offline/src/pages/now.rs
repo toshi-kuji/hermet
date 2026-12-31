@@ -8,5 +8,7 @@ pub struct Now {
 hermet::template!(Now, "pages/now.html");
 
 pub async fn load() -> Result<Option<Now>> {
-    Ok(Some(Now { title: "Rendered on request" }))
+    Ok(Some(Now {
+        title: "Rendered on request",
+    }))
 }

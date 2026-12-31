@@ -17,8 +17,15 @@ struct Submitted {
 
 fn decision(form: &FormData) -> Result<(u64, Redirect), Reject> {
     // A post's ID is at most 53 bits (src/api/posting.rs); anything else is not one
-    let id: u64 = form.get("id").and_then(|v| v.parse().ok()).filter(|n| *n < (1u64 << 53)).ok_or(Reject::BadRequest)?;
-    Ok((id, Redirect::to(post::review_url(post::review_page(form.get("page"))))))
+    let id: u64 = form
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n < (1u64 << 53))
+        .ok_or(Reject::BadRequest)?;
+    Ok((
+        id,
+        Redirect::to(post::review_url(post::review_page(form.get("page")))),
+    ))
 }
 
 pub async fn reject(ctx: context::Form, form: FormData) -> Result<Redirect, Reject> {
@@ -27,7 +34,8 @@ pub async fn reject(ctx: context::Form, form: FormData) -> Result<Redirect, Reje
     }
     let (id, back) = decision(&form)?;
     // A stale form cannot remove a published post. Deletion frees both draft slots in the same write.
-    ctx.bindings().d1(DB)?
+    ctx.bindings()
+        .d1(DB)?
         .prepare("DELETE FROM posts WHERE id = ?1 AND status = 'submitted'")
         .bind(&[JsValue::from(id as f64)])?
         .run()
@@ -61,7 +69,12 @@ pub async fn approve(ctx: context::Form, form: FormData) -> Result<Redirect, Rej
         ])
         .await?;
         // A rejection between the lookup and this batch also makes the insert a no-op.
-        if result.first().and_then(|r| r.meta().ok().flatten()).and_then(|m| m.changes) == Some(0) {
+        if result
+            .first()
+            .and_then(|r| r.meta().ok().flatten())
+            .and_then(|m| m.changes)
+            == Some(0)
+        {
             return Ok(back);
         }
     }
@@ -72,8 +85,12 @@ pub async fn approve(ctx: context::Form, form: FormData) -> Result<Redirect, Rej
     // pages catch up when their TTL ends (an hour)
     match ctx.purge(&[Purge::Tag(articles::TAG.to_string())]).await {
         Ok(PurgeOutcome::Done | PurgeOutcome::Skipped) => {}
-        Ok(outcome) => worker::console_warn!("approve: the purge of the articles tag was not done now: {outcome:?}"),
-        Err(e) => worker::console_error!("approve: the purge of the articles tag failed and is not queued: {e:?}"),
+        Ok(outcome) => worker::console_warn!(
+            "approve: the purge of the articles tag was not done now: {outcome:?}"
+        ),
+        Err(e) => worker::console_error!(
+            "approve: the purge of the articles tag failed and is not queued: {e:?}"
+        ),
     }
     Ok(back)
 }

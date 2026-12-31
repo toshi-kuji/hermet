@@ -44,18 +44,44 @@ impl Chapter {
     fn words(&self) -> &'static guide::translation::Words {
         use guide::translation::Words;
         static WORDS: std::sync::OnceLock<Vec<(&str, Words)>> = std::sync::OnceLock::new();
-        let words = WORDS.get_or_init(|| JAPANESE.iter().map(|(slug, file)| (*slug, Words::read(file).unwrap_or_else(|why| panic!("chapters/ja/{slug}.txt: {why}")))).collect());
-        &words.iter().find(|(slug, _)| *slug == self.slug).unwrap_or_else(|| panic!("{} has no Japanese in JAPANESE", self.slug)).1
+        let words = WORDS.get_or_init(|| {
+            JAPANESE
+                .iter()
+                .map(|(slug, file)| {
+                    (
+                        *slug,
+                        Words::read(file)
+                            .unwrap_or_else(|why| panic!("chapters/ja/{slug}.txt: {why}")),
+                    )
+                })
+                .collect()
+        });
+        &words
+            .iter()
+            .find(|(slug, _)| *slug == self.slug)
+            .unwrap_or_else(|| panic!("{} has no Japanese in JAPANESE", self.slug))
+            .1
     }
 
     fn text(&self, lang: Lang) -> Text {
-        let english = Text { nav: self.nav, title: self.title, summary: self.summary };
+        let english = Text {
+            nav: self.nav,
+            title: self.title,
+            summary: self.summary,
+        };
         match lang {
             Lang::En => english,
             #[cfg(not(target_arch = "wasm32"))]
             Lang::Ja => {
-                let [nav, title, summary] = self.words().names([self.nav, self.title, self.summary]).unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug));
-                Text { nav, title, summary }
+                let [nav, title, summary] = self
+                    .words()
+                    .names([self.nav, self.title, self.summary])
+                    .unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug));
+                Text {
+                    nav,
+                    title,
+                    summary,
+                }
             }
             #[cfg(target_arch = "wasm32")]
             Lang::Ja => english,
@@ -118,13 +144,26 @@ const CHAPTERS: [Chapter; 22] = [
 
 /// The contents: every group with its chapters. `current` is the slug of the chapter being read, if any.
 fn toc(lang: Lang, current: Option<&str>) -> Markup {
-    Markup::each(lang.pick(GROUPS, GROUPS_JA).into_iter().enumerate().map(|(index, name)| TocGroup {
-        name,
-        items: Markup::each(CHAPTERS.iter().filter(|c| c.group == index).map(|c| {
-            let (href, title) = c.link(lang);
-            TocItem { href, title, current: if current == Some(c.slug) { "page" } else { "false" } }
-        })),
-    }))
+    Markup::each(
+        lang.pick(GROUPS, GROUPS_JA)
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| TocGroup {
+                name,
+                items: Markup::each(CHAPTERS.iter().filter(|c| c.group == index).map(|c| {
+                    let (href, title) = c.link(lang);
+                    TocItem {
+                        href,
+                        title,
+                        current: if current == Some(c.slug) {
+                            "page"
+                        } else {
+                            "false"
+                        },
+                    }
+                })),
+            }),
+    )
 }
 
 /// The version in the footers of the guide, the same words in every language.
@@ -209,7 +248,11 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
     let other = lang.pick(Lang::Ja, Lang::En);
     Ok(Some(Index {
         font_preload: FontPreload::markup(),
-        header: SiteHeader::with_search(lang, lang.other("/guide"), Markup::of(&guide::Search::new(lang))),
+        header: SiteHeader::with_search(
+            lang,
+            lang.other("/guide"),
+            Markup::of(&guide::Search::new(lang)),
+        ),
         path: ctx.url().as_str().to_string(),
         start: CHAPTERS[0].link(lang).0,
         book_url: lang.at("/book/"),
@@ -224,7 +267,10 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
         begin: lang.pick("Start reading", "最初から読む"),
         shared: lang.pick("Shared HTML", "共有HTML"),
         chapters: lang.pick("Chapters", "章の一覧"),
-        foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
+        foot: lang.pick(
+            "Hermet: Getting started · The sources are the README and samples of ",
+            "Hermetガイド · ",
+        ),
         version: VERSION,
         foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
         description: text.description,
@@ -242,7 +288,12 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
 
 /// The URL a page in `lang` links to for the chapter `slug`.
 pub fn chapter_url(lang: Lang, slug: &str) -> Url {
-    CHAPTERS.iter().find(|c| c.slug == slug).expect("a chapter of the guide").link(lang).0
+    CHAPTERS
+        .iter()
+        .find(|c| c.slug == slug)
+        .expect("a chapter of the guide")
+        .link(lang)
+        .0
 }
 
 /// `/guide/{chapter}`: one chapter, with the contents beside it.
@@ -278,47 +329,72 @@ hermet::template!(ChapterPage, "pages/guide/chapter.html");
 
 /// The URLs to generate: each chapter in each language
 pub fn chapter_paths() -> Vec<String> {
-    CHAPTERS.iter().flat_map(|c| Lang::ALL.iter().map(|lang| lang.at(&c.path()).as_str().to_string())).collect()
+    CHAPTERS
+        .iter()
+        .flat_map(|c| {
+            Lang::ALL
+                .iter()
+                .map(|lang| lang.at(&c.path()).as_str().to_string())
+        })
+        .collect()
 }
 
 pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPage>> {
     let lang = ctx.locale();
     let slug = ctx.params().require("chapter")?;
-    let Some(at) = CHAPTERS.iter().position(|c| c.slug == slug) else { return Ok(None) }; // 404
+    let Some(at) = CHAPTERS.iter().position(|c| c.slug == slug) else {
+        return Ok(None);
+    }; // 404
     let here = &CHAPTERS[at];
     let text = here.text(lang);
     // The first chapter has nothing before it and the last nothing after it
     let pager = |to: &'static str, label: &'static str, other: Option<&Chapter>| match other {
         Some(c) => {
             let (href, title) = c.link(lang);
-            Markup::of(&PagerLink { href, to, label, title })
+            Markup::of(&PagerLink {
+                href,
+                to,
+                label,
+                title,
+            })
         }
         None => Markup::empty(),
     };
     let body = here.body(lang);
     // Static generation runs natively. Keep the chapter parser out of the Worker.
     #[cfg(not(target_arch = "wasm32"))]
-    let outline = {
-        use hermet::Template;
-        let headings = crate::llms::headings(&body.to_html()).expect("valid guide chapter");
-        if headings.len() < 4 {
-            Markup::empty()
-        } else {
-            let links = Markup::each(headings.into_iter().map(|(level, id, title)| guide::OutlineLink {
-                level,
-                href: Url::fragment(&id).expect("each heading in a long chapter needs an id"),
-                title,
-            }));
-            Markup::of(&guide::Outline { title: lang.pick("On this page", "このページの目次"), links })
-        }
-    };
+    let outline =
+        {
+            use hermet::Template;
+            let headings = crate::llms::headings(&body.to_html()).expect("valid guide chapter");
+            if headings.len() < 4 {
+                Markup::empty()
+            } else {
+                let links = Markup::each(headings.into_iter().map(|(level, id, title)| {
+                    guide::OutlineLink {
+                        level,
+                        href: Url::fragment(&id)
+                            .expect("each heading in a long chapter needs an id"),
+                        title,
+                    }
+                }));
+                Markup::of(&guide::Outline {
+                    title: lang.pick("On this page", "このページの目次"),
+                    links,
+                })
+            }
+        };
     #[cfg(target_arch = "wasm32")]
     let outline = Markup::empty();
     let other = lang.pick(Lang::Ja, Lang::En);
     let index = lang.link("/guide");
     Ok(Some(ChapterPage {
         font_preload: FontPreload::markup(),
-        header: SiteHeader::with_search(lang, Some(other.at(&here.path())), Markup::of(&guide::Search::new(lang))),
+        header: SiteHeader::with_search(
+            lang,
+            Some(other.at(&here.path())),
+            Markup::of(&guide::Search::new(lang)),
+        ),
         title: text.title,
         og_locale: lang.og_locale(),
         og_alt: lang.og_alt(),
@@ -327,7 +403,10 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         start: lang.pick("Getting started", "ガイドの目次"),
         guide_url: index,
         chapters: lang.pick("Chapters", "前後の章"),
-        foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
+        foot: lang.pick(
+            "Hermet: Getting started · The sources are the README and samples of ",
+            "Hermetガイド · ",
+        ),
         version: VERSION,
         foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
         description: text.summary.replace('`', ""),
@@ -339,7 +418,11 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         sample_of: lang.pick("{name} code sample", "{name}のコード例"),
         body,
         outline,
-        previous: pager("previous", lang.pick("Previous", "前の章"), at.checked_sub(1).map(|i| &CHAPTERS[i])),
+        previous: pager(
+            "previous",
+            lang.pick("Previous", "前の章"),
+            at.checked_sub(1).map(|i| &CHAPTERS[i]),
+        ),
         next: pager("next", lang.pick("Next", "次の章"), CHAPTERS.get(at + 1)),
     }))
 }
@@ -353,8 +436,24 @@ const LLMS_INDEX: &str = include_str!("../llms_index.md");
 /// `summary`, under the names of [`GROUPS`]; the text around them is `src/llms_index.md`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn llms_index() -> std::result::Result<String, String> {
-    let groups: Vec<(&str, Vec<crate::llms::Entry>)> =
-        GROUPS.iter().enumerate().map(|(index, name)| (*name, CHAPTERS.iter().filter(|c| c.group == index).map(|c| crate::llms::Entry { name: c.nav, path: format!("/guide/{}", c.slug), summary: c.summary }).collect())).collect();
+    let groups: Vec<(&str, Vec<crate::llms::Entry>)> = GROUPS
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            (
+                *name,
+                CHAPTERS
+                    .iter()
+                    .filter(|c| c.group == index)
+                    .map(|c| crate::llms::Entry {
+                        name: c.nav,
+                        path: format!("/guide/{}", c.slug),
+                        summary: c.summary,
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
     crate::llms::index(LLMS_INDEX, &groups)
 }
 
@@ -363,7 +462,14 @@ pub fn llms_index() -> std::result::Result<String, String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn llms_full() -> std::result::Result<String, String> {
     use hermet::Template;
-    let sections: Vec<crate::llms::Section> = CHAPTERS.iter().map(|c| crate::llms::Section { title: c.title, path: format!("/guide/{}", c.slug), html: (c.body)().to_html() }).collect();
+    let sections: Vec<crate::llms::Section> = CHAPTERS
+        .iter()
+        .map(|c| crate::llms::Section {
+            title: c.title,
+            path: format!("/guide/{}", c.slug),
+            html: (c.body)().to_html(),
+        })
+        .collect();
     crate::llms::full(crate::llms::intro(LLMS_INDEX)?, &sections)
 }
 
@@ -374,7 +480,11 @@ mod tests {
     /// The text of every chapter in each language, with a name for a message.
     fn texts() -> impl Iterator<Item = (String, String)> {
         use hermet::Template;
-        CHAPTERS.iter().flat_map(|c| Lang::ALL.iter().map(|lang| (format!("{} ({lang:?})", c.slug), c.body(*lang).to_html())))
+        CHAPTERS.iter().flat_map(|c| {
+            Lang::ALL
+                .iter()
+                .map(|lang| (format!("{} ({lang:?})", c.slug), c.body(*lang).to_html()))
+        })
     }
 
     /// The Japanese page is the English one with other words: the same elements with the same ids and links (a link to a
@@ -384,17 +494,37 @@ mod tests {
         use hermet::Template;
         fn parts(nodes: &[crate::llms::Node], blocks: &mut Vec<String>, inline: &mut Vec<String>) {
             for node in nodes {
-                let crate::llms::Node::Element { tag, attrs, children } = node else { continue };
+                let crate::llms::Node::Element {
+                    tag,
+                    attrs,
+                    children,
+                } = node
+                else {
+                    continue;
+                };
                 if tag == "span" && attrs.len() == 1 && attrs[0].0 == "lang" {
                     parts(children, blocks, inline);
                     continue;
                 }
-                let attrs: String = attrs.iter().filter(|(name, _)| !matches!(name.as_str(), "data-label" | "aria-label" | "lang" | "hreflang")).map(|(name, value)| match name.as_str() {
-                    "data-file" => " data-file".to_string(), // the CSS reads that it is there, not its value
-                    _ => format!(" {name}={}", value.strip_prefix("/ja").unwrap_or(value)),
-                }).collect();
+                let attrs: String = attrs
+                    .iter()
+                    .filter(|(name, _)| {
+                        !matches!(
+                            name.as_str(),
+                            "data-label" | "aria-label" | "lang" | "hreflang"
+                        )
+                    })
+                    .map(|(name, value)| match name.as_str() {
+                        "data-file" => " data-file".to_string(), // the CSS reads that it is there, not its value
+                        _ => format!(" {name}={}", value.strip_prefix("/ja").unwrap_or(value)),
+                    })
+                    .collect();
                 match (tag.as_str(), children.as_slice()) {
-                    ("code" | "span", [crate::llms::Node::Text(code)]) if !attrs.contains("doc-file") => inline.push(format!("{tag}{attrs} {code}")),
+                    ("code" | "span", [crate::llms::Node::Text(code)])
+                        if !attrs.contains("doc-file") =>
+                    {
+                        inline.push(format!("{tag}{attrs} {code}"))
+                    }
                     ("a" | "strong" | "b", _) => inline.push(format!("{tag}{attrs}")),
                     _ => blocks.push(format!("{tag}{attrs}")),
                 }
@@ -407,7 +537,11 @@ mod tests {
         for c in &CHAPTERS {
             let [(en, mut en_inline), (ja, mut ja_inline)] = [Lang::En, Lang::Ja].map(|lang| {
                 let (mut blocks, mut inline) = (Vec::new(), Vec::new());
-                parts(&crate::llms::parse(&c.body(lang).to_html()).unwrap(), &mut blocks, &mut inline);
+                parts(
+                    &crate::llms::parse(&c.body(lang).to_html()).unwrap(),
+                    &mut blocks,
+                    &mut inline,
+                );
                 (blocks, inline)
             });
             assert_eq!(en, ja, "{}", c.slug);
@@ -426,11 +560,25 @@ mod tests {
             let headings = crate::llms::headings(&html).unwrap();
             if headings.len() >= 4 {
                 for (_, id, title) in headings {
-                    assert!(!id.is_empty() && Url::fragment(&id).is_some(), "{}: {title}", name);
-                    assert_eq!(html.matches(&format!(" id=\"{id}\"")).count(), 1, "{}: {title}", name);
+                    assert!(
+                        !id.is_empty() && Url::fragment(&id).is_some(),
+                        "{}: {title}",
+                        name
+                    );
+                    assert_eq!(
+                        html.matches(&format!(" id=\"{id}\"")).count(),
+                        1,
+                        "{}: {title}",
+                        name
+                    );
                 }
             }
-            assert_eq!(html.matches("<td").count(), html.matches("<td data-label=\"").count(), "{}", name);
+            assert_eq!(
+                html.matches("<td").count(),
+                html.matches("<td data-label=\"").count(),
+                "{}",
+                name
+            );
         }
     }
 
@@ -457,12 +605,34 @@ mod tests {
         let full = llms_full().unwrap();
         let html: String = CHAPTERS.iter().map(|c| (c.body)().to_html()).collect();
         for c in &CHAPTERS {
-            assert_eq!(full.matches(&format!("\nSource: <https://hermet.build/guide/{}>\n", c.slug)).count(), 1, "{}", c.slug);
+            assert_eq!(
+                full.matches(&format!(
+                    "\nSource: <https://hermet.build/guide/{}>\n",
+                    c.slug
+                ))
+                .count(),
+                1,
+                "{}",
+                c.slug
+            );
         }
-        assert_eq!(full.lines().filter(|line| line.starts_with("## ")).count(), CHAPTERS.len());
+        assert_eq!(
+            full.lines().filter(|line| line.starts_with("## ")).count(),
+            CHAPTERS.len()
+        );
         // A fence opens and closes: two lines per sample (none of the samples holds a fence itself)
-        assert_eq!(full.lines().filter(|line| line.trim_start_matches(['>', ' ']).starts_with("```")).count(), 2 * html.matches("<pre").count());
-        assert_eq!(full.lines().filter(|line| line.starts_with("| --- |")).count(), html.matches("<table").count());
+        assert_eq!(
+            full.lines()
+                .filter(|line| line.trim_start_matches(['>', ' ']).starts_with("```"))
+                .count(),
+            2 * html.matches("<pre").count()
+        );
+        assert_eq!(
+            full.lines()
+                .filter(|line| line.starts_with("| --- |"))
+                .count(),
+            html.matches("<table").count()
+        );
         assert!(full.starts_with("# Hermet\n\n> Hermet is a Rust web framework"));
         assert!(!full.contains("<!-- chapters -->"));
     }
@@ -473,16 +643,31 @@ mod tests {
         let index = llms_index().unwrap();
         let mut from = 0;
         for c in &CHAPTERS {
-            assert!(c.summary.ends_with('.') && c.summary.len() > 40, "{}: {}", c.slug, c.summary);
-            let line = format!("\n- [{}](https://hermet.build/guide/{}): {}\n", c.nav, c.slug, c.summary);
+            assert!(
+                c.summary.ends_with('.') && c.summary.len() > 40,
+                "{}: {}",
+                c.slug,
+                c.summary
+            );
+            let line = format!(
+                "\n- [{}](https://hermet.build/guide/{}): {}\n",
+                c.nav, c.slug, c.summary
+            );
             assert_eq!(index.matches(&line).count(), 1, "{}", c.slug);
             let at = index.find(&line).unwrap();
             assert!(at >= from, "{} is out of order", c.slug);
             from = at;
         }
         for group in GROUPS {
-            assert_eq!(index.matches(&format!("\n## {group}\n")).count(), 1, "{group}");
+            assert_eq!(
+                index.matches(&format!("\n## {group}\n")).count(),
+                1,
+                "{group}"
+            );
         }
-        assert!(index.contains("](https://hermet.build/llms-full.txt): ") && !index.contains("<!-- chapters -->"));
+        assert!(
+            index.contains("](https://hermet.build/llms-full.txt): ")
+                && !index.contains("<!-- chapters -->")
+        );
     }
 }

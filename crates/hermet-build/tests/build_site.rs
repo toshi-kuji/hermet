@@ -15,31 +15,46 @@ fn config(_: &Ctx) -> Result<Config, ConfigError> {
 
 /// The smallest site: no pages, no Client Islands, no static files.
 fn new_site(name: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!("hermet-build-site-{name}-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("hermet-build-site-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("out")).unwrap();
-    fs::write(root.join("Cargo.toml"), "[package]\nname = \"build-site-test\"\nversion = \"0.0.0\"\nedition = \"2021\"\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"build-site-test\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
     fs::write(root.join("src/lib.rs"), "").unwrap();
     root
 }
 
 /// One build, as a Worker (wasm32) build: the mode is evaluated again every time, as a build script does.
 fn build(root: &Path) -> hermet_build::target::Resolved {
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(config)).unwrap();
-    hermet_build::build_site(root, &root.join("out"), &resolved, Some("wasm32")).unwrap_or_else(|e| panic!("{e}"))
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(config)).unwrap();
+    hermet_build::build_site(root, &root.join("out"), &resolved, Some("wasm32"))
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Every file under the public directory, as (path relative to it, bytes), sorted.
 fn public_files(root: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, base, out);
             } else {
-                out.push((path.strip_prefix(base).unwrap().to_string_lossy().into_owned(), fs::read(&path).unwrap()));
+                out.push((
+                    path.strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    fs::read(&path).unwrap(),
+                ));
             }
         }
     }
@@ -75,29 +90,61 @@ fn the_configuration_and_the_public_directory_follow_the_site() {
     fs::write(root.join("static/img/logo.png"), image).unwrap();
     let second = build(&root);
     assert!(second.has_assets());
-    assert_eq!(second.table["assets"]["directory"].as_str(), Some(".hermet/public"));
+    assert_eq!(
+        second.table["assets"]["directory"].as_str(),
+        Some(".hermet/public")
+    );
     // In the file for Wrangler the paths are relative to the file (.hermet/wrangler/): the same public directory and main
-    assert!(copy_for_people(&root).contains(r#""assets":{"directory":"../../.hermet/public"}"#), "{}", copy_for_people(&root));
-    assert!(copy_for_people(&root).contains(r#""main":"../../build/index.js""#), "{}", copy_for_people(&root));
+    assert!(
+        copy_for_people(&root).contains(r#""assets":{"directory":"../../.hermet/public"}"#),
+        "{}",
+        copy_for_people(&root)
+    );
+    assert!(
+        copy_for_people(&root).contains(r#""main":"../../build/index.js""#),
+        "{}",
+        copy_for_people(&root)
+    );
     // The build Wrangler runs names the mode itself, and the watched paths are the site's (those that exist)
     assert!(copy_for_people(&root).contains(r#""build":{"command":"hermet build --mode default","watch_dir":["../../src","../../static","../../Cargo.toml"]}"#), "{}", copy_for_people(&root));
     let files = public_files(&root);
-    let served: Vec<&(String, Vec<u8>)> = files.iter().filter(|(path, _)| path.starts_with("static/img/logo.") && path.ends_with(".png")).collect();
-    assert_eq!(served.len(), 1, "{:?}", files.iter().map(|(p, _)| p).collect::<Vec<_>>());
-    assert_eq!(served[0].1, image, "the published file has the bytes of static/img/logo.png");
+    let served: Vec<&(String, Vec<u8>)> = files
+        .iter()
+        .filter(|(path, _)| path.starts_with("static/img/logo.") && path.ends_with(".png"))
+        .collect();
+    assert_eq!(
+        served.len(),
+        1,
+        "{:?}",
+        files.iter().map(|(p, _)| p).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        served[0].1, image,
+        "the published file has the bytes of static/img/logo.png"
+    );
     // The name carries a content hash, and the cache rule for static files is written beside it
     assert_ne!(served[0].0, "static/img/logo.png");
-    assert!(files.iter().any(|(path, body)| path == "_headers" && String::from_utf8_lossy(body).contains("/static/*")));
+    assert!(files
+        .iter()
+        .any(|(path, body)| path == "_headers"
+            && String::from_utf8_lossy(body).contains("/static/*")));
     // Everything else about the environment is unchanged by the file
     assert_eq!(second.name, first.name);
-    assert_eq!(second.upload_metadata("index.js", None), first.upload_metadata("index.js", None));
+    assert_eq!(
+        second.upload_metadata("index.js", None),
+        first.upload_metadata("index.js", None)
+    );
 
     // 3. The file removed again: assets is gone from the resolved environment, and the file is no longer published
     fs::remove_file(root.join("static/img/logo.png")).unwrap();
     let third = build(&root);
     assert!(!third.has_assets(), "{}", third.wrangler_json());
     assert!(!copy_for_people(&root).contains("assets"));
-    assert_eq!(public_files(&root), [], "nothing from the previous build is left in the public directory");
+    assert_eq!(
+        public_files(&root),
+        [],
+        "nothing from the previous build is left in the public directory"
+    );
     assert_eq!(third.wrangler_json(), first.wrangler_json());
 
     let _ = fs::remove_dir_all(&root);
@@ -110,8 +157,10 @@ fn a_native_build_resolves_the_same_but_does_not_write_public_files() {
     let root = new_site("native");
     fs::create_dir_all(root.join("static")).unwrap();
     fs::write(root.join("static/a.png"), b"x").unwrap();
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(config)).unwrap();
-    let native = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("x86_64")).unwrap();
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(config)).unwrap();
+    let native =
+        hermet_build::build_site(&root, &root.join("out"), &resolved, Some("x86_64")).unwrap();
     assert!(native.has_assets());
     assert_eq!(public_files(&root), []);
     // Nor the configuration for Wrangler: a Worker build writes it
@@ -123,11 +172,17 @@ fn a_native_build_resolves_the_same_but_does_not_write_public_files() {
 #[test]
 fn a_configuration_problem_points_at_the_rust_file() {
     fn forbidden_flag(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").compatibility_flags(["disable_ctx_exports"])))
+        Ok(Config::new().worker(
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .compatibility_flags(["disable_ctx_exports"]),
+        ))
     }
     let root = new_site("problem");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(forbidden_flag)).unwrap();
-    let problem = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap_err();
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(forbidden_flag)).unwrap();
+    let problem =
+        hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap_err();
     assert!(problem.contains("disable_ctx_exports"), "{problem}");
     assert!(problem.contains("cloudflare.rs"), "{problem}");
     assert!(!problem.contains("wrangler.toml"), "{problem}");
@@ -140,19 +195,43 @@ fn a_configuration_problem_points_at_the_rust_file() {
 fn awkward_values_reach_the_upload_metadata_unchanged() {
     use hermet_config::Json;
     fn tricky(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new()
-            .worker(
-                Worker::new("w").compatibility_date("2026-11-13").observability(Json::obj([("logs", Json::obj([("enabled", Json::Bool(true))])), ("enabled", Json::Bool(true))]))
-                    .env("MIXED", bindings::json(Json::arr([Json::Int(1), Json::Str("a".into()), Json::obj([("k", Json::Int(2))])])))
-                    .env("NEST", bindings::json(Json::obj([("nested", Json::obj([("x", Json::Int(1))])), ("plain", Json::Int(2)), ("env", Json::obj([("p", Json::Int(1))]))])))
-                    .env("env", bindings::text("x"))
-                    .env("EMPTY", bindings::json(Json::arr(Vec::<Json>::new()))),
-            ))
+        Ok(Config::new().worker(
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .observability(Json::obj([
+                    ("logs", Json::obj([("enabled", Json::Bool(true))])),
+                    ("enabled", Json::Bool(true)),
+                ]))
+                .env(
+                    "MIXED",
+                    bindings::json(Json::arr([
+                        Json::Int(1),
+                        Json::Str("a".into()),
+                        Json::obj([("k", Json::Int(2))]),
+                    ])),
+                )
+                .env(
+                    "NEST",
+                    bindings::json(Json::obj([
+                        ("nested", Json::obj([("x", Json::Int(1))])),
+                        ("plain", Json::Int(2)),
+                        ("env", Json::obj([("p", Json::Int(1))])),
+                    ])),
+                )
+                .env("env", bindings::text("x"))
+                .env("EMPTY", bindings::json(Json::arr(Vec::<Json>::new()))),
+        ))
     }
     let root = new_site("awkward");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(tricky)).unwrap();
-    let metadata = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap().upload_metadata("index.js", None);
-    assert!(metadata.contains(r#""observability":{"enabled":true,"logs":{"enabled":true}}"#), "{metadata}");
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(tricky)).unwrap();
+    let metadata = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32"))
+        .unwrap()
+        .upload_metadata("index.js", None);
+    assert!(
+        metadata.contains(r#""observability":{"enabled":true,"logs":{"enabled":true}}"#),
+        "{metadata}"
+    );
     assert!(
         metadata.contains(concat!(
             r#""bindings":[{"name":"EMPTY","type":"json","json":[]},{"name":"MIXED","type":"json","json":[1,"a",{"k":2}]},"#,
@@ -173,12 +252,23 @@ fn the_site_wide_checks_run_on_the_resolved_environment() {
     const B: D1 = D1::binding("B");
     // Two bindings on the same storage: an alias would bypass protections keyed by binding name
     fn alias(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(A, bindings::d1().id("same")).env(B, bindings::d1().id("same"))))
+        Ok(Config::new().worker(
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .env(A, bindings::d1().id("same"))
+                .env(B, bindings::d1().id("same")),
+        ))
     }
     let root = new_site("alias");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(alias)).unwrap();
-    let problem = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap_err();
-    assert!(problem.starts_with("cloudflare.rs: ") && problem.contains("A and B point to the same storage"), "{problem}");
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(alias)).unwrap();
+    let problem =
+        hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap_err();
+    assert!(
+        problem.starts_with("cloudflare.rs: ")
+            && problem.contains("A and B point to the same storage"),
+        "{problem}"
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -188,17 +278,39 @@ fn the_site_wide_checks_run_on_the_resolved_environment() {
 fn static_generation_needs_the_render_package_named() {
     use hermet_config::Build;
     fn prerender(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().build(Build::prerender()).worker(Worker::new("w").compatibility_date("2026-11-13")))
+        Ok(Config::new()
+            .build(Build::prerender())
+            .worker(Worker::new("w").compatibility_date("2026-11-13")))
     }
     let root = new_site("native-missing");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(prerender)).unwrap();
-    let problem = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap_err();
-    assert!(problem.contains("Cargo.toml") && problem.contains("[package.metadata.hermet.prerender] native = \"<package>\""), "{problem}");
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(prerender)).unwrap();
+    let problem =
+        hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap_err();
+    assert!(
+        problem.contains("Cargo.toml")
+            && problem.contains("[package.metadata.hermet.prerender] native = \"<package>\""),
+        "{problem}"
+    );
     let found = hermet_build::diagnose_site(&root, Some(&resolved.to_json())).0;
-    assert_eq!(found.iter().map(|d| (d.code, d.file.as_str())).collect::<Vec<_>>(), [("site.prerender_native_missing", "Cargo.toml")], "{found:?}");
+    assert_eq!(
+        found
+            .iter()
+            .map(|d| (d.code, d.file.as_str()))
+            .collect::<Vec<_>>(),
+        [("site.prerender_native_missing", "Cargo.toml")],
+        "{found:?}"
+    );
     let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    fs::write(root.join("Cargo.toml"), format!("{cargo}\n[package.metadata.hermet.prerender]\nnative = \"x-render\"\n")).unwrap();
-    assert_eq!(hermet_build::diagnose_site(&root, Some(&resolved.to_json())).0, vec![]);
+    fs::write(
+        root.join("Cargo.toml"),
+        format!("{cargo}\n[package.metadata.hermet.prerender]\nnative = \"x-render\"\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        hermet_build::diagnose_site(&root, Some(&resolved.to_json())).0,
+        vec![]
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -212,7 +324,13 @@ fn client_island_js_alone_counts_as_public_files() {
     let with = build(&root);
     assert!(with.has_assets());
     let files = public_files(&root);
-    assert!(files.iter().any(|(path, _)| path.starts_with("assets/") && path.ends_with(".js")), "{:?}", files.iter().map(|(p, _)| p).collect::<Vec<_>>());
+    assert!(
+        files
+            .iter()
+            .any(|(path, _)| path.starts_with("assets/") && path.ends_with(".js")),
+        "{:?}",
+        files.iter().map(|(p, _)| p).collect::<Vec<_>>()
+    );
     fs::remove_file(&island).unwrap();
     let without = build(&root);
     assert!(!without.has_assets());
@@ -226,10 +344,16 @@ fn client_island_js_alone_counts_as_public_files() {
 fn a_worker_build_writes_down_what_the_public_directory_has() {
     let root = new_site("contents");
     let names = || {
-        let mut names: Vec<_> = fs::read_dir(root.join(".hermet/public-contents")).unwrap().map(|e| e.unwrap()).collect();
+        let mut names: Vec<_> = fs::read_dir(root.join(".hermet/public-contents"))
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect();
         assert_eq!(names.len(), 1);
         let file = names.remove(0);
-        assert!(file.metadata().unwrap().modified().unwrap() < std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400));
+        assert!(
+            file.metadata().unwrap().modified().unwrap()
+                < std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400)
+        );
         file.file_name().into_string().unwrap()
     };
     build(&root);
@@ -240,7 +364,11 @@ fn a_worker_build_writes_down_what_the_public_directory_has() {
     let script = names();
     // Its Wasm will name the file, by the URL it is served at
     let list = fs::read_to_string(root.join("out/hermet_public_files")).unwrap();
-    let file = public_files(&root).into_iter().map(|(path, _)| path.replace('\\', "/")).find(|path| path.ends_with(".js")).unwrap();
+    let file = public_files(&root)
+        .into_iter()
+        .map(|(path, _)| path.replace('\\', "/"))
+        .find(|path| path.ends_with(".js"))
+        .unwrap();
     assert_eq!(list, format!("/{file}\n"));
     // A file under public/ keeps its name when its contents change
     fs::create_dir_all(root.join("public")).unwrap();
@@ -267,7 +395,8 @@ fn a_worker_build_writes_down_what_the_public_directory_has() {
 #[test]
 fn a_worker_build_writes_the_wrangler_configuration_of_its_mode() {
     fn dev(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().worker(Worker::new("build-site-test-dev").compatibility_date("2026-11-13")))
+        Ok(Config::new()
+            .worker(Worker::new("build-site-test-dev").compatibility_date("2026-11-13")))
     }
     let site = Site::new(config).mode("dev", dev);
     let root = new_site("copy");
@@ -276,30 +405,60 @@ fn a_worker_build_writes_the_wrangler_configuration_of_its_mode() {
         hermet_build::build_site(&root, &root.join("out"), &resolved, Some(arch)).unwrap();
     };
     let copies = || {
-        let mut names: Vec<String> = fs::read_dir(root.join(".hermet/wrangler")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = fs::read_dir(root.join(".hermet/wrangler"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort();
         names
     };
     build_mode("default", "wasm32");
     assert_eq!(copies(), ["default.json"]);
     build_mode("dev", "wasm32");
-    assert_eq!(copies(), ["default.json", "dev.json"], "the file of the mode built before is still there");
+    assert_eq!(
+        copies(),
+        ["default.json", "dev.json"],
+        "the file of the mode built before is still there"
+    );
     let default_before = fs::read_to_string(root.join(".hermet/wrangler/default.json")).unwrap();
-    assert!(default_before.contains(r#""name":"build-site-test""#) && default_before.contains("hermet build --mode default"));
-    assert!(fs::read_to_string(root.join(".hermet/wrangler/dev.json")).unwrap().contains("hermet build --mode dev"));
-    assert!(fs::read_to_string(root.join(".hermet/wrangler/dev.json")).unwrap().contains(r#""name":"build-site-test-dev""#));
+    assert!(
+        default_before.contains(r#""name":"build-site-test""#)
+            && default_before.contains("hermet build --mode default")
+    );
+    assert!(fs::read_to_string(root.join(".hermet/wrangler/dev.json"))
+        .unwrap()
+        .contains("hermet build --mode dev"));
+    assert!(fs::read_to_string(root.join(".hermet/wrangler/dev.json"))
+        .unwrap()
+        .contains(r#""name":"build-site-test-dev""#));
     // Building the same mode again with nothing changed does not write the file again (Wrangler watches it: a rewrite
     // would start another build)
-    let written = fs::metadata(root.join(".hermet/wrangler/dev.json")).unwrap().modified().unwrap();
+    let written = fs::metadata(root.join(".hermet/wrangler/dev.json"))
+        .unwrap()
+        .modified()
+        .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     build_mode("dev", "wasm32");
-    assert_eq!(fs::metadata(root.join(".hermet/wrangler/dev.json")).unwrap().modified().unwrap(), written);
+    assert_eq!(
+        fs::metadata(root.join(".hermet/wrangler/dev.json"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        written
+    );
     // A native build (cargo test with no HERMET_MODE, say) leaves both as they are
     let dev_before = fs::read_to_string(root.join(".hermet/wrangler/dev.json")).unwrap();
     build_mode("default", "x86_64");
     assert_eq!(copies(), ["default.json", "dev.json"]);
-    assert_eq!(fs::read_to_string(root.join(".hermet/wrangler/default.json")).unwrap(), default_before);
-    assert_eq!(fs::read_to_string(root.join(".hermet/wrangler/dev.json")).unwrap(), dev_before);
+    assert_eq!(
+        fs::read_to_string(root.join(".hermet/wrangler/default.json")).unwrap(),
+        default_before
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".hermet/wrangler/dev.json")).unwrap(),
+        dev_before
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -313,22 +472,45 @@ fn the_wrangler_configuration_has_queues_under_wranglers_keys() {
     const NOTIFY: Consumer = Consumer::named("NOTIFY");
     fn queues(_: &Ctx) -> Result<Config, ConfigError> {
         Ok(Config::new().worker(
-            Worker::new("w").compatibility_date("2026-11-13").env(JOBS, bindings::queue().name("w-jobs")).triggers([
-                triggers::queue(NOTIFY).name("w-jobs").max_batch_size(5).max_batch_timeout(30).max_retries(2).dead_letter_queue("w-dead"),
-                triggers::queue_detached("w-old"),
-            ]),
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .env(JOBS, bindings::queue().name("w-jobs"))
+                .triggers([
+                    triggers::queue(NOTIFY)
+                        .name("w-jobs")
+                        .max_batch_size(5)
+                        .max_batch_timeout(30)
+                        .max_retries(2)
+                        .dead_letter_queue("w-dead"),
+                    triggers::queue_detached("w-old"),
+                ]),
         ))
     }
     let root = new_site("queues");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(queues)).unwrap();
-    let target = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(queues)).unwrap();
+    let target =
+        hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
     let copy = copy_for_people(&root);
     assert!(copy.contains(r#""queues":{"consumers":[{"dead_letter_queue":"w-dead","max_batch_size":5,"max_batch_timeout":30,"max_retries":2,"queue":"w-jobs"}],"producers":[{"binding":"JOBS","queue":"w-jobs"}]}"#), "{copy}");
-    assert!(!copy.contains("NOTIFY") && !copy.contains("detached") && !copy.contains("w-old"), "{copy}");
+    assert!(
+        !copy.contains("NOTIFY") && !copy.contains("detached") && !copy.contains("w-old"),
+        "{copy}"
+    );
     assert_eq!(target.queue_detached(), ["w-old"]);
     let consumers = target.queue_consumers();
-    assert_eq!((consumers.len(), consumers[0].consumer.as_str(), consumers[0].queue.as_str()), (1, "NOTIFY", "w-jobs"));
-    assert_eq!(target.queue_producers(), [("JOBS".to_string(), "w-jobs".to_string())]);
+    assert_eq!(
+        (
+            consumers.len(),
+            consumers[0].consumer.as_str(),
+            consumers[0].queue.as_str()
+        ),
+        (1, "NOTIFY", "w-jobs")
+    );
+    assert_eq!(
+        target.queue_producers(),
+        [("JOBS".to_string(), "w-jobs".to_string())]
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -344,14 +526,23 @@ fn the_wrangler_configuration_has_durable_objects() {
             Worker::new("w")
                 .compatibility_date("2026-11-13")
                 .env(COUNTER, bindings::durable_object().export_name("Room"))
-                .exports([exports::durable_object("Room").storage("sqlite"), exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Unused").deleted()]),
+                .exports([
+                    exports::durable_object("Room").storage("sqlite"),
+                    exports::durable_object("Counter").renamed_to("Room"),
+                    exports::durable_object("Unused").deleted(),
+                ]),
         ))
     }
     let root = new_site("objects");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(objects)).unwrap();
-    let target = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(objects)).unwrap();
+    let target =
+        hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
     let copy = copy_for_people(&root);
-    assert!(copy.contains(r#""durable_objects":{"bindings":[{"class_name":"Room","name":"COUNTER"}]}"#), "{copy}");
+    assert!(
+        copy.contains(r#""durable_objects":{"bindings":[{"class_name":"Room","name":"COUNTER"}]}"#),
+        "{copy}"
+    );
     assert!(
         copy.contains(concat!(
             r#""exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"Room":{"storage":"sqlite","type":"durable-object"},"#,
@@ -360,7 +551,10 @@ fn the_wrangler_configuration_has_durable_objects() {
         "{copy}"
     );
     assert!(!copy.contains("migrations"), "{copy}");
-    assert_eq!(target.durable_object_bindings(), [("COUNTER".to_string(), "Room".to_string())]);
+    assert_eq!(
+        target.durable_object_bindings(),
+        [("COUNTER".to_string(), "Room".to_string())]
+    );
     let constants = fs::read_to_string(root.join("out/hermet_bindings.rs")).unwrap();
     assert!(constants.contains("pub const r#COUNTER: ::hermet::DurableObject = ::hermet::DurableObject::binding(\"COUNTER\");"), "{constants}");
     let _ = fs::remove_dir_all(&root);
@@ -371,14 +565,34 @@ fn the_wrangler_configuration_has_durable_objects() {
 fn a_float_reaches_the_upload_metadata() {
     use hermet_config::Json;
     fn sampled(_: &Ctx) -> Result<Config, ConfigError> {
-        let observability = Json::obj([("enabled", Json::Bool(true)), ("head_sampling_rate", Json::Float(0.25))]);
-        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").observability(observability).env("RATES", bindings::json(Json::arr([Json::Float(0.5), Json::Int(2)])))))
+        let observability = Json::obj([
+            ("enabled", Json::Bool(true)),
+            ("head_sampling_rate", Json::Float(0.25)),
+        ]);
+        Ok(Config::new().worker(
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .observability(observability)
+                .env(
+                    "RATES",
+                    bindings::json(Json::arr([Json::Float(0.5), Json::Int(2)])),
+                ),
+        ))
     }
     let root = new_site("float");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(sampled)).unwrap();
-    let metadata = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap().upload_metadata("index.js", None);
-    assert!(metadata.contains(r#""observability":{"enabled":true,"head_sampling_rate":0.25}"#), "{metadata}");
-    assert!(metadata.contains(r#"{"name":"RATES","type":"json","json":[0.5,2]}"#), "{metadata}");
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(sampled)).unwrap();
+    let metadata = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32"))
+        .unwrap()
+        .upload_metadata("index.js", None);
+    assert!(
+        metadata.contains(r#""observability":{"enabled":true,"head_sampling_rate":0.25}"#),
+        "{metadata}"
+    );
+    assert!(
+        metadata.contains(r#"{"name":"RATES","type":"json","json":[0.5,2]}"#),
+        "{metadata}"
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -389,24 +603,63 @@ fn floats_read_back_as_the_same_floats() {
     use hermet_build::json::Json as Read;
     use hermet_config::Json;
     fn floats(_: &Ctx) -> Result<Config, ConfigError> {
-        let observability = Json::obj([("enabled", Json::Bool(true)), ("head_sampling_rate", Json::Float(1.0))]);
-        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").observability(observability).env("R", bindings::json(Json::arr([Json::Float(1.0), Json::Float(1e100), Json::Float(0.25), Json::Int(1)])))))
+        let observability = Json::obj([
+            ("enabled", Json::Bool(true)),
+            ("head_sampling_rate", Json::Float(1.0)),
+        ]);
+        Ok(Config::new().worker(
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .observability(observability)
+                .env(
+                    "R",
+                    bindings::json(Json::arr([
+                        Json::Float(1.0),
+                        Json::Float(1e100),
+                        Json::Float(0.25),
+                        Json::Int(1),
+                    ])),
+                ),
+        ))
     }
     let root = new_site("floats-back");
-    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(floats)).unwrap();
-    let target = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
-    let expected = [Read::Num(1.0), Read::Num(1e100), Read::Num(0.25), Read::Int(1)];
+    let resolved =
+        hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(floats)).unwrap();
+    let target =
+        hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
+    let expected = [
+        Read::Num(1.0),
+        Read::Num(1e100),
+        Read::Num(0.25),
+        Read::Int(1),
+    ];
 
     // The file for Wrangler
     let copy = Read::parse(&copy_for_people(&root)).expect("the copy is JSON");
     assert_eq!(copy.get("vars").unwrap().get("R").unwrap().list(), expected);
-    assert_eq!(copy.get("observability").unwrap().get("head_sampling_rate"), Some(&Read::Num(1.0)));
+    assert_eq!(
+        copy.get("observability").unwrap().get("head_sampling_rate"),
+        Some(&Read::Num(1.0))
+    );
 
     // The upload metadata
     let text = target.upload_metadata("index.js", None);
     let metadata = Read::parse(&text).expect("the metadata is JSON");
-    let binding = metadata.get("bindings").unwrap().list().iter().find(|b| b.get("name").and_then(|n| n.str()) == Some("R")).unwrap();
+    let binding = metadata
+        .get("bindings")
+        .unwrap()
+        .list()
+        .iter()
+        .find(|b| b.get("name").and_then(|n| n.str()) == Some("R"))
+        .unwrap();
     assert_eq!(binding.get("json").unwrap().list(), expected, "{text}");
-    assert_eq!(metadata.get("observability").unwrap().get("head_sampling_rate"), Some(&Read::Num(1.0)), "{text}");
+    assert_eq!(
+        metadata
+            .get("observability")
+            .unwrap()
+            .get("head_sampling_rate"),
+        Some(&Read::Num(1.0)),
+        "{text}"
+    );
     let _ = fs::remove_dir_all(&root);
 }

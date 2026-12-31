@@ -35,14 +35,31 @@ pub fn page(page: &MarkdownPage) -> Doc {
     let nav = Markup::each(page.pages().iter().map(|entry| NavItem {
         href: href(entry),
         title: entry.title().to_string(),
-        current: if entry.url() == page.url() { "page" } else { "false" },
+        current: if entry.url() == page.url() {
+            "page"
+        } else {
+            "false"
+        },
     }));
-    let turn = [(page.previous(), "prev", "Previous:"), (page.next(), "next", "Next:")]
-        .into_iter()
-        .filter_map(|(entry, rel, label)| entry.map(|entry| Turn { href: href(entry), rel, label, title: entry.title().to_string() }));
+    let turn = [
+        (page.previous(), "prev", "Previous:"),
+        (page.next(), "next", "Next:"),
+    ]
+    .into_iter()
+    .filter_map(|(entry, rel, label)| {
+        entry.map(|entry| Turn {
+            href: href(entry),
+            rel,
+            label,
+            title: entry.title().to_string(),
+        })
+    });
     Doc {
         title: page.title().to_string(),
-        description: page.description().unwrap_or("A page of the Hermet Markdown sample").to_string(),
+        description: page
+            .description()
+            .unwrap_or("A page of the Hermet Markdown sample")
+            .to_string(),
         nav,
         body: page
             .body_with_images(|src| {

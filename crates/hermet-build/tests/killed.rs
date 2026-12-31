@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hermet_build::prerender::{generate_resolved, Options, Outcome, Failure};
+use hermet_build::prerender::{generate_resolved, Failure, Options, Outcome};
 use hermet_build::target::Resolved;
 
 /// The variable that makes [`generation_in_its_own_process`] generate the site in that folder (otherwise it does nothing).
@@ -40,7 +40,9 @@ fn generate(site: &Path, opts: &Options) -> Result<Outcome, Vec<Failure>> {
 /// (when the test binary runs its tests).
 #[test]
 fn generation_in_its_own_process() {
-    let Ok(site) = std::env::var(SITE_VAR) else { return };
+    let Ok(site) = std::env::var(SITE_VAR) else {
+        return;
+    };
     let quiet = |_: &str| {};
     let _ = generate(Path::new(&site), &Options { progress: &quiet });
 }
@@ -57,7 +59,10 @@ fn state(root: &Path) -> State {
             if p.is_dir() {
                 walk(base, &p, out);
             } else {
-                out.push((p.strip_prefix(base).unwrap().to_string_lossy().into_owned(), fs::read(&p).unwrap()));
+                out.push((
+                    p.strip_prefix(base).unwrap().to_string_lossy().into_owned(),
+                    fs::read(&p).unwrap(),
+                ));
             }
         }
     }
@@ -66,7 +71,10 @@ fn state(root: &Path) -> State {
     if public.is_dir() {
         walk(&public, &public, &mut files);
     }
-    (files, fs::read(root.join(".hermet/prerender-manifest")).ok())
+    (
+        files,
+        fs::read(root.join(".hermet/prerender-manifest")).ok(),
+    )
 }
 
 fn write(p: &Path, text: &str) {
@@ -85,7 +93,8 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 /// What the previous static generation left behind (one HTML file and its rule, JS and rule written by hermet-build, the record). The build waits for
 /// the signal on the first run only, then writes stale HTML and _headers and fails. From the second run on, it fails immediately
 fn site() -> PathBuf {
-    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("hermet-killed-{}", std::process::id()));
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hermet-killed-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     // Wait for the signal for at most 60 seconds (so the child does not linger if the test fails midway)
     let build = "if [ ! -f first ]; then touch first started; i=0; while [ ! -f go ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; mkdir -p .hermet/public/guide/a; echo late > .hermet/public/guide/a/index.html; echo late > .hermet/public/_headers; touch wrote; fi; exit 3";
@@ -93,9 +102,15 @@ fn site() -> PathBuf {
     write(&d.join("cloudflare.rs"), "");
     let public = d.join(".hermet/public");
     write(&public.join("assets/x.1f2e.js"), "x");
-    write(&public.join("guide/a/index.html"), "<!doctype html><title>a</title><p>previous page</p>");
+    write(
+        &public.join("guide/a/index.html"),
+        "<!doctype html><title>a</title><p>previous page</p>",
+    );
     write(&public.join("_headers"), "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n/guide/a/\n  Content-Security-Policy: default-src 'none'\n");
-    write(&d.join(".hermet/prerender-manifest"), "file\tguide/a/index.html\nrule\t/guide/a/\n");
+    write(
+        &d.join(".hermet/prerender-manifest"),
+        "file\tguide/a/index.html\nrule\t/guide/a/\n",
+    );
     d
 }
 
@@ -117,7 +132,12 @@ fn a_surviving_build_keeps_the_lock_after_the_parent_is_killed() {
     // 1. Generation in a process of its own. While the build waits for the signal, SIGKILL only that process (Child::kill sends SIGKILL)
     // Discard its output (so the surviving child does not keep holding the test's output pipes)
     let mut parent = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "generation_in_its_own_process", "--test-threads", "1"])
+        .args([
+            "--exact",
+            "generation_in_its_own_process",
+            "--test-threads",
+            "1",
+        ])
         .env(SITE_VAR, &site)
         .current_dir(&site)
         .stdout(Stdio::null())
@@ -127,7 +147,10 @@ fn a_surviving_build_keeps_the_lock_after_the_parent_is_killed() {
     wait_for("the first build to start", || site.join("started").exists());
     parent.kill().unwrap();
     parent.wait().unwrap();
-    assert!(site.join(".hermet/previous").is_dir(), "the first run's copy is still there (the parent stopped before restoring)");
+    assert!(
+        site.join(".hermet/previous").is_dir(),
+        "the first run's copy is still there (the parent stopped before restoring)"
+    );
 
     // 2. The next run: the surviving child holds the lock, so it waits. It does not restore the previous pages yet
     let lines = Mutex::new(Vec::new());
@@ -139,19 +162,46 @@ fn a_surviving_build_keeps_the_lock_after_the_parent_is_killed() {
             done.store(true, Ordering::SeqCst);
             result
         });
-        wait_for("the next run to wait for the lock", || lines.lock().unwrap().iter().any(|l| l.contains("Waiting for it to finish")));
+        wait_for("the next run to wait for the lock", || {
+            lines
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("Waiting for it to finish"))
+        });
         std::thread::sleep(Duration::from_millis(1500));
-        assert!(!done.load(Ordering::SeqCst), "the next run does not finish while the child is alive");
-        assert!(site.join(".hermet/previous").is_dir() && !site.join(".hermet/public/guide/a/index.html").exists(), "restoring does not start while the child is alive");
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "the next run does not finish while the child is alive"
+        );
+        assert!(
+            site.join(".hermet/previous").is_dir()
+                && !site.join(".hermet/public/guide/a/index.html").exists(),
+            "restoring does not start while the child is alive"
+        );
 
         // 3. The signal: the surviving child writes stale HTML and _headers and exits. Then the next run restores
         fs::write(site.join("go"), "").unwrap();
         let result = second.join().unwrap();
         assert!(result.is_err(), "the next run's build fails");
     });
-    assert!(site.join("wrote").exists(), "the surviving child wrote before exiting");
-    assert!(state(&site) == before, "the previous HTML, _headers, and record are byte-for-byte identical to before the test");
+    assert!(
+        site.join("wrote").exists(),
+        "the surviving child wrote before exiting"
+    );
+    assert!(
+        state(&site) == before,
+        "the previous HTML, _headers, and record are byte-for-byte identical to before the test"
+    );
     assert!(!site.join(".hermet/previous").exists());
-    assert!(lines.lock().unwrap().iter().any(|l| l.contains("was interrupted")), "restored from the first run's copy: {:?}", lines.lock().unwrap());
+    assert!(
+        lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("was interrupted")),
+        "restored from the first run's copy: {:?}",
+        lines.lock().unwrap()
+    );
     let _ = fs::remove_dir_all(&site);
 }

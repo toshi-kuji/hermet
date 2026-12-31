@@ -26,7 +26,9 @@ impl LoginView {
             name_invalid: "false",
             name_described_by: "login-name-hint",
             name_error: Markup::empty(),
-            next_field: Markup::of(&NextField { value: String::new() }),
+            next_field: Markup::of(&NextField {
+                value: String::new(),
+            }),
         }
     }
 
@@ -35,8 +37,12 @@ impl LoginView {
             name: name.to_string(),
             name_invalid: "true",
             name_described_by: "login-name-error login-name-hint",
-            name_error: Markup::of(&LoginError { message: NAME_ERROR }),
-            next_field: Markup::of(&NextField { value: next.map(|u| u.as_str().to_string()).unwrap_or_default() }),
+            name_error: Markup::of(&LoginError {
+                message: NAME_ERROR,
+            }),
+            next_field: Markup::of(&NextField {
+                value: next.map(|u| u.as_str().to_string()).unwrap_or_default(),
+            }),
         }
     }
 }

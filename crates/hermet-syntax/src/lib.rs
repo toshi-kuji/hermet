@@ -3,21 +3,21 @@
 //! A template is an HTML file, and the only interpolation is `{field}`. Interpolation is allowed only in element text
 //! and in quoted attribute values (plan 10.3). Writing it anywhere else is an error.
 
-mod html;
-mod trusted;
 mod anchors;
-pub mod fragments;
-pub mod prerender;
-pub mod langs_record;
 pub mod css;
+pub mod fragments;
+mod html;
 pub mod js;
+pub mod langs_record;
 pub mod markdown_layout;
+pub mod prerender;
+mod trusted;
 // The rules of a Client Island's <script> run where a site is built, and are not in a Worker
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
+pub use anchors::{collect_content_ids, rewrite_content_anchors};
 pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
 pub use trusted::{check_trusted_html, fragment_name_ok, trusted_href_ok, validate_trusted_html};
-pub use anchors::{collect_content_ids, rewrite_content_anchors};
 
 fn direction_control(c: char) -> bool {
     matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -29,8 +29,11 @@ fn direction_control(c: char) -> bool {
 #[doc(hidden)]
 pub fn display_text(value: &str) -> std::borrow::Cow<'_, str> {
     use std::{borrow::Cow, fmt::Write};
-    let escape = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || direction_control(c);
-    let Some(first) = value.find(escape) else { return Cow::Borrowed(value) };
+    let escape =
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || direction_control(c);
+    let Some(first) = value.find(escape) else {
+        return Cow::Borrowed(value);
+    };
     let mut out = value[..first].to_string();
     for c in value[first..].chars() {
         match c {
@@ -91,7 +94,10 @@ fn misplaced(inner: &str) -> String {
 }
 
 fn is_hermet_value(inner: &str) -> bool {
-    matches!(inner, "hermet:head" | "hermet:lang" | "hermet:dir" | "hermet:lang-field")
+    matches!(
+        inner,
+        "hermet:head" | "hermet:lang" | "hermet:dir" | "hermet:lang-field"
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -102,7 +108,17 @@ pub struct SyntaxError {
 
 /// Attributes that take a URL. The whole value must be one `{field}`, and its type must be Url.
 /// `xlink:href` is the old SVG form (`<svg><a xlink:href>`) and is a navigation target like href (2026-11-21, added after review).
-const URL_ATTRS: &[&str] = &["href", "xlink:href", "src", "action", "formaction", "poster", "cite", "data", "ping"];
+const URL_ATTRS: &[&str] = &[
+    "href",
+    "xlink:href",
+    "src",
+    "action",
+    "formaction",
+    "poster",
+    "cite",
+    "data",
+    "ping",
+];
 
 /// Attributes that take a list of URLs (`url 2x, url 640w`). `srcset` of `<img>` and `<source>` takes a value for the URL of
 /// each candidate ([`srcset_list`]); nothing else here takes a value.
@@ -110,7 +126,10 @@ const URL_LIST_ATTRS: &[&str] = &["srcset", "imagesrcset"];
 
 fn err<T>(src: &str, at: usize, msg: &str) -> Result<T, SyntaxError> {
     let line = src[..at.min(src.len())].matches('\n').count() + 1;
-    Err(SyntaxError { line, msg: msg.to_string() })
+    Err(SyntaxError {
+        line,
+        msg: msg.to_string(),
+    })
 }
 
 fn flush(lit: &mut String, parts: &mut Vec<Part>) {
@@ -136,7 +155,8 @@ fn placeholder(src: &str, at: usize) -> Option<(&str, usize)> {
 }
 
 fn has_placeholder(s: &str) -> bool {
-    s.char_indices().any(|(i, c)| c == '{' && placeholder(s, i).is_some())
+    s.char_indices()
+        .any(|(i, c)| c == '{' && placeholder(s, i).is_some())
 }
 
 /// Kinds of public files that can be put in the site's `static/` (2026-11-18. plan 11.2).
@@ -172,14 +192,22 @@ pub fn static_rel_ok(rel: &str) -> bool {
     !rel.is_empty()
         && rel.len() <= 200
         && rel.split('/').all(|seg| {
-            !seg.is_empty() && !seg.starts_with('.') && seg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+            !seg.is_empty()
+                && !seg.starts_with('.')
+                && seg
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
         })
 }
 
 /// The serving path. The content hash is part of the name (`/static/fonts/serif-1.3fa9c1e20b7d4a55.woff2`), so the name changes when the content changes.
 pub fn static_url(rel: &str, bytes: &[u8]) -> String {
     let (stem, ext) = rel.rsplit_once('.').unwrap_or((rel, ""));
-    format!("/static/{stem}.{}.{}", &hex(&sha256(bytes))[..16], ext.to_ascii_lowercase())
+    format!(
+        "/static/{stem}.{}.{}",
+        &hex(&sha256(bytes))[..16],
+        ext.to_ascii_lowercase()
+    )
 }
 
 /// Kinds of files served under their own name (the site's `public/`). Unlike `static/`, the URL is the path in the folder (`/favicon.ico`),
@@ -212,13 +240,23 @@ pub fn fixed_kind(rel: &str) -> Option<FixedKind> {
 /// (a file or a folder: the upload of public files stops on any such path, as Wrangler does, so the build stops first).
 pub fn fixed_rel_ok(rel: &str) -> bool {
     let (first, rest) = rel.split_once('/').unwrap_or(("", rel));
-    !["assets", "static", "__hermet"].contains(&first) && !rel.starts_with("_worker.js") && if first == ".well-known" { static_rel_ok(rest) } else { static_rel_ok(rel) }
+    !["assets", "static", "__hermet"].contains(&first)
+        && !rel.starts_with("_worker.js")
+        && if first == ".well-known" {
+            static_rel_ok(rest)
+        } else {
+            static_rel_ok(rel)
+        }
 }
 
 /// Whether the characters are allowed in an asset name (the name part of `/assets/<name>.<hash>.js`, made from the Client Island file name).
 /// Lowercase letters, digits, `-`, and `_` only. Both the build (when it makes the name) and the Gate (when it serves old assets from KV) check with this function.
 pub fn asset_name_ok(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
 }
 
 /// Returns the Server Island placeholders (`data-island` attributes) in the rendered HTML, in order of appearance.
@@ -238,7 +276,9 @@ pub fn data_islands(html: &str) -> Vec<&str> {
     while i < b.len() {
         // Look at bytes (i may be in the middle of a character). A < is always at a character boundary, so the string can be sliced from there
         if b[i..].starts_with(b"<!--") {
-            i = masked[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            i = masked[i + 4..]
+                .find("-->")
+                .map_or(b.len(), |e| i + 4 + e + 3);
             continue;
         }
         if b[i] != b'<' || !b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
@@ -262,7 +302,8 @@ pub fn data_islands(html: &str) -> Vec<&str> {
             let name_start = i;
             // A leading = is part of the attribute name (HTML tokenization; same as html::start_tag)
             i += 1;
-            while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+            while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/')
+            {
                 i += 1;
             }
             let name = &masked[name_start..i];
@@ -279,7 +320,9 @@ pub fn data_islands(html: &str) -> Vec<&str> {
             }
             let (value_start, value_end, next) = if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
                 let q = b[j];
-                let end = masked[j + 1..].find(q as char).map_or(b.len(), |e| j + 1 + e);
+                let end = masked[j + 1..]
+                    .find(q as char)
+                    .map_or(b.len(), |e| j + 1 + e);
                 (j + 1, end, (end + 1).min(b.len()))
             } else {
                 let mut e = j;
@@ -310,7 +353,12 @@ pub fn check_head_placement(html: &str, head: &str) -> Result<(), String> {
     let at = match positions.as_slice() {
         [] => return Err("{hermet:head} is missing. Write {hermet:head} inside <head>".into()),
         [one] => *one,
-        _ => return Err(format!("{{hermet:head}} appears {} times. Write it exactly once inside <head>", positions.len())),
+        _ => {
+            return Err(format!(
+                "{{hermet:head}} appears {} times. Write it exactly once inside <head>",
+                positions.len()
+            ))
+        }
     };
     // Do not count </head> etc. inside attribute values as tags
     let lower = mask_html(html, true, false).to_ascii_lowercase();
@@ -368,8 +416,12 @@ pub fn check_head_placement(html: &str, head: &str) -> Result<(), String> {
 /// with neither must still tell a document from a fragment.
 pub fn is_document(html: &str) -> bool {
     let lower = mask_html(html, true, true).to_ascii_lowercase();
-    let Some(head_open) = find_tag(&lower, "<head", 0) else { return false };
-    let Some(head_close) = find_tag(&lower, "</head", head_open) else { return false };
+    let Some(head_open) = find_tag(&lower, "<head", 0) else {
+        return false;
+    };
+    let Some(head_close) = find_tag(&lower, "</head", head_open) else {
+        return false;
+    };
     find_tag(&lower, "<body", head_close).is_some()
 }
 
@@ -400,7 +452,8 @@ pub fn postprocess_rendered_html<'a>(
     styles: &[PageStyle],
     canonical: Option<&str>,
 ) -> Result<std::borrow::Cow<'a, str>, String> {
-    postprocess_rendered_html_with_lazy(html, registered, head, scripts, styles, None, canonical).map(|out| out.html)
+    postprocess_rendered_html_with_lazy(html, registered, head, scripts, styles, None, canonical)
+        .map(|out| out.html)
 }
 
 /// Like [`postprocess_rendered_html`], and also returns the lowercase hex bitset of [`PageStyle`] entries
@@ -458,12 +511,20 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
 
     // For drop_unused_scripts (matches start tags outside comments, attributes, and <script>/<style> bodies)
     let track_scripts = !head.is_empty() && !scripts.is_empty();
-    let mut first_used_pos: Vec<usize> = if track_scripts { vec![usize::MAX; scripts.len()] } else { Vec::new() };
+    let mut first_used_pos: Vec<usize> = if track_scripts {
+        vec![usize::MAX; scripts.len()]
+    } else {
+        Vec::new()
+    };
     let mut remaining_scripts = if track_scripts { scripts.len() } else { 0 };
 
     // Collect scoped style uses with the same scanner as used_class_tokens, including classes in templates.
     let track_styles = !head.is_empty() && !styles.is_empty();
-    let mut style_first_used_pos: Vec<usize> = if track_styles { vec![usize::MAX; styles.len()] } else { Vec::new() };
+    let mut style_first_used_pos: Vec<usize> = if track_styles {
+        vec![usize::MAX; styles.len()]
+    } else {
+        Vec::new()
+    };
     let mut remaining_styles = if track_styles { styles.len() } else { 0 };
 
     // Track whether any lazy custom element start tag, data-island placeholder, or <script type="module"> appears in the page.
@@ -480,14 +541,21 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
 
     scan_html_inner(html, true, |ev| {
         match ev {
-            HtmlEvent::EndTag { pos, name, ended: true } => {
+            HtmlEvent::EndTag {
+                pos,
+                name,
+                ended: true,
+            } => {
                 if name.eq_ignore_ascii_case("body") {
                     last_body_close = Some(pos);
                 } else if name.eq_ignore_ascii_case("head") {
                     if head_open_any.is_some() && head_close_any.is_none() {
                         head_close_any = Some(pos);
                     }
-                    if template_depth == 0 && canon_head_open.is_some() && canon_head_close.is_none() {
+                    if template_depth == 0
+                        && canon_head_open.is_some()
+                        && canon_head_close.is_none()
+                    {
                         canon_head_close = Some(pos);
                     }
                 } else if name.eq_ignore_ascii_case("template") {
@@ -495,7 +563,10 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                         template_closes_in_head.push(pos);
                     }
                     template_depth = template_depth.saturating_sub(1);
-                } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
+                } else if name.eq_ignore_ascii_case("noscript")
+                    && head_open_any.is_some()
+                    && head_close_any.is_none()
+                {
                     noscript_closes_in_head.push(pos);
                 }
             }
@@ -509,20 +580,31 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                             canon_head_open = Some(pos);
                         }
                     } else if name.eq_ignore_ascii_case("body") {
-                        if head_open_any.is_some() && head_close_any.is_none() && first_body_in_head_any.is_none() {
+                        if head_open_any.is_some()
+                            && head_close_any.is_none()
+                            && first_body_in_head_any.is_none()
+                        {
                             first_body_in_head_any = Some(pos);
                         }
                     } else if name.eq_ignore_ascii_case("template") {
                         if head_open_any.is_some() && head_close_any.is_none() {
                             template_opens_in_head.push(pos);
                         }
-                    } else if name.eq_ignore_ascii_case("noscript") && head_open_any.is_some() && head_close_any.is_none() {
+                    } else if name.eq_ignore_ascii_case("noscript")
+                        && head_open_any.is_some()
+                        && head_close_any.is_none()
+                    {
                         noscript_opens_in_head.push(pos);
                     }
 
                     if remaining_scripts > 0 {
                         for (idx, script) in scripts.iter().enumerate() {
-                            if first_used_pos[idx] == usize::MAX && script.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
+                            if first_used_pos[idx] == usize::MAX
+                                && script
+                                    .elements
+                                    .iter()
+                                    .any(|el| name.eq_ignore_ascii_case(el))
+                            {
                                 first_used_pos[idx] = pos;
                                 remaining_scripts -= 1;
                                 if remaining_scripts == 0 {
@@ -541,7 +623,10 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                 }
                 cur_tag_start = pos;
                 want_data_island = template_depth == 0;
-                want_script_type = track_lazy && ended && template_depth == 0 && name.eq_ignore_ascii_case("script");
+                want_script_type = track_lazy
+                    && ended
+                    && template_depth == 0
+                    && name.eq_ignore_ascii_case("script");
                 want_canonical_link = canonical.is_some()
                     && !has_canonical_link
                     && template_depth == 0
@@ -553,7 +638,10 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
             }
             HtmlEvent::Attr { name, value } => match value {
                 None => {
-                    if want_data_island && data_island_first_pos == usize::MAX && name.eq_ignore_ascii_case("data-island") {
+                    if want_data_island
+                        && data_island_first_pos == usize::MAX
+                        && name.eq_ignore_ascii_case("data-island")
+                    {
                         data_island_first_pos = cur_tag_start;
                     }
                     if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
@@ -564,7 +652,9 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                     if remaining_styles > 0 && name.eq_ignore_ascii_case("class") {
                         for token in html[val.clone()].split_ascii_whitespace() {
                             for (idx, style) in styles.iter().enumerate() {
-                                if style_first_used_pos[idx] == usize::MAX && style.classes.contains(&token) {
+                                if style_first_used_pos[idx] == usize::MAX
+                                    && style.classes.contains(&token)
+                                {
                                     style_first_used_pos[idx] = cur_tag_start;
                                     remaining_styles -= 1;
                                 }
@@ -580,7 +670,10 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                         }
                         islands.push((cur_tag_start, &html[val.clone()]));
                     }
-                    if want_script_type && name.eq_ignore_ascii_case("type") && html[val.clone()].trim().eq_ignore_ascii_case("module") {
+                    if want_script_type
+                        && name.eq_ignore_ascii_case("type")
+                        && html[val.clone()].trim().eq_ignore_ascii_case("module")
+                    {
                         module_script_positions.push(cur_tag_start);
                         want_script_type = false;
                     }
@@ -608,7 +701,9 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                     }
                 }
             }
-            HtmlEvent::Comment { .. } | HtmlEvent::RawText { .. } | HtmlEvent::EndTag { ended: false, .. } => {}
+            HtmlEvent::Comment { .. }
+            | HtmlEvent::RawText { .. }
+            | HtmlEvent::EndTag { ended: false, .. } => {}
         }
         std::ops::ControlFlow::Continue(())
     });
@@ -617,7 +712,11 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     let cut_html = &html[..cut_end];
 
     // 1. Check Server Island placeholders against registrations (discarding any at or after cut_end)
-    let found_islands: Vec<&str> = islands.into_iter().filter(|(pos, _)| *pos < cut_end).map(|(_, v)| v).collect();
+    let found_islands: Vec<&str> = islands
+        .into_iter()
+        .filter(|(pos, _)| *pos < cut_end)
+        .map(|(_, v)| v)
+        .collect();
     check_found_islands(&found_islands, registered)
         .map_err(|p| format!("Server Island placeholders and registrations do not match: {p}"))?;
 
@@ -650,13 +749,25 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
         if !(head_open < at && at < head_close) {
             return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: {hermet:head} is outside <head>. Write it inside <head>".into());
         }
-        let tmpl_opens = template_opens_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
-        let tmpl_closes = template_closes_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
+        let tmpl_opens = template_opens_in_head
+            .iter()
+            .filter(|&&p| p >= head_open && p < at)
+            .count();
+        let tmpl_closes = template_closes_in_head
+            .iter()
+            .filter(|&&p| p >= head_open && p < at)
+            .count();
         if tmpl_opens > tmpl_closes {
             return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: {hermet:head} is inside <template>. Scripts do not run there, so write it directly under <head>".into());
         }
-        let ns_opens = noscript_opens_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
-        let ns_closes = noscript_closes_in_head.iter().filter(|&&p| p >= head_open && p < at).count();
+        let ns_opens = noscript_opens_in_head
+            .iter()
+            .filter(|&&p| p >= head_open && p < at)
+            .count();
+        let ns_closes = noscript_closes_in_head
+            .iter()
+            .filter(|&&p| p >= head_open && p < at)
+            .count();
         if ns_opens > ns_closes {
             return Err("the Hermet head ({hermet:head}: JS and CSS) is not where it can take effect: {hermet:head} is inside <noscript>. Scripts do not run there, so write it directly under <head>".into());
         }
@@ -670,7 +781,9 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                 .filter(|&p| p < cut_end)
                 .and_then(|_| canon_head_close.filter(|&p| p < cut_end));
             let Some(close) = head_pair else {
-                return Err("the page has no <head>…</head> to write <link rel=\"canonical\"> in".into());
+                return Err(
+                    "the page has no <head>…</head> to write <link rel=\"canonical\"> in".into(),
+                );
             };
             if has_canonical_link {
                 return Err("the page already has <link rel=\"canonical\"> in its <head>, and the site declares its public origin, so Hermet writes one too. Take it out of the template; to name another URL for this page, use Page::canonical".into());
@@ -718,7 +831,9 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                 .iter()
                 .any(|&pos| pos < cut_end && !(head_at <= pos && pos < head_end))
                 || has_module_script(pruned_head.as_deref().unwrap_or(head));
-            let lazy_used = lazy_first_used_pos < cut_end || data_island_first_pos < cut_end || has_retained_module_script;
+            let lazy_used = lazy_first_used_pos < cut_end
+                || data_island_first_pos < cut_end
+                || has_retained_module_script;
             if !lazy_used {
                 if !lazy.loader_tag.is_empty() {
                     let current = pruned_head.get_or_insert_with(|| head.to_string());
@@ -738,7 +853,11 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
             pruned_head = None;
         }
     }
-    let styles_mask = if retained_style_bytes.is_empty() { String::new() } else { hex(&retained_style_bytes) };
+    let styles_mask = if retained_style_bytes.is_empty() {
+        String::new()
+    } else {
+        hex(&retained_style_bytes)
+    };
 
     // 5. Single-pass output assembly (or return the cut slice directly when no edits apply)
     let html = match (head_pos.zip(pruned_head), canon_insert) {
@@ -760,7 +879,9 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
             Cow::Owned(out)
         }
         (Some((at, page_head)), Some((close, url))) => {
-            let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len() + url.len() + 40);
+            let mut out = String::with_capacity(
+                cut_html.len() - head.len() + page_head.len() + url.len() + 40,
+            );
             if at + head.len() <= close {
                 out.push_str(&cut_html[..at]);
                 out.push_str(&page_head);
@@ -844,7 +965,8 @@ fn head_raw_text_name(tag_name: &str) -> Option<&'static [u8]> {
 /// Whether a `<link>` `rel` attribute value contains the whitespace-separated `token` (ASCII case-insensitive, decoding character references only when `&` appears).
 fn rel_has_token(raw: &str, token: &str) -> bool {
     if !raw.contains('&') {
-        raw.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(token))
+        raw.split_ascii_whitespace()
+            .any(|t| t.eq_ignore_ascii_case(token))
     } else {
         prerender::decode_refs(raw)
             .split_ascii_whitespace()
@@ -888,7 +1010,11 @@ fn scan_head(html: &str, check: HeadLinkCheck) -> Option<HeadScan> {
 
     scan_html_inner(html, true, |ev| {
         match ev {
-            HtmlEvent::EndTag { pos, name, ended: true } => {
+            HtmlEvent::EndTag {
+                pos,
+                name,
+                ended: true,
+            } => {
                 if name.eq_ignore_ascii_case("head") {
                     if template_depth == 0 && head_open {
                         head_close = Some(pos);
@@ -924,7 +1050,9 @@ fn scan_head(html: &str, check: HeadLinkCheck) -> Option<HeadScan> {
                                 link_has_rel = true;
                             }
                         }
-                    } else if matches!(check, HeadLinkCheck::AlternateHreflang) && name.eq_ignore_ascii_case("hreflang") {
+                    } else if matches!(check, HeadLinkCheck::AlternateHreflang)
+                        && name.eq_ignore_ascii_case("hreflang")
+                    {
                         link_has_hreflang = true;
                     }
                     let matched = match check {
@@ -940,14 +1068,17 @@ fn scan_head(html: &str, check: HeadLinkCheck) -> Option<HeadScan> {
             HtmlEvent::StartTagEnd { pos, name, end } => {
                 if name.eq_ignore_ascii_case("template") {
                     template_depth += 1;
-                } else if !has_link && template_depth == 0 && head_open && pos >= head_raw_text_end {
+                } else if !has_link && template_depth == 0 && head_open && pos >= head_raw_text_end
+                {
                     if let Some(raw_name) = head_raw_text_name(name) {
                         let raw_end = find_end_tag_ci_or_eof(b, raw_name, end).unwrap_or(n);
                         head_raw_text_end = head_raw_text_end.max(raw_end);
                     }
                 }
             }
-            HtmlEvent::Comment { .. } | HtmlEvent::RawText { .. } | HtmlEvent::EndTag { ended: false, .. } => {}
+            HtmlEvent::Comment { .. }
+            | HtmlEvent::RawText { .. }
+            | HtmlEvent::EndTag { ended: false, .. } => {}
         }
         std::ops::ControlFlow::Continue(())
     });
@@ -960,14 +1091,23 @@ fn scan_head(html: &str, check: HeadLinkCheck) -> Option<HeadScan> {
 /// The Gate streams the end tags after the Island fragments (D1), so the checks run on the cut HTML (anything placed after `</body>`
 /// is not sent, so it is not counted). In order: placeholders against registrations, then placement of `{hermet:head}`. If either fails, the Shared Renderer returns 500 without caching.
 /// `head` is the string rendered for `{hermet:head}`. It is empty if the build produced no JS, and then placement is not checked.
-pub fn check_rendered_html<'a>(html: &'a str, registered: &[&str], head: &str) -> Result<&'a str, String> {
+pub fn check_rendered_html<'a>(
+    html: &'a str,
+    registered: &[&str],
+    head: &str,
+) -> Result<&'a str, String> {
     // Find the last </body>, including uppercase or with whitespace (</BODY>, </body >). Do not cut at text inside <style>, <script>, comments, or attribute values
     let html = match rfind_tag(&mask_html(html, true, false).to_ascii_lowercase(), "</body") {
         Some(at) => &html[..at],
         None => html,
     };
-    check_islands(html, registered).map_err(|p| format!("Server Island placeholders and registrations do not match: {p}"))?;
-    check_head_placement(html, head).map_err(|p| format!("the Hermet head ({{hermet:head}}: JS and CSS) is not where it can take effect: {p}"))?;
+    check_islands(html, registered)
+        .map_err(|p| format!("Server Island placeholders and registrations do not match: {p}"))?;
+    check_head_placement(html, head).map_err(|p| {
+        format!(
+            "the Hermet head ({{hermet:head}}: JS and CSS) is not where it can take effect: {p}"
+        )
+    })?;
     Ok(html)
 }
 
@@ -994,7 +1134,10 @@ impl ElementScript<'_> {
     /// The `<script>` sent ahead of a Server Island's fragment that has one of the elements. `async`: a module script
     /// otherwise waits for the whole document, which ends only after the page's last Island.
     pub fn late_tag(&self) -> String {
-        format!("<script type=\"module\" async src=\"{}\" integrity=\"sha256-{}\"></script>", self.src, self.integrity)
+        format!(
+            "<script type=\"module\" async src=\"{}\" integrity=\"sha256-{}\"></script>",
+            self.src, self.integrity
+        )
     }
 }
 
@@ -1011,10 +1154,17 @@ fn has_module_script(html: &str) -> bool {
     scan_html(html, |ev| {
         match ev {
             HtmlEvent::StartTag { name, ended, .. } => {
-                want_script_type = ended && template_depth == 0 && name.eq_ignore_ascii_case("script");
+                want_script_type =
+                    ended && template_depth == 0 && name.eq_ignore_ascii_case("script");
             }
-            HtmlEvent::Attr { name, value: Some(val) } => {
-                if want_script_type && name.eq_ignore_ascii_case("type") && html[val].trim().eq_ignore_ascii_case("module") {
+            HtmlEvent::Attr {
+                name,
+                value: Some(val),
+            } => {
+                if want_script_type
+                    && name.eq_ignore_ascii_case("type")
+                    && html[val].trim().eq_ignore_ascii_case("module")
+                {
                     found = true;
                     return std::ops::ControlFlow::Break(());
                 }
@@ -1024,7 +1174,9 @@ fn has_module_script(html: &str) -> bool {
                     template_depth += 1;
                 }
             }
-            HtmlEvent::EndTag { name, ended: true, .. } => {
+            HtmlEvent::EndTag {
+                name, ended: true, ..
+            } => {
                 if name.eq_ignore_ascii_case("template") {
                     template_depth = template_depth.saturating_sub(1);
                 }
@@ -1058,13 +1210,28 @@ enum HtmlEvent<'a> {
     /// Body of `<!-- ... -->`: byte range `body..end` (excluding `<!--` and `-->`).
     Comment { body: usize, end: usize },
     /// End tag `</name`: `pos` is `<`, `ended` is whether a delimiter (`name_ends`) followed.
-    EndTag { pos: usize, name: &'a str, ended: bool },
+    EndTag {
+        pos: usize,
+        name: &'a str,
+        ended: bool,
+    },
     /// Start tag `<name`: `pos` is `<`, `ended` is whether a delimiter (`name_ends`) followed.
-    StartTag { pos: usize, name: &'a str, ended: bool },
+    StartTag {
+        pos: usize,
+        name: &'a str,
+        ended: bool,
+    },
     /// Attribute on the current start tag. `value` is `Some(range)` when `=` was present.
-    Attr { name: &'a str, value: Option<std::ops::Range<usize>> },
+    Attr {
+        name: &'a str,
+        value: Option<std::ops::Range<usize>>,
+    },
     /// End of a non-`<script>`/non-`<style>` start tag (`end` is byte offset after `>`, or `html.len()`).
-    StartTagEnd { pos: usize, name: &'a str, end: usize },
+    StartTagEnd {
+        pos: usize,
+        name: &'a str,
+        end: usize,
+    },
     /// Body of `<script>` or `<style>` up to its matching end tag (or EOF).
     RawText { start: usize, end: usize },
 }
@@ -1079,13 +1246,19 @@ fn scan_html<'a>(html: &'a str, on_event: impl FnMut(HtmlEvent<'a>) -> std::ops:
     scan_html_inner(html, false, on_event);
 }
 
-fn scan_html_inner<'a>(html: &'a str, skip_head_text: bool, mut on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
+fn scan_html_inner<'a>(
+    html: &'a str,
+    skip_head_text: bool,
+    mut on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>,
+) {
     let b = html.as_bytes();
     let n = b.len();
     let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
     let mut i = 0;
     while i < n {
-        let Some(rel) = html[i..].find('<') else { break };
+        let Some(rel) = html[i..].find('<') else {
+            break;
+        };
         i += rel;
         if b[i..].starts_with(b"<!--") {
             let body = i + 4;
@@ -1102,7 +1275,13 @@ fn scan_html_inner<'a>(html: &'a str, skip_head_text: bool, mut on_event: impl F
             while j < n && !ws(b[j]) && b[j] != b'>' && b[j] != b'/' {
                 j += 1;
             }
-            if on_event(HtmlEvent::EndTag { pos: i, name: &html[name_start..j], ended: j < n }).is_break() {
+            if on_event(HtmlEvent::EndTag {
+                pos: i,
+                name: &html[name_start..j],
+                ended: j < n,
+            })
+            .is_break()
+            {
                 return;
             }
             i += 2;
@@ -1119,7 +1298,13 @@ fn scan_html_inner<'a>(html: &'a str, skip_head_text: bool, mut on_event: impl F
             j += 1;
         }
         let tag_name = &html[name_start..j];
-        if on_event(HtmlEvent::StartTag { pos: tag_start, name: tag_name, ended: j < n }).is_break() {
+        if on_event(HtmlEvent::StartTag {
+            pos: tag_start,
+            name: tag_name,
+            ended: j < n,
+        })
+        .is_break()
+        {
             return;
         }
         loop {
@@ -1145,7 +1330,12 @@ fn scan_html_inner<'a>(html: &'a str, skip_head_text: bool, mut on_event: impl F
                 k += 1;
             }
             if k >= n || b[k] != b'=' {
-                if on_event(HtmlEvent::Attr { name: attr_name, value: None }).is_break() {
+                if on_event(HtmlEvent::Attr {
+                    name: attr_name,
+                    value: None,
+                })
+                .is_break()
+                {
                     return;
                 }
                 continue;
@@ -1165,7 +1355,12 @@ fn scan_html_inner<'a>(html: &'a str, skip_head_text: bool, mut on_event: impl F
                 }
                 (k..e, e)
             };
-            if on_event(HtmlEvent::Attr { name: attr_name, value: Some(val_range) }).is_break() {
+            if on_event(HtmlEvent::Attr {
+                name: attr_name,
+                value: Some(val_range),
+            })
+            .is_break()
+            {
                 return;
             }
             j = next_j;
@@ -1189,12 +1384,20 @@ fn scan_html_inner<'a>(html: &'a str, skip_head_text: bool, mut on_event: impl F
         // A literal </head> or <template> in a title is text. Skip it before dispatching
         // structural events. Leave unclosed elements to scan_head's existing EOF handling.
         if skip_head_text {
-            if let Some(end) = head_raw_text_name(tag_name).and_then(|name| find_end_tag_ci_or_eof(b, name, j)) {
+            if let Some(end) =
+                head_raw_text_name(tag_name).and_then(|name| find_end_tag_ci_or_eof(b, name, j))
+            {
                 i = end;
                 continue;
             }
         }
-        if on_event(HtmlEvent::StartTagEnd { pos: tag_start, name: tag_name, end: j }).is_break() {
+        if on_event(HtmlEvent::StartTagEnd {
+            pos: tag_start,
+            name: tag_name,
+            end: j,
+        })
+        .is_break()
+        {
             return;
         }
         i = j.max(i + 1);
@@ -1212,7 +1415,12 @@ struct TagPrefilter {
 
 impl TagPrefilter {
     fn new() -> Self {
-        Self { min_len: usize::MAX, max_len: 0, first_alpha_mask: 0, all_have_hyphen: true }
+        Self {
+            min_len: usize::MAX,
+            max_len: 0,
+            first_alpha_mask: 0,
+            all_have_hyphen: true,
+        }
     }
 
     fn insert(&mut self, name: &str) {
@@ -1245,7 +1453,11 @@ impl TagPrefilter {
 /// Marks which `ElementScript` entries appear as real start tags in `html` (via [`scan_html`]), returning the matched
 /// slice and count. Unlike substring search on masked HTML, `<x-name` inside another tag's attributes (e.g.
 /// `<div <x-chart>>` or after a missing `>`) is not treated as a start tag.
-fn with_used_element_scripts<R>(html: &str, scripts: &[ElementScript], f: impl FnOnce(&[bool], usize) -> R) -> R {
+fn with_used_element_scripts<R>(
+    html: &str,
+    scripts: &[ElementScript],
+    f: impl FnOnce(&[bool], usize) -> R,
+) -> R {
     let mut inline = [false; 64];
     let mut heap = Vec::new();
     let used: &mut [bool] = if scripts.len() <= inline.len() {
@@ -1267,14 +1479,22 @@ fn with_used_element_scripts<R>(html: &str, scripts: &[ElementScript], f: impl F
     let total = remaining;
     if remaining > 0 {
         scan_html(html, |ev| {
-            let HtmlEvent::StartTag { name, ended: true, .. } = ev else {
+            let HtmlEvent::StartTag {
+                name, ended: true, ..
+            } = ev
+            else {
                 return std::ops::ControlFlow::Continue(());
             };
             if !prefilter.may_match(name) {
                 return std::ops::ControlFlow::Continue(());
             }
             for (idx, script) in scripts.iter().enumerate() {
-                if !used[idx] && script.elements.iter().any(|el| name.eq_ignore_ascii_case(el)) {
+                if !used[idx]
+                    && script
+                        .elements
+                        .iter()
+                        .any(|el| name.eq_ignore_ascii_case(el))
+                {
                     used[idx] = true;
                     remaining -= 1;
                     if remaining == 0 {
@@ -1297,7 +1517,9 @@ pub fn drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) ->
     if scripts.is_empty() || head.is_empty() {
         return html.to_string();
     }
-    let Some(at) = html.find(head) else { return html.to_string() };
+    let Some(at) = html.find(head) else {
+        return html.to_string();
+    };
     with_used_element_scripts(html, scripts, |used, _| {
         let mut page_head = head.to_string();
         for (idx, script) in scripts.iter().enumerate() {
@@ -1331,12 +1553,24 @@ pub fn page_scripts_list(scripts: &[ElementScript]) -> String {
 /// Like [`page_scripts_list`], and when `lazy_head` is `Some`, appends a `lazy` line with the space-separated lazy
 /// element names, the escaped inline loader tag, and the escaped prunable import map tag (empty when the import map
 /// must be retained). Read back by [`ScriptsList`] and [`drop_listed_scripts`].
-pub fn page_scripts_list_with_lazy(scripts: &[ElementScript], lazy_head: Option<LazyHead<'_>>) -> String {
-    let mut out: String = scripts.iter().map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect();
+pub fn page_scripts_list_with_lazy(
+    scripts: &[ElementScript],
+    lazy_head: Option<LazyHead<'_>>,
+) -> String {
+    let mut out: String = scripts
+        .iter()
+        .map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" ")))
+        .collect();
     if let Some(lazy) = lazy_head {
         let escaped_loader = escape_list_field(lazy.loader_tag);
-        let escaped_map = lazy.prunable_import_map_tag.map(escape_list_field).unwrap_or_default();
-        out.push_str(&format!("{LAZY_LINE}\t{}\t{escaped_loader}\t{escaped_map}\n", lazy.elements.join(" ")));
+        let escaped_map = lazy
+            .prunable_import_map_tag
+            .map(escape_list_field)
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{LAZY_LINE}\t{}\t{escaped_loader}\t{escaped_map}\n",
+            lazy.elements.join(" ")
+        ));
     }
     out
 }
@@ -1358,7 +1592,17 @@ const LAZY_LINE: &str = "lazy";
 /// itself when its pages load it. With `for="x-menu"` in one folder and no `for` in the other, the pages of the first
 /// have a line and lose the `<script>` without the element; the pages of the second have no line and keep it.
 pub fn page_scripts_lines(file: &str, scripts: &[ElementScript]) -> String {
-    scripts.iter().map(|s| format!("{PAGE_LINE}\t{file}\t{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
+    scripts
+        .iter()
+        .map(|s| {
+            format!(
+                "{PAGE_LINE}\t{file}\t{}\t{}\t{}\n",
+                s.src,
+                s.integrity,
+                s.elements.join(" ")
+            )
+        })
+        .collect()
 }
 
 /// Pre-parsed entry from a scripts list: its exact `<script>` tag and space-separated custom element names.
@@ -1369,10 +1613,15 @@ struct ListedScript {
 
 fn parse_listed_script(line: &str) -> Option<ListedScript> {
     let mut fields = line.split('\t');
-    let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else {
+    let (Some(src), Some(integrity), Some(elements)) =
+        (fields.next(), fields.next(), fields.next())
+    else {
         return None;
     };
-    Some(ListedScript { tag: module_script(src, integrity), elements: elements.to_string() })
+    Some(ListedScript {
+        tag: module_script(src, integrity),
+        elements: elements.to_string(),
+    })
 }
 
 /// Pre-parsed lazy-head entry from a scripts list.
@@ -1384,15 +1633,22 @@ struct ListedLazyHead {
 
 fn parse_listed_lazy_head(rest: &str) -> Option<ListedLazyHead> {
     let mut fields = rest.split('\t');
-    let (Some(elements), Some(escaped_loader), Some(escaped_map)) = (fields.next(), fields.next(), fields.next()) else {
+    let (Some(elements), Some(escaped_loader), Some(escaped_map)) =
+        (fields.next(), fields.next(), fields.next())
+    else {
         return None;
     };
     let loader_tag = unescape_list_field(escaped_loader);
-    let prunable_import_map_tag = (!escaped_map.is_empty()).then(|| unescape_list_field(escaped_map));
+    let prunable_import_map_tag =
+        (!escaped_map.is_empty()).then(|| unescape_list_field(escaped_map));
     if loader_tag.is_empty() && prunable_import_map_tag.is_none() {
         return None;
     }
-    Some(ListedLazyHead { elements: elements.to_string(), loader_tag, prunable_import_map_tag })
+    Some(ListedLazyHead {
+        elements: elements.to_string(),
+        loader_tag,
+        prunable_import_map_tag,
+    })
 }
 
 struct ScriptCandidate<'a> {
@@ -1412,7 +1668,11 @@ struct LazyCandidate<'a> {
 /// Scans `html` once via [`scan_html`] for real start tags matching `candidates` (and, when `lazy` is `Some`,
 /// for lazy element start tags or `data-island` attributes outside `<template>`), then removes all unused candidate
 /// tags in a single allocation with non-overlapping sorted byte ranges. Returns `None` when nothing is removed.
-fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mut lazy: Option<LazyCandidate<'_>>) -> Option<String> {
+fn drop_script_candidates(
+    html: &str,
+    candidates: &mut [ScriptCandidate<'_>],
+    mut lazy: Option<LazyCandidate<'_>>,
+) -> Option<String> {
     if candidates.is_empty() && lazy.is_none() {
         return None;
     }
@@ -1420,7 +1680,11 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
     let mut remaining = 0usize;
     for candidate in candidates.iter() {
         let mut any = false;
-        for name in candidate.elements.split(' ').filter(|name| !name.is_empty()) {
+        for name in candidate
+            .elements
+            .split(' ')
+            .filter(|name| !name.is_empty())
+        {
             prefilter.insert(name);
             any = true;
         }
@@ -1439,7 +1703,11 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
         scan_html(html, |ev| {
             match ev {
                 HtmlEvent::StartTag { pos, name, ended } => {
-                    cur_script_start = if ended && template_depth == 0 && lazy.as_ref().is_some_and(|l| !l.used) && name.eq_ignore_ascii_case("script") {
+                    cur_script_start = if ended
+                        && template_depth == 0
+                        && lazy.as_ref().is_some_and(|l| !l.used)
+                        && name.eq_ignore_ascii_case("script")
+                    {
                         Some(pos)
                     } else {
                         None
@@ -1447,7 +1715,12 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
                     if ended && prefilter.may_match(name) {
                         if remaining > 0 {
                             for candidate in candidates.iter_mut() {
-                                if !candidate.used && candidate.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
+                                if !candidate.used
+                                    && candidate
+                                        .elements
+                                        .split(' ')
+                                        .any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el))
+                                {
                                     candidate.used = true;
                                     remaining -= 1;
                                     if let Some(l) = lazy.as_mut() {
@@ -1457,7 +1730,10 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
                             }
                         }
                         if let Some(l) = lazy.as_mut().filter(|l| !l.used) {
-                            if l.elements.split(' ').any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el)) {
+                            if l.elements
+                                .split(' ')
+                                .any(|el| !el.is_empty() && name.eq_ignore_ascii_case(el))
+                            {
                                 l.used = true;
                             }
                         }
@@ -1472,7 +1748,9 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
                         template_depth += 1;
                     }
                 }
-                HtmlEvent::EndTag { name, ended: true, .. } => {
+                HtmlEvent::EndTag {
+                    name, ended: true, ..
+                } => {
                     if name.eq_ignore_ascii_case("template") {
                         template_depth = template_depth.saturating_sub(1);
                     }
@@ -1487,9 +1765,14 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
                         }
                     }
                     if let (Some(pos), Some(val)) = (cur_script_start, value) {
-                        if name.eq_ignore_ascii_case("type") && html[val].trim().eq_ignore_ascii_case("module") {
+                        if name.eq_ignore_ascii_case("type")
+                            && html[val].trim().eq_ignore_ascii_case("module")
+                        {
                             cur_script_start = None;
-                            if !candidates.iter().any(|c| html[pos..].starts_with(c.tag.as_ref())) {
+                            if !candidates
+                                .iter()
+                                .any(|c| html[pos..].starts_with(c.tag.as_ref()))
+                            {
                                 if let Some(l) = lazy.as_mut().filter(|l| !l.used) {
                                     l.used = true;
                                     if remaining == 0 {
@@ -1513,7 +1796,9 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
             let pos = if search_from == first_pos {
                 first_pos
             } else {
-                let Some(rel) = html[search_from..].find(tag) else { break };
+                let Some(rel) = html[search_from..].find(tag) else {
+                    break;
+                };
                 search_from + rel
             };
             let end = pos + len;
@@ -1552,12 +1837,26 @@ fn drop_script_candidates(html: &str, candidates: &mut [ScriptCandidate<'_>], mu
 }
 
 fn lazy_candidate<'a>(html: &str, lazy: &'a ListedLazyHead) -> Option<LazyCandidate<'a>> {
-    let loader = (!lazy.loader_tag.is_empty()).then(|| html.find(&lazy.loader_tag).map(|pos| (lazy.loader_tag.as_str(), pos))).flatten();
-    let import_map = lazy.prunable_import_map_tag.as_deref().filter(|t| !t.is_empty()).and_then(|t| html.find(t).map(|pos| (t, pos)));
+    let loader = (!lazy.loader_tag.is_empty())
+        .then(|| {
+            html.find(&lazy.loader_tag)
+                .map(|pos| (lazy.loader_tag.as_str(), pos))
+        })
+        .flatten();
+    let import_map = lazy
+        .prunable_import_map_tag
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .and_then(|t| html.find(t).map(|pos| (t, pos)));
     if loader.is_none() && import_map.is_none() {
         return None;
     }
-    Some(LazyCandidate { elements: &lazy.elements, loader, import_map, used: false })
+    Some(LazyCandidate {
+        elements: &lazy.elements,
+        loader,
+        import_map,
+        used: false,
+    })
 }
 
 /// A scripts list read back: what [`page_scripts_list`] wrote for every page, and what [`page_scripts_lines`] wrote
@@ -1574,13 +1873,27 @@ pub struct ScriptsList {
 impl ScriptsList {
     /// Reads `list`. A line for a page that does not have its five fields is skipped.
     pub fn read(list: &str) -> ScriptsList {
-        let mut read = ScriptsList { every: Vec::new(), pages: std::collections::HashMap::new(), lazy: None };
+        let mut read = ScriptsList {
+            every: Vec::new(),
+            pages: std::collections::HashMap::new(),
+            lazy: None,
+        };
         for line in list.lines() {
-            if let Some(rest) = line.strip_prefix(PAGE_LINE).and_then(|rest| rest.strip_prefix('\t')) {
-                let Some((file, script)) = rest.split_once('\t') else { continue };
-                let Some(parsed) = parse_listed_script(script) else { continue };
+            if let Some(rest) = line
+                .strip_prefix(PAGE_LINE)
+                .and_then(|rest| rest.strip_prefix('\t'))
+            {
+                let Some((file, script)) = rest.split_once('\t') else {
+                    continue;
+                };
+                let Some(parsed) = parse_listed_script(script) else {
+                    continue;
+                };
                 read.pages.entry(file.to_string()).or_default().push(parsed);
-            } else if let Some(rest) = line.strip_prefix(LAZY_LINE).and_then(|rest| rest.strip_prefix('\t')) {
+            } else if let Some(rest) = line
+                .strip_prefix(LAZY_LINE)
+                .and_then(|rest| rest.strip_prefix('\t'))
+            {
                 if let Some(parsed) = parse_listed_lazy_head(rest) {
                     read.lazy = Some(parsed);
                 }
@@ -1597,7 +1910,11 @@ impl ScriptsList {
     /// scripts of its folder.
     pub fn drop_unused(&self, file: &str, html: &str) -> Option<String> {
         let mut candidates: Vec<ScriptCandidate<'_>> = Vec::new();
-        for entry in self.every.iter().chain(self.pages.get(file).into_iter().flatten()) {
+        for entry in self
+            .every
+            .iter()
+            .chain(self.pages.get(file).into_iter().flatten())
+        {
             if let Some(first_pos) = html.find(&entry.tag) {
                 candidates.push(ScriptCandidate {
                     tag: std::borrow::Cow::Borrowed(&entry.tag),
@@ -1621,20 +1938,35 @@ pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
     let mut candidates: Vec<ScriptCandidate<'_>> = Vec::new();
     let mut lazy_owned: Option<ListedLazyHead> = None;
     for line in list.lines() {
-        if line.strip_prefix(PAGE_LINE).is_some_and(|rest| rest.starts_with('\t')) {
+        if line
+            .strip_prefix(PAGE_LINE)
+            .is_some_and(|rest| rest.starts_with('\t'))
+        {
             continue;
         }
-        if let Some(rest) = line.strip_prefix(LAZY_LINE).and_then(|rest| rest.strip_prefix('\t')) {
+        if let Some(rest) = line
+            .strip_prefix(LAZY_LINE)
+            .and_then(|rest| rest.strip_prefix('\t'))
+        {
             if let Some(parsed) = parse_listed_lazy_head(rest) {
                 lazy_owned = Some(parsed);
             }
             continue;
         }
         let mut fields = line.split('\t');
-        let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let (Some(src), Some(integrity), Some(elements)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
         let tag = module_script(src, integrity);
         if let Some(first_pos) = html.find(&tag) {
-            candidates.push(ScriptCandidate { tag: std::borrow::Cow::Owned(tag), first_pos, elements, used: false });
+            candidates.push(ScriptCandidate {
+                tag: std::borrow::Cow::Owned(tag),
+                first_pos,
+                elements,
+                used: false,
+            });
         }
     }
     let lazy = lazy_owned.as_ref().and_then(|l| lazy_candidate(html, l));
@@ -1701,7 +2033,11 @@ pub fn stylesheet_link(href: &str, integrity: &str) -> String {
 fn used_class_tokens(html: &str) -> std::collections::HashSet<&str> {
     let mut tokens = std::collections::HashSet::new();
     scan_html(html, |event| {
-        if let HtmlEvent::Attr { name, value: Some(value) } = event {
+        if let HtmlEvent::Attr {
+            name,
+            value: Some(value),
+        } = event
+        {
             if name.eq_ignore_ascii_case("class") {
                 tokens.extend(html[value].split_ascii_whitespace());
             }
@@ -1780,7 +2116,9 @@ impl StylesList {
     pub fn read(list: &str) -> StylesList {
         let mut styles = Vec::new();
         for line in list.lines() {
-            let Some((raw_classes, escaped_tag)) = line.split_once('\t') else { continue };
+            let Some((raw_classes, escaped_tag)) = line.split_once('\t') else {
+                continue;
+            };
             let tag = unescape_list_field(escaped_tag);
             if tag.is_empty() {
                 continue;
@@ -1804,9 +2142,12 @@ impl StylesList {
         let mut used = None;
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for entry in &self.styles {
-            let Some(first_pos) = html.find(&entry.tag) else { continue };
+            let Some(first_pos) = html.find(&entry.tag) else {
+                continue;
+            };
             let used = used.get_or_insert_with(|| used_class_tokens(html));
-            if !entry.classes.is_empty() && entry.classes.split(' ').any(|name| used.contains(name)) {
+            if !entry.classes.is_empty() && entry.classes.split(' ').any(|name| used.contains(name))
+            {
                 continue;
             }
             let len = entry.tag.len();
@@ -1815,7 +2156,9 @@ impl StylesList {
                 let pos = if search_from == first_pos {
                     first_pos
                 } else {
-                    let Some(rel) = html[search_from..].find(&entry.tag) else { break };
+                    let Some(rel) = html[search_from..].find(&entry.tag) else {
+                        break;
+                    };
                     search_from + rel
                 };
                 let end = pos + len;
@@ -1856,7 +2199,11 @@ pub fn fragment_styles(html: &str, styles: &[PageStyle]) -> String {
         return String::new();
     }
     let used = used_class_tokens(html);
-    styles.iter().filter(|s| s.used_in(&used)).map(PageStyle::late_tag).collect()
+    styles
+        .iter()
+        .filter(|s| s.used_in(&used))
+        .map(PageStyle::late_tag)
+        .collect()
 }
 
 /// Decodes a hex bitset produced by [`postprocess_rendered_html_with_styles`] into a `Vec<bool>` of length `len`.
@@ -1870,7 +2217,9 @@ pub fn decode_styles_mask(mask: &str, len: usize) -> Vec<bool> {
         _ => None,
     };
     for (byte_idx, pair) in b.chunks_exact(2).enumerate() {
-        let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) else { continue };
+        let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) else {
+            continue;
+        };
         let byte = (hi << 4) | lo;
         for bit in 0..8 {
             let idx = byte_idx * 8 + bit;
@@ -1887,7 +2236,11 @@ pub fn decode_styles_mask(mask: &str, len: usize) -> Vec<bool> {
 
 /// Strips any leading [`PageStyle::late_tag`] tags from a Server Island patch that are already marked in `seen`,
 /// and marks any newly kept stylesheet tags in `seen`. Returns `None` when nothing is stripped.
-pub fn dedup_fragment_styles(patch: &str, styles: &[PageStyle], seen: &mut [bool]) -> Option<String> {
+pub fn dedup_fragment_styles(
+    patch: &str,
+    styles: &[PageStyle],
+    seen: &mut [bool],
+) -> Option<String> {
     if styles.is_empty() || patch.is_empty() {
         return None;
     }
@@ -1953,13 +2306,22 @@ pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
 /// `Ok(None)` when the head already has a `<link rel="alternate">` with an `hreflang`: the site writes the page's
 /// languages itself, and a second list beside it could say something else. `Err` for a document without `<head>…</head>`.
 pub fn insert_alternates(html: &str, links: &[(&str, &str)]) -> Result<Option<String>, String> {
-    let Some(HeadScan { close, has_link }) = scan_head(html, HeadLinkCheck::AlternateHreflang) else {
-        return Err("the page has no <head>…</head> to write <link rel=\"alternate\" hreflang> in".into());
+    let Some(HeadScan { close, has_link }) = scan_head(html, HeadLinkCheck::AlternateHreflang)
+    else {
+        return Err(
+            "the page has no <head>…</head> to write <link rel=\"alternate\" hreflang> in".into(),
+        );
     };
     if has_link {
         return Ok(None);
     }
-    let mut out = String::with_capacity(html.len() + links.iter().map(|(language, url)| language.len() + url.len() + 48).sum::<usize>());
+    let mut out = String::with_capacity(
+        html.len()
+            + links
+                .iter()
+                .map(|(language, url)| language.len() + url.len() + 48)
+                .sum::<usize>(),
+    );
     out.push_str(&html[..close]);
     for (language, url) in links {
         out.push_str("<link rel=\"alternate\" hreflang=\"");
@@ -1999,7 +2361,9 @@ pub fn insert_head_script(html: &str, script: &str) -> Result<Option<String>, St
 
     let mut i = 0;
     while i < n {
-        let Some(rel) = html[i..].find('<') else { break };
+        let Some(rel) = html[i..].find('<') else {
+            break;
+        };
         i += rel;
         let rest = &b[i..];
 
@@ -2017,11 +2381,19 @@ pub fn insert_head_script(html: &str, script: &str) -> Result<Option<String>, St
         // End tag: </name
         if rest.starts_with(b"</") {
             let after = &b[i + 2..];
-            if in_head && template_depth == 0 && after.len() >= 4 && after[..4].eq_ignore_ascii_case(b"head") && name_ends(b.get(i + 6)) {
+            if in_head
+                && template_depth == 0
+                && after.len() >= 4
+                && after[..4].eq_ignore_ascii_case(b"head")
+                && name_ends(b.get(i + 6))
+            {
                 close = Some(i);
                 break;
             }
-            if after.len() >= 8 && after[..8].eq_ignore_ascii_case(b"template") && name_ends(b.get(i + 10)) {
+            if after.len() >= 8
+                && after[..8].eq_ignore_ascii_case(b"template")
+                && name_ends(b.get(i + 10))
+            {
                 template_depth = template_depth.saturating_sub(1);
             }
             i = html[i + 2..].find('>').map_or(n, |e| i + 2 + e + 1);
@@ -2160,7 +2532,9 @@ fn raw_text_name(tag_name: &str) -> Option<&'static [u8]> {
 fn is_classic_script_type(raw: &str) -> bool {
     let check = |s: &str| {
         let t = s.trim();
-        t.is_empty() || t.eq_ignore_ascii_case("text/javascript") || t.eq_ignore_ascii_case("application/javascript")
+        t.is_empty()
+            || t.eq_ignore_ascii_case("text/javascript")
+            || t.eq_ignore_ascii_case("application/javascript")
     };
     if raw.contains('&') {
         check(&prerender::decode_refs(raw))
@@ -2213,7 +2587,12 @@ const SITEMAP_URLSET_END: &str = "</urlset>\n";
 
 /// A `sitemap.xml` listing `urls` (absolute URLs), in the order given, without `<lastmod>`.
 pub fn sitemap_xml(urls: &[String]) -> String {
-    sitemap_xml_dated(&urls.iter().map(|url| (url.clone(), None)).collect::<Vec<_>>())
+    sitemap_xml_dated(
+        &urls
+            .iter()
+            .map(|url| (url.clone(), None))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// A `sitemap.xml` listing absolute URLs in the order given, each with the date its page last changed when the site
@@ -2259,7 +2638,11 @@ pub fn sitemap_part(n: usize) -> String {
 /// Whether `file` (a path relative to the output folder) has the name of a file a sitemap index names
 /// ([`sitemap_part`]): `sitemap-` and a number from 1, written without a leading 0, then `.xml`.
 pub fn is_sitemap_part(file: &str) -> bool {
-    file.strip_prefix("sitemap-").and_then(|rest| rest.strip_suffix(".xml")).is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+    file.strip_prefix("sitemap-")
+        .and_then(|rest| rest.strip_suffix(".xml"))
+        .is_some_and(|n| {
+            !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// A sitemap index (`<sitemapindex>`) naming the sitemap files at `urls` (absolute URLs), in the order given, without
@@ -2286,12 +2669,20 @@ pub const SITEMAP_INDEX_START: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?
 /// `sitemap-1.xml`, `sitemap-2.xml`, …, and the URLs are split among those files in the order given: each file takes
 /// as many as fit within both limits, as the file is written. `Err` when one URL alone makes a file larger than the
 /// limit, or the index would be beyond the limits.
-pub fn sitemap_files(origin: &str, entries: &[(String, Option<String>)]) -> Result<Vec<(String, String)>, String> {
+pub fn sitemap_files(
+    origin: &str,
+    entries: &[(String, Option<String>)],
+) -> Result<Vec<(String, String)>, String> {
     sitemap_files_within(origin, entries, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES)
 }
 
 /// [`sitemap_files`] with the limits given, so a test can use small ones.
-fn sitemap_files_within(origin: &str, entries: &[(String, Option<String>)], max_urls: usize, max_bytes: usize) -> Result<Vec<(String, String)>, String> {
+fn sitemap_files_within(
+    origin: &str,
+    entries: &[(String, Option<String>)],
+    max_urls: usize,
+    max_bytes: usize,
+) -> Result<Vec<(String, String)>, String> {
     let wrapper = SITEMAP_URLSET_START.len() + SITEMAP_URLSET_END.len();
     let file_of = |part: &[(String, Option<String>)], bytes: usize| {
         let mut xml = String::with_capacity(bytes);
@@ -2322,7 +2713,12 @@ fn sitemap_files_within(origin: &str, entries: &[(String, Option<String>)], max_
     }
     parts.push((start..entries.len(), size));
     let names: Vec<String> = (1..=parts.len()).map(sitemap_part).collect();
-    let index = sitemap_index_xml(&names.iter().map(|name| format!("{origin}/{name}")).collect::<Vec<_>>());
+    let index = sitemap_index_xml(
+        &names
+            .iter()
+            .map(|name| format!("{origin}/{name}"))
+            .collect::<Vec<_>>(),
+    );
     if parts.len() > max_urls || index.len() > max_bytes {
         return Err(format!("sitemap.xml: the sitemap index would name {} sitemap files in {} bytes, and an index may name at most {max_urls} in {max_bytes} bytes", parts.len(), index.len()));
     }
@@ -2345,21 +2741,29 @@ fn sitemap_files_within(origin: &str, entries: &[(String, Option<String>)], max_
 /// has no form without them), a time has its zone (W3C Datetime), an offset is at most 14:00, the year is not 0000, and
 /// the date exists (no February 30).
 pub fn sitemap_lastmod(date: &str) -> Result<(), String> {
-    let wrong = |why: &str| Err(format!("{date:?} is not a date for <lastmod>: {why}. Write a date (2026-12-01), or a date and time with its seconds and its time zone (2026-12-01T09:30:00+09:00, 2026-12-01T00:30:00Z)"));
+    let wrong = |why: &str| {
+        Err(format!("{date:?} is not a date for <lastmod>: {why}. Write a date (2026-12-01), or a date and time with its seconds and its time zone (2026-12-01T09:30:00+09:00, 2026-12-01T00:30:00Z)"))
+    };
     let b = date.as_bytes();
     // Two ASCII digits at `at`, as a number
     let two = |at: usize| match (b.get(at), b.get(at + 1)) {
-        (Some(h), Some(l)) if h.is_ascii_digit() && l.is_ascii_digit() => Some(u32::from(h - b'0') * 10 + u32::from(l - b'0')),
+        (Some(h), Some(l)) if h.is_ascii_digit() && l.is_ascii_digit() => {
+            Some(u32::from(h - b'0') * 10 + u32::from(l - b'0'))
+        }
         _ => None,
     };
     if b.len() < 10 || !b[..4].iter().all(u8::is_ascii_digit) || b[4] != b'-' || b[7] != b'-' {
         return wrong("it does not start with a date as YYYY-MM-DD");
     }
-    let year = b[..4].iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0'));
+    let year = b[..4]
+        .iter()
+        .fold(0u32, |n, d| n * 10 + u32::from(d - b'0'));
     if year == 0 {
         return wrong("there is no year 0000");
     }
-    let (Some(month), Some(day)) = (two(5), two(8)) else { return wrong("it does not start with a date as YYYY-MM-DD") };
+    let (Some(month), Some(day)) = (two(5), two(8)) else {
+        return wrong("it does not start with a date as YYYY-MM-DD");
+    };
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -2378,7 +2782,9 @@ pub fn sitemap_lastmod(date: &str) -> Result<(), String> {
     if b[10] != b'T' || b.get(13) != Some(&b':') {
         return wrong("after the date comes T and a time as HH:MM:SS");
     }
-    let (Some(hour), Some(minute)) = (two(11), two(14)) else { return wrong("after the date comes T and a time as HH:MM:SS") };
+    let (Some(hour), Some(minute)) = (two(11), two(14)) else {
+        return wrong("after the date comes T and a time as HH:MM:SS");
+    };
     if hour > 23 || minute > 59 {
         return wrong("the time is not between 00:00 and 23:59");
     }
@@ -2391,7 +2797,10 @@ pub fn sitemap_lastmod(date: &str) -> Result<(), String> {
     }
     let mut at = 19;
     if b.get(at) == Some(&b'.') {
-        let digits = b[at + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let digits = b[at + 1..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
         if digits == 0 {
             return wrong("no digit follows the point after the seconds");
         }
@@ -2412,7 +2821,10 @@ pub fn sitemap_lastmod(date: &str) -> Result<(), String> {
 
 /// Characters allowed after a tag name (`>`, whitespace, `/`). Checked so `<header>` is not taken for `<head>`, nor `</header>` for `</head>`.
 fn name_ends(b: Option<&u8>) -> bool {
-    matches!(b, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/'))
+    matches!(
+        b,
+        Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/')
+    )
 }
 
 /// In `lower` (the lowercased HTML), the position of the first `<name` or `</name` (passed as `pat`) at or after `from` where the name ends.
@@ -2460,15 +2872,23 @@ fn mask_html(html: &str, attrs: bool, templates: bool) -> String {
     scan_html(html, |ev| {
         match ev {
             HtmlEvent::Comment { body, end } => blank(&mut out, body, end),
-            HtmlEvent::EndTag { pos, name, ended: true } if templates && depth > 0 && name.eq_ignore_ascii_case("template") => {
+            HtmlEvent::EndTag {
+                pos,
+                name,
+                ended: true,
+            } if templates && depth > 0 && name.eq_ignore_ascii_case("template") => {
                 depth -= 1;
                 if depth == 0 {
                     blank(&mut out, template_body, pos);
                 }
             }
-            HtmlEvent::Attr { value: Some(range), .. } if attrs => blank(&mut out, range.start, range.end),
+            HtmlEvent::Attr {
+                value: Some(range), ..
+            } if attrs => blank(&mut out, range.start, range.end),
             HtmlEvent::RawText { start, end } => blank(&mut out, start, end),
-            HtmlEvent::StartTagEnd { name, end, .. } if templates && name.eq_ignore_ascii_case("template") => {
+            HtmlEvent::StartTagEnd { name, end, .. }
+                if templates && name.eq_ignore_ascii_case("template") =>
+            {
                 if depth == 0 {
                     template_body = end;
                 }
@@ -2516,13 +2936,21 @@ pub fn page_language(parts: &[Part]) -> u8 {
     }
     let masked = mask_html(&text, false, true);
     let lower = masked.to_ascii_lowercase();
-    let Some(at) = find_tag(&lower, "<html", 0) else { return 0 };
-    let Some(tag) = html::start_tag(&lower, at) else { return 0 };
+    let Some(at) = find_tag(&lower, "<html", 0) else {
+        return 0;
+    };
+    let Some(tag) = html::start_tag(&lower, at) else {
+        return 0;
+    };
     let mut found = 0;
     for name in ["lang", "dir"] {
         if let Some(attr) = tag.attr(name) {
             let value = attr.value.map_or("", |(from, to)| &masked[from..to]);
-            found |= if value.contains(MARK) { PAGE_LANGUAGE_PLACEHOLDER } else { PAGE_LANGUAGE_WRITTEN };
+            found |= if value.contains(MARK) {
+                PAGE_LANGUAGE_PLACEHOLDER
+            } else {
+                PAGE_LANGUAGE_WRITTEN
+            };
         }
     }
     found
@@ -2538,7 +2966,12 @@ pub const PAGE_LANG_FIELD: u8 = 4;
 /// What a template writes of its page's language: [`page_language`] on `<html>`, and [`PAGE_LANG_FIELD`] for
 /// `{hermet:lang-field}` anywhere. The template macro gives it to the template's type.
 pub fn template_language(parts: &[Part]) -> u8 {
-    page_language(parts) | if parts.iter().any(|part| matches!(part, Part::LangField)) { PAGE_LANG_FIELD } else { 0 }
+    page_language(parts)
+        | if parts.iter().any(|part| matches!(part, Part::LangField)) {
+            PAGE_LANG_FIELD
+        } else {
+            0
+        }
 }
 
 /// Reads a parsed template's elements with a stack (start and end tags; void elements, `/>`, and the end tags a browser
@@ -2560,7 +2993,9 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
                 fields.push((text.len(), f));
                 text.push(MARK);
             }
-            Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::PageLang | Part::PageDir => text.push('x'),
+            Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::PageLang | Part::PageDir => {
+                text.push('x')
+            }
             Part::Head => {}
             // A void element: what it writes holds no placeholder
             Part::LangField => text.push_str("<input>"),
@@ -2569,13 +3004,53 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
     let masked = mask_html(&text, false, true);
     let b = masked.as_bytes();
     let line = |at: usize| text[..at].matches('\n').count() + 1;
-    const VOID: [&str; 13] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+    const VOID: [&str; 13] = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+        "track", "wbr",
+    ];
     // The start tags before which a browser closes an open <p> (the HTML standard's "in body" rules; 2026-11-27, review:
     // ul, li and others were missing, so a <p> placeholder followed by a <ul> one was taken for its parent)
     const CLOSES_P: [&str; 40] = [
-        "address", "article", "aside", "blockquote", "center", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
-        "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "listing", "main", "menu", "nav", "ol", "p", "plaintext", "pre", "search",
-        "section", "summary", "ul", "xmp",
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "center",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hgroup",
+        "hr",
+        "li",
+        "listing",
+        "main",
+        "menu",
+        "nav",
+        "ol",
+        "p",
+        "plaintext",
+        "pre",
+        "search",
+        "section",
+        "summary",
+        "ul",
+        "xmp",
     ];
     // <table> closes it too, but not in quirks mode (2026-11-27, review): only when this template is a document that starts
     // with <!doctype html>. A fragment does not know the document it will be in, and a document without that doctype is in
@@ -2592,7 +3067,9 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
         if b[i..].starts_with(MARK.encode_utf8(&mut [0; 4]).as_bytes()) {
             let field = fields.iter().find(|(at, _)| *at == i).map(|(_, f)| *f);
             if let Some(field) = field {
-                if stack.iter().any(|(_, placeholder)| placeholder.is_some()) && !out.fields_in_placeholders.iter().any(|f| f == field) {
+                if stack.iter().any(|(_, placeholder)| placeholder.is_some())
+                    && !out.fields_in_placeholders.iter().any(|f| f == field)
+                {
                     out.fields_in_placeholders.push(field.to_string());
                 }
             }
@@ -2600,7 +3077,9 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
             continue;
         }
         if b[i..].starts_with(b"<!--") {
-            i = masked[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            i = masked[i + 4..]
+                .find("-->")
+                .map_or(b.len(), |e| i + 4 + e + 3);
             continue;
         }
         let end_tag = b[i] == b'<' && b.get(i + 1) == Some(&b'/');
@@ -2637,7 +3116,8 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
             let attr_start = j;
             // A leading = is part of the attribute name (HTML tokenization; same as html::start_tag)
             j += 1;
-            while j < b.len() && !b[j].is_ascii_whitespace() && !matches!(b[j], b'=' | b'>' | b'/') {
+            while j < b.len() && !b[j].is_ascii_whitespace() && !matches!(b[j], b'=' | b'>' | b'/')
+            {
                 j += 1;
             }
             let attr = &masked[attr_start..j];
@@ -2654,7 +3134,9 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
             }
             let (value_start, value_end, next) = if k < b.len() && (b[k] == b'"' || b[k] == b'\'') {
                 let q = b[k];
-                let end = masked[k + 1..].find(q as char).map_or(b.len(), |e| k + 1 + e);
+                let end = masked[k + 1..]
+                    .find(q as char)
+                    .map_or(b.len(), |e| k + 1 + e);
                 (k + 1, end, (end + 1).min(b.len()))
             } else {
                 let mut e = k;
@@ -2718,10 +3200,21 @@ fn starts_with_html5_doctype(html: &str) -> bool {
             None => break,
         }
     }
-    let Some(end) = rest.find('>') else { return false };
-    let words: Vec<String> = rest[..end].split_ascii_whitespace().map(|w| w.to_ascii_lowercase()).collect();
-    let legacy = |w: &[String]| w.len() == 2 && w[0] == "system" && (w[1] == "\"about:legacy-compat\"" || w[1] == "'about:legacy-compat'");
-    words.first().is_some_and(|w| w == "<!doctype") && words.get(1).is_some_and(|w| w == "html") && (words.len() == 2 || legacy(&words[2..]))
+    let Some(end) = rest.find('>') else {
+        return false;
+    };
+    let words: Vec<String> = rest[..end]
+        .split_ascii_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    let legacy = |w: &[String]| {
+        w.len() == 2
+            && w[0] == "system"
+            && (w[1] == "\"about:legacy-compat\"" || w[1] == "'about:legacy-compat'")
+    };
+    words.first().is_some_and(|w| w == "<!doctype")
+        && words.get(1).is_some_and(|w| w == "html")
+        && (words.len() == 2 || legacy(&words[2..]))
 }
 
 /// Checks that the Islands registered for the page and the placeholders in the rendered HTML match exactly one to one (plan 8.4).
@@ -2737,8 +3230,14 @@ fn check_found_islands(found: &[&str], registered: &[&str]) -> Result<(), String
         if !registered.contains(name) {
             problems.push(format!("placeholder data-island=\"{name}\" has no registered Island (a template whose Islands were not wired when the page was put together)"));
         }
-        if found.iter().filter(|s| *s == name).count() > 1 && !problems.iter().any(|p| p.contains(&format!("data-island=\"{name}\" appears more than once"))) {
-            problems.push(format!("placeholder data-island=\"{name}\" appears more than once"));
+        if found.iter().filter(|s| *s == name).count() > 1
+            && !problems
+                .iter()
+                .any(|p| p.contains(&format!("data-island=\"{name}\" appears more than once")))
+        {
+            problems.push(format!(
+                "placeholder data-island=\"{name}\" appears more than once"
+            ));
         }
     }
     for name in registered {
@@ -2746,7 +3245,11 @@ fn check_found_islands(found: &[&str], registered: &[&str]) -> Result<(), String
             problems.push(format!("registered Island \"{name}\" has no placeholder (data-island=\"{name}\") in the HTML"));
         }
     }
-    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 /// Checks how `<script>` and `<style>` are written (plan 10.3, chapter 11). Hermet finds the content of both by string search, so
@@ -2769,7 +3272,9 @@ pub fn check_scripts(src: &str) -> Result<(), SyntaxError> {
             continue;
         }
         if b[i..].starts_with(b"<!--") {
-            i = lower[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            i = lower[i + 4..]
+                .find("-->")
+                .map_or(b.len(), |e| i + 4 + e + 3);
             continue;
         }
         if html::is_end_tag(&lower, i, "template") {
@@ -2785,7 +3290,10 @@ pub fn check_scripts(src: &str) -> Result<(), SyntaxError> {
             "template" => template_depth += 1,
             name @ ("script" | "style") => {
                 if tag.end == b.len() && !lower.ends_with('>') {
-                    return Err(SyntaxError { line: line(i), msg: format!("the <{name}> tag is not closed") });
+                    return Err(SyntaxError {
+                        line: line(i),
+                        msg: format!("the <{name}> tag is not closed"),
+                    });
                 }
                 if tag.self_closing {
                     return Err(SyntaxError { line: line(i), msg: format!("<{name}/> is not allowed (inside SVG the browser closes it immediately, which differs from how Hermet reads it). Write <{name}>…</{name}>") });
@@ -2794,10 +3302,16 @@ pub fn check_scripts(src: &str) -> Result<(), SyntaxError> {
                     return Err(SyntaxError { line: line(i), msg: "<script> is not allowed inside <template> (it would escape extraction and the build checks). Write it at the top level of the component's file".into() });
                 }
                 let Some(close) = html::find_end_tag(&lower, name, tag.end) else {
-                    return Err(SyntaxError { line: line(i), msg: format!("<{name}> has no end tag </{name}>") });
+                    return Err(SyntaxError {
+                        line: line(i),
+                        msg: format!("<{name}> has no end tag </{name}>"),
+                    });
                 };
                 let Some(end) = html::plain_end_tag_end(&lower, close, name) else {
-                    return Err(SyntaxError { line: line(close), msg: html::broken_end_tag(name) });
+                    return Err(SyntaxError {
+                        line: line(close),
+                        msg: html::broken_end_tag(name),
+                    });
                 };
                 i = end;
                 continue;
@@ -2828,7 +3342,14 @@ const COMMENT_BANG_END: &str = "browsers end a comment at --!>. Do not write --!
 /// so it would pick up tags inside a comment as real. To stay consistent with how browsers read it, instead of parsing comments
 /// it rejects the confusing form itself (plan 10.3, V11). Unclosed comments are rejected too.
 pub fn check_comments(src: &str) -> Result<(), SyntaxError> {
-    const TAGS: [&str; 6] = ["<script", "</script", "<style", "</style", "<template", "</template"];
+    const TAGS: [&str; 6] = [
+        "<script",
+        "</script",
+        "<style",
+        "</style",
+        "<template",
+        "</template",
+    ];
     let lower = src.to_ascii_lowercase();
     let line = |at: usize| src[..at].matches('\n').count() + 1;
     let b = lower.as_bytes();
@@ -2840,14 +3361,23 @@ pub fn check_comments(src: &str) -> Result<(), SyntaxError> {
         }
         if b[i..].starts_with(b"<!--") {
             if let Some(msg) = comment_start_mistake(&lower[i..]) {
-                return Err(SyntaxError { line: line(i), msg: msg.into() });
+                return Err(SyntaxError {
+                    line: line(i),
+                    msg: msg.into(),
+                });
             }
             let Some(len) = lower[i + 4..].find("-->") else {
-                return Err(SyntaxError { line: line(i), msg: "unclosed HTML comment (no --> for <!--)".into() });
+                return Err(SyntaxError {
+                    line: line(i),
+                    msg: "unclosed HTML comment (no --> for <!--)".into(),
+                });
             };
             let body = &lower[i + 4..i + 4 + len];
             if body.contains("--!>") {
-                return Err(SyntaxError { line: line(i), msg: COMMENT_BANG_END.into() });
+                return Err(SyntaxError {
+                    line: line(i),
+                    msg: COMMENT_BANG_END.into(),
+                });
             }
             if let Some(tag) = TAGS.iter().find(|t| body.contains(*t)) {
                 return Err(SyntaxError { line: line(i), msg: format!("{tag}> is not allowed inside an HTML comment (it cannot be told apart from a real tag)") });
@@ -2903,12 +3433,20 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
         if src[i..].starts_with("<?") {
             return err(src, i, "browsers read <?…> as a comment");
         }
-        if src[i..].starts_with("</") && !src[i + 2..].starts_with('>') && !b.get(i + 2).is_some_and(|c| c.is_ascii_alphabetic()) {
-            return err(src, i, "browsers read </ followed by a non-letter as a comment. Write < as &lt;");
+        if src[i..].starts_with("</")
+            && !src[i + 2..].starts_with('>')
+            && !b.get(i + 2).is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return err(
+                src,
+                i,
+                "browsers read </ followed by a non-letter as a comment. Write < as &lt;",
+            );
         }
         if b[i] == b'<' && i + 1 < b.len() && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'/') {
             let tag_start = i;
-            let (end, name, closing) = parse_tag(src, &lower, i, &mut lit, &mut parts, &mut offsets)?;
+            let (end, name, closing) =
+                parse_tag(src, &lower, i, &mut lit, &mut parts, &mut offsets)?;
             i = end;
             // The form {hermet:lang-field} is in: whether it sends POST, and whether the field is already in it. A
             // browser does not nest forms, and a <form> inside one is ignored: the outer one stays the form
@@ -2916,15 +3454,28 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
                 form = None;
             } else if name == "form" && form.is_none() {
                 let post = html::start_tag(&lower, tag_start)
-                    .and_then(|tag| tag.attr("method").and_then(|attr| attr.value).map(|(from, to)| lower[from..to].trim() == "post"))
+                    .and_then(|tag| {
+                        tag.attr("method")
+                            .and_then(|attr| attr.value)
+                            .map(|(from, to)| lower[from..to].trim() == "post")
+                    })
                     .unwrap_or(false);
                 form = Some((post, false));
             }
             // Elements whose content browsers do not read as HTML. The escaping of an interpolated value would show as is, so they are not allowed
             // Browsers with scripting enabled do not read <noscript> content as HTML; browsers without scripting (and DOMParser) do.
             // It cannot match both, so it is not allowed (added 2026-11-18)
-            if !closing && matches!(name.as_str(), "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "noscript") {
-                return err(src, i, &format!("<{name}> is not allowed (browsers do not parse its content as HTML)"));
+            if !closing
+                && matches!(
+                    name.as_str(),
+                    "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "noscript"
+                )
+            {
+                return err(
+                    src,
+                    i,
+                    &format!("<{name}> is not allowed (browsers do not parse its content as HTML)"),
+                );
             }
             // Inside <title> and <textarea> (RCDATA), browsers read up to the end tag as text and do not recognize <!-- or tags.
             // Hermet reads up to there as one unit too. < is not allowed inside (write &lt;), and interpolation uses attribute escaping
@@ -2945,7 +3496,11 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
                 while k < body.len() {
                     if let Some((inner, after)) = placeholder(body, k) {
                         if inner == "hermet:head" {
-                            return err(src, i + k, &format!("{{hermet:head}} is not allowed inside <{name}>"));
+                            return err(
+                                src,
+                                i + k,
+                                &format!("{{hermet:head}} is not allowed inside <{name}>"),
+                            );
                         }
                         if is_hermet_value(inner) {
                             return err(src, i + k, &misplaced(inner));
@@ -3003,7 +3558,11 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
                     continue;
                 }
                 flush(&mut lit, &mut parts);
-                parts.push(if inner == "hermet:head" { Part::Head } else { Part::Text(inner.to_string()) });
+                parts.push(if inner == "hermet:head" {
+                    Part::Head
+                } else {
+                    Part::Text(inner.to_string())
+                });
                 offsets.push(i);
                 i = end;
                 continue;
@@ -3022,7 +3581,12 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
 /// where the list is wrong and why. The list is one that a browser reads as it is written here, whatever the URLs are, as
 /// long as a URL holds no ASCII whitespace and no comma (the SrcsetUrl type).
 fn srcset_list(value: &str) -> Result<Vec<(usize, &str, usize)>, (usize, String)> {
-    let blank = |from: usize| from + value[from..].len() - value[from..].trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+    let blank = |from: usize| {
+        from + value[from..].len()
+            - value[from..]
+                .trim_start_matches(|c: char| c.is_ascii_whitespace())
+                .len()
+    };
     let mut fields = Vec::new();
     // The number and the unit of each descriptor, as a browser reads them: no descriptor is 1x, and 1.0x is 1x
     let mut descriptors: Vec<(f64, char)> = Vec::new();
@@ -3035,15 +3599,22 @@ fn srcset_list(value: &str) -> Result<Vec<(usize, &str, usize)>, (usize, String)
             return Err((at, misplaced(field)));
         }
         let from = blank(end);
-        let stop = value[from..].find(|c: char| c == ',' || c.is_ascii_whitespace()).map_or(value.len(), |n| from + n);
+        let stop = value[from..]
+            .find(|c: char| c == ',' || c.is_ascii_whitespace())
+            .map_or(value.len(), |n| from + n);
         let written = &value[from..stop];
         if !written.is_empty() && from == end {
             return Err((end, format!("write a space between {{{field}}} and what follows it in srcset: the whole URL of a candidate is one {{field}}")));
         }
-        let descriptor = if written.is_empty() { (1.0, 'x') } else {
+        let descriptor = if written.is_empty() {
+            (1.0, 'x')
+        } else {
             srcset_descriptor(written).ok_or_else(|| (from, format!("{written:?} is not a descriptor of srcset. After {{{field}}}, write a width (640w) or a pixel density (2x, 1.5x) above 0 as text, or nothing (the same as 1x)")))?
         };
-        if descriptors.first().is_some_and(|first| first.1 != descriptor.1) {
+        if descriptors
+            .first()
+            .is_some_and(|first| first.1 != descriptor.1)
+        {
             return Err((at, "a srcset has widths (640w) or pixel densities (2x), not both. A candidate without a descriptor is 1x".to_string()));
         }
         if descriptors.contains(&descriptor) {
@@ -3056,7 +3627,12 @@ fn srcset_list(value: &str) -> Result<Vec<(usize, &str, usize)>, (usize, String)
             return Ok(fields);
         }
         if !value[comma..].starts_with(',') {
-            return Err((comma, format!("a candidate of srcset has one descriptor. Write a comma after {written:?}")));
+            return Err((
+                comma,
+                format!(
+                    "a candidate of srcset has one descriptor. Write a comma after {written:?}"
+                ),
+            ));
         }
         at = blank(comma + 1);
         // Without the space, a browser reads the comma and what follows it as more of the URL
@@ -3071,11 +3647,17 @@ fn srcset_list(value: &str) -> Result<Vec<(usize, &str, usize)>, (usize, String)
 fn srcset_descriptor(written: &str) -> Option<(f64, char)> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let (number, unit) = if let Some(width) = written.strip_suffix('w') {
-        (f64::from(digits(width).then(|| width.parse::<i32>().ok())??), 'w')
+        (
+            f64::from(digits(width).then(|| width.parse::<i32>().ok())??),
+            'w',
+        )
     } else {
         let density = written.strip_suffix('x')?;
         let (whole, fraction) = density.split_once('.').unwrap_or((density, "0"));
-        ((digits(whole) && digits(fraction)).then(|| density.parse::<f64>().ok())??, 'x')
+        (
+            (digits(whole) && digits(fraction)).then(|| density.parse::<f64>().ok())??,
+            'x',
+        )
     };
     (number > 0.0 && number.is_finite()).then_some((number, unit))
 }
@@ -3101,16 +3683,26 @@ fn parse_tag(
         i += 1;
     }
     if i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'/' | b'>') {
-        return err(src, i, "a tag name may contain only ASCII letters, digits, and -");
+        return err(
+            src,
+            i,
+            "a tag name may contain only ASCII letters, digits, and -",
+        );
     }
     let name = src[name_start..i].to_ascii_lowercase();
     // For <meta> with http-equiv, content controls page behavior (refresh target, CSP, cookies, etc.), so no attribute can take an interpolated value.
     // The content of a <meta> with name (description, etc.) can still be interpolated as before (2026-11-21, added after review)
     // Read the lowercased full text directly (do not copy the rest of the text for each tag)
-    let meta_equiv = !closing && name == "meta" && html::start_tag(lower, start).is_some_and(|t| t.attr("http-equiv").is_some());
+    let meta_equiv = !closing
+        && name == "meta"
+        && html::start_tag(lower, start).is_some_and(|t| t.attr("http-equiv").is_some());
     // SVG animation elements can change the values of other attributes, including the link target (href). Both the target (attributeName) and the values (to, values, etc.)
     // are attributes, so these 4 elements cannot take an interpolated value in any attribute. Animations with fixed values are allowed (2026-11-21, added after review)
-    let svg_animation = !closing && matches!(name.as_str(), "set" | "animate" | "animatemotion" | "animatetransform");
+    let svg_animation = !closing
+        && matches!(
+            name.as_str(),
+            "set" | "animate" | "animatemotion" | "animatetransform"
+        );
     lit.push_str(&src[start..i]);
     loop {
         let ws = i;
@@ -3131,7 +3723,11 @@ fn parse_tag(
             continue;
         }
         if closing {
-            return err(src, i, "attributes are not allowed on end tags (browsers discard them)");
+            return err(
+                src,
+                i,
+                "attributes are not allowed on end tags (browsers discard them)",
+            );
         }
         if b[i] == b'=' {
             return err(src, i, "an attribute name cannot start with =");
@@ -3142,19 +3738,35 @@ fn parse_tag(
         }
         let attr = &src[attr_start..i];
         if attr.contains('{') {
-            return err(src, attr_start, "a value cannot be interpolated into an attribute name");
+            return err(
+                src,
+                attr_start,
+                "a value cannot be interpolated into an attribute name",
+            );
         }
         let attr_lower = attr.to_ascii_lowercase();
         if attr_lower.starts_with("on") {
-            return err(src, attr_start, "event-handler attributes (on…) are not allowed");
+            return err(
+                src,
+                attr_start,
+                "event-handler attributes (on…) are not allowed",
+            );
         }
         if attr_lower == "style" {
-            return err(src, attr_start, "the style attribute is not allowed. Use <style>");
+            return err(
+                src,
+                attr_start,
+                "the style attribute is not allowed. Use <style>",
+            );
         }
         // Island placeholders are limited to one form so that matching and hermet-patch agree (plan 8.4. 2026-11-18)
         if attr_lower == "data-island" {
             let rest = &src[i..];
-            let ok = attr == "data-island" && rest.starts_with("=\"") && rest[2..].find('"').is_some_and(|e| !has_placeholder(&rest[2..2 + e]) && e > 0);
+            let ok = attr == "data-island"
+                && rest.starts_with("=\"")
+                && rest[2..]
+                    .find('"')
+                    .is_some_and(|e| !has_placeholder(&rest[2..2 + e]) && e > 0);
             if !ok {
                 return err(src, attr_start, "data-island must be lowercase with a double-quoted name (no interpolation): data-island=\"name\"");
             }
@@ -3185,7 +3797,10 @@ fn parse_tag(
                 if attr_lower != "srcset" || !matches!(name.as_str(), "img" | "source") {
                     return err(src, value_start, &format!("a value cannot be interpolated into {attr_lower} of <{name}>. Only srcset of <img> and <source> takes values, one {{field}} (of type SrcsetUrl) for the URL of each candidate"));
                 }
-                let fields = srcset_list(value).map_err(|(at, msg)| SyntaxError { line: src[..value_start + at].matches('\n').count() + 1, msg })?;
+                let fields = srcset_list(value).map_err(|(at, msg)| SyntaxError {
+                    line: src[..value_start + at].matches('\n').count() + 1,
+                    msg,
+                })?;
                 let mut from = 0;
                 for (at, field, end) in fields {
                     lit.push_str(&value[from..at]);
@@ -3207,7 +3822,11 @@ fn parse_tag(
             }
             if URL_ATTRS.contains(&attr_lower.as_str()) {
                 match placeholder(value, 0) {
-                    Some((inner, _)) if inner == "hermet:lang" || inner == "hermet:dir" || inner == "hermet:lang-field" => {
+                    Some((inner, _))
+                        if inner == "hermet:lang"
+                            || inner == "hermet:dir"
+                            || inner == "hermet:lang-field" =>
+                    {
                         return err(src, value_start, &misplaced(inner));
                     }
                     Some((inner, end)) if end == value.len() && !is_hermet_value(inner) => {
@@ -3225,18 +3844,38 @@ fn parse_tag(
                 while k < value.len() {
                     if let Some((inner, end)) = placeholder(value, k) {
                         if inner == "hermet:head" {
-                            return err(src, value_start, "{hermet:head} is not allowed in an attribute value");
+                            return err(
+                                src,
+                                value_start,
+                                "{hermet:head} is not allowed in an attribute value",
+                            );
                         }
                         if inner == "hermet:lang-field" {
                             return err(src, value_start, &misplaced(inner));
                         }
                         if inner == "hermet:lang" || inner == "hermet:dir" {
-                            let wanted = if inner == "hermet:lang" { "lang" } else { "dir" };
-                            if name != "html" || attr_lower != wanted || k != 0 || end != value.len() {
-                                return err(src, value_start, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
+                            let wanted = if inner == "hermet:lang" {
+                                "lang"
+                            } else {
+                                "dir"
+                            };
+                            if name != "html"
+                                || attr_lower != wanted
+                                || k != 0
+                                || end != value.len()
+                            {
+                                return err(
+                                    src,
+                                    value_start,
+                                    &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"),
+                                );
                             }
                             flush(lit, parts);
-                            parts.push(if inner == "hermet:lang" { Part::PageLang } else { Part::PageDir });
+                            parts.push(if inner == "hermet:lang" {
+                                Part::PageLang
+                            } else {
+                                Part::PageDir
+                            });
                             offsets.push(value_start);
                             k = end;
                             continue;
@@ -3263,7 +3902,11 @@ fn parse_tag(
                 i += 1;
             }
             if has_placeholder(&src[value_start..i]) {
-                return err(src, value_start, "a value cannot be interpolated into an unquoted attribute value");
+                return err(
+                    src,
+                    value_start,
+                    "a value cannot be interpolated into an unquoted attribute value",
+                );
             }
             lit.push_str(&src[value_start..i]);
         }
@@ -3322,7 +3965,9 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
             continue;
         }
         if b[i..].starts_with(b"<!--") {
-            i = lower[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            i = lower[i + 4..]
+                .find("-->")
+                .map_or(b.len(), |e| i + 4 + e + 3);
             continue;
         }
         if html::is_end_tag(&lower, i, "template") {
@@ -3341,7 +3986,17 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
                 if let Some(close) = html::find_end_tag(&lower, "script", tag.end) {
                     out.push_str(&src[last..i]);
                     scripts.push(src[tag.end..close].to_string());
-                    attrs.push(tag.attrs.iter().map(|a| (a.name.to_string(), a.value.map(|(from, to)| src[from..to].to_string()))).collect());
+                    attrs.push(
+                        tag.attrs
+                            .iter()
+                            .map(|a| {
+                                (
+                                    a.name.to_string(),
+                                    a.value.map(|(from, to)| src[from..to].to_string()),
+                                )
+                            })
+                            .collect(),
+                    );
                     let end = html::end_tag_end(&lower, close);
                     removed.push((out.len(), src[i..end].matches('\n').count()));
                     i = end;
@@ -3354,7 +4009,12 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
         i = tag.end;
     }
     out.push_str(&src[last..]);
-    Extracted { html: out, scripts, attrs, removed }
+    Extracted {
+        html: out,
+        scripts,
+        attrs,
+        removed,
+    }
 }
 
 /// The content of every `<style>` (including inside `<template>`). These are hashed for CSP.
@@ -3370,7 +4030,9 @@ pub fn styles(src: &str) -> Vec<String> {
             continue;
         };
         let body = tag.end;
-        let Some(close) = html::find_end_tag(&lower, "style", body) else { break };
+        let Some(close) = html::find_end_tag(&lower, "style", body) else {
+            break;
+        };
         found.push(src[body..close].to_string());
         i = close;
     }
@@ -3470,7 +4132,8 @@ pub const MANIFEST_CHECK_VERSION: u8 = 2;
 /// SHA-256. Used only at build time (not included in the Wasm).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
     let mut msg = data.to_vec();
     msg.push(0x80);
@@ -3486,17 +4149,33 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
         }
         let mut v = h;
         for i in 0..64 {
             let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
             let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
             let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
             let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
             let t2 = s0.wrapping_add(maj);
-            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+            v = [
+                t1.wrapping_add(t2),
+                v[0],
+                v[1],
+                v[2],
+                v[3].wrapping_add(t1),
+                v[4],
+                v[5],
+                v[6],
+            ];
         }
         for i in 0..8 {
             h[i] = h[i].wrapping_add(v[i]);
@@ -3513,11 +4192,21 @@ pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -3531,7 +4220,9 @@ pub fn base64url(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
         if chunk.len() > 1 {
@@ -3583,10 +4274,17 @@ pub fn session_key_number(name: &str) -> Option<u32> {
 
 /// A key number as a cookie and a secret's name write it. `None` when the text is not the one form of a number.
 pub fn session_key_digits(digits: &str) -> Option<u32> {
-    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if digits.is_empty()
+        || digits.len() > 4
+        || digits.starts_with('0')
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
-    digits.parse().ok().filter(|n| (1..=SESSION_KEY_NUMBER_MAX).contains(n))
+    digits
+        .parse()
+        .ok()
+        .filter(|n| (1..=SESSION_KEY_NUMBER_MAX).contains(n))
 }
 
 /// A session key as the secret holds it: 32 random bytes as base64url (43 characters).
@@ -3597,7 +4295,10 @@ pub fn session_key_value(bytes: &[u8; 32]) -> String {
 /// Whether a secret's value has the form of a session key ([`session_key_value`]). The Gate uses no other value as
 /// a key: a short or empty one would make cookies that can be forged.
 pub fn session_key_value_ok(value: &str) -> bool {
-    value.len() == 43 && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 /// The largest Content-Security-Policy header Hermet writes, in bytes.
@@ -3617,7 +4318,10 @@ pub struct BuiltModule<'a> {
 /// `src/modules/`: `/assets/<name>.<first 16 hex digits of the SHA-256>.js`, and the base64 of the SHA-256.
 pub fn module_asset(name: &str, body: &str) -> (String, String) {
     let digest = sha256(body.as_bytes());
-    (format!("/assets/{name}.{}.js", &hex(&digest)[..16]), base64(&digest))
+    (
+        format!("/assets/{name}.{}.js", &hex(&digest)[..16]),
+        base64(&digest),
+    )
 }
 
 /// The opening of the import map in a `<head>` the build wrote.
@@ -3628,46 +4332,99 @@ const IMPORT_MAP_OPEN: &str = "<script type=\"importmap\">";
 /// one, before its first module script (a browser reads no import map after a module has started to load).
 ///
 /// The import map is read in the one form the build writes (`{"imports":{…},"integrity":{…}}`); an error says so if it is not.
-pub fn add_modules(head: &str, csp: &str, modules: &[BuiltModule]) -> Result<(String, String), String> {
+pub fn add_modules(
+    head: &str,
+    csp: &str,
+    modules: &[BuiltModule],
+) -> Result<(String, String), String> {
     if modules.is_empty() {
         return Ok((head.to_string(), csp.to_string()));
     }
-    let imports: Vec<String> = modules.iter().map(|m| format!("{:?}:{:?}", m.name, m.path)).collect();
-    let integrity: Vec<String> = modules.iter().map(|m| format!("{:?}:\"sha256-{}\"", m.path, m.integrity)).collect();
-    let tokens: Vec<String> = modules.iter().map(|m| format!("'sha256-{}'", m.integrity)).collect();
-    extend_import_map(head, csp, &imports.join(","), &integrity.join(","), tokens, "", "the modules")
+    let imports: Vec<String> = modules
+        .iter()
+        .map(|m| format!("{:?}:{:?}", m.name, m.path))
+        .collect();
+    let integrity: Vec<String> = modules
+        .iter()
+        .map(|m| format!("{:?}:\"sha256-{}\"", m.path, m.integrity))
+        .collect();
+    let tokens: Vec<String> = modules
+        .iter()
+        .map(|m| format!("'sha256-{}'", m.integrity))
+        .collect();
+    extend_import_map(
+        head,
+        csp,
+        &imports.join(","),
+        &integrity.join(","),
+        tokens,
+        "",
+        "the modules",
+    )
 }
 
 /// [`add_modules`] and [`add_folder_script`]: `imports` and `integrity` (entries as the import map writes them, joined
 /// with commas; `imports` can be empty) join the import map of `head`, or a new one. `after` is written right after
 /// the import map. `script-src` loses the old import map's hash and gets the new one's and `tokens`.
-fn extend_import_map(head: &str, csp: &str, imports: &str, integrity: &str, mut tokens: Vec<String>, after: &str, what: &str) -> Result<(String, String), String> {
+fn extend_import_map(
+    head: &str,
+    csp: &str,
+    imports: &str,
+    integrity: &str,
+    mut tokens: Vec<String>,
+    after: &str,
+    what: &str,
+) -> Result<(String, String), String> {
     let allow = |map: &str| format!("'sha256-{}'", base64(&sha256(map.as_bytes())));
     let (head, old) = match head.find(IMPORT_MAP_OPEN) {
         Some(at) => {
             let from = at + IMPORT_MAP_OPEN.len();
-            let end = from + head[from..].find("</script>").ok_or("the import map in the <head> is not closed")?;
+            let end = from
+                + head[from..]
+                    .find("</script>")
+                    .ok_or("the import map in the <head> is not closed")?;
             let map = &head[from..end];
-            let odd = || format!("the import map in the <head> is not in the form the build writes: {map}");
+            let odd = || {
+                format!("the import map in the <head> is not in the form the build writes: {map}")
+            };
             let rest = map.strip_prefix("{\"imports\":{").ok_or_else(odd)?;
             let middle = "},\"integrity\":{";
             let cut = rest.find(middle).ok_or_else(odd)?;
-            let (had_imports, had_integrity) = (&rest[..cut], rest[cut + middle.len()..].strip_suffix("}}").ok_or_else(odd)?);
+            let (had_imports, had_integrity) = (
+                &rest[..cut],
+                rest[cut + middle.len()..]
+                    .strip_suffix("}}")
+                    .ok_or_else(odd)?,
+            );
             let both = |new: &str, had: &str| match (new.is_empty(), had.is_empty()) {
                 (true, _) => had.to_string(),
                 (false, true) => new.to_string(),
                 (false, false) => format!("{had},{new}"),
             };
-            let new = format!("{{\"imports\":{{{}}},\"integrity\":{{{}}}}}", both(imports, had_imports), both(integrity, had_integrity));
+            let new = format!(
+                "{{\"imports\":{{{}}},\"integrity\":{{{}}}}}",
+                both(imports, had_imports),
+                both(integrity, had_integrity)
+            );
             tokens.insert(0, allow(&new));
             let close = end + "</script>".len();
-            (format!("{}{new}</script>{after}{}", &head[..from], &head[close..]), Some(allow(map)))
+            (
+                format!("{}{new}</script>{after}{}", &head[..from], &head[close..]),
+                Some(allow(map)),
+            )
         }
         None => {
             let new = format!("{{\"imports\":{{{imports}}},\"integrity\":{{{integrity}}}}}");
             tokens.insert(0, allow(&new));
             let at = head.find("<script type=\"module\"").unwrap_or(head.len());
-            (format!("{}{IMPORT_MAP_OPEN}{new}</script>{after}{}", &head[..at], &head[at..]), None)
+            (
+                format!(
+                    "{}{IMPORT_MAP_OPEN}{new}</script>{after}{}",
+                    &head[..at],
+                    &head[at..]
+                ),
+                None,
+            )
         }
     };
     // script-src: the old import map's hash goes, the new one's and the modules' come
@@ -3675,7 +4432,12 @@ fn extend_import_map(head: &str, csp: &str, imports: &str, integrity: &str, mut 
 }
 
 /// `csp` with `tokens` added to `script-src`, and `'none'` and `drop` taken out of it. No other directive changes.
-fn allow_scripts(csp: &str, tokens: &[String], drop: Option<&str>, what: &str) -> Result<String, String> {
+fn allow_scripts(
+    csp: &str,
+    tokens: &[String],
+    drop: Option<&str>,
+    what: &str,
+) -> Result<String, String> {
     let mut found = false;
     let directives: Vec<String> = csp
         .split(';')
@@ -3691,7 +4453,9 @@ fn allow_scripts(csp: &str, tokens: &[String], drop: Option<&str>, what: &str) -
         })
         .collect();
     if !found {
-        return Err(format!("the Content-Security-Policy has no script-src to allow {what} in"));
+        return Err(format!(
+            "the Content-Security-Policy has no script-src to allow {what} in"
+        ));
     }
     Ok(directives.join("; "))
 }
@@ -3701,7 +4465,10 @@ fn allow_scripts(csp: &str, tokens: &[String], drop: Option<&str>, what: &str) -
 /// names itself: no file of a site is written there, so a Client Island or a module of the site can be named `markdown`.
 pub fn folder_script_asset(js: &str) -> (String, String) {
     let digest = sha256(js.as_bytes());
-    (format!("/assets/hermet/markdown.{}.js", &hex(&digest)[..16]), base64(&digest))
+    (
+        format!("/assets/hermet/markdown.{}.js", &hex(&digest)[..16]),
+        base64(&digest),
+    )
 }
 
 /// `head` and `csp` as the build wrote them, for the pages of one folder whose `layout.html` has a `<script>`: the JS
@@ -3714,16 +4481,39 @@ pub fn folder_script_asset(js: &str) -> (String, String) {
 ///   still has one import map, the site's one with one more entry, or a new one. The loader is written right after
 ///   it, beside the site's own loader if the site has one: each loader holds its own files and elements, and an
 ///   element is named by one `<script>` on a page, so neither loads the other's file.
-pub fn add_folder_script(head: &str, csp: &str, path: &str, integrity: &str, loader: Option<&str>) -> Result<(String, String), String> {
+pub fn add_folder_script(
+    head: &str,
+    csp: &str,
+    path: &str,
+    integrity: &str,
+    loader: Option<&str>,
+) -> Result<(String, String), String> {
     let file = format!("'sha256-{integrity}'");
     match loader {
-        None => Ok((format!("{head}{}", module_script(path, integrity)), allow_scripts(csp, &[file], None, "the JS")?)),
+        None => Ok((
+            format!("{head}{}", module_script(path, integrity)),
+            allow_scripts(csp, &[file], None, "the JS")?,
+        )),
         Some(loader) => {
             if loader.contains("</") {
-                return Err("the loader holds the text </, which cannot be written inside <script>".to_string());
+                return Err(
+                    "the loader holds the text </, which cannot be written inside <script>"
+                        .to_string(),
+                );
             }
-            let tokens = vec![file, format!("'sha256-{}'", base64(&sha256(loader.as_bytes())))];
-            extend_import_map(head, csp, "", &format!("{path:?}:\"sha256-{integrity}\""), tokens, &format!("<script>{loader}</script>"), "the JS")
+            let tokens = vec![
+                file,
+                format!("'sha256-{}'", base64(&sha256(loader.as_bytes()))),
+            ];
+            extend_import_map(
+                head,
+                csp,
+                "",
+                &format!("{path:?}:\"sha256-{integrity}\""),
+                tokens,
+                &format!("<script>{loader}</script>"),
+                "the JS",
+            )
         }
     }
 }
@@ -3742,7 +4532,8 @@ fn folder_css_position(head: &str) -> usize {
         let skip = if rest.starts_with("<script") {
             rest.find("</script>").map(|end| end + "</script>".len())
         } else if rest.starts_with("<noscript>") {
-            rest.find("</noscript>").map(|end| end + "</noscript>".len())
+            rest.find("</noscript>")
+                .map(|end| end + "</noscript>".len())
         } else if rest.starts_with("<link ") {
             let end = rest.find('>').map(|end| end + 1);
             let tag = &rest[..end.unwrap_or(rest.len())];
@@ -3765,14 +4556,22 @@ fn folder_css_position(head: &str) -> usize {
 /// has CSS), read from a `<head>` the build wrote: the `<link>` of `/assets/site.<hash>.css`, with its integrity.
 /// `style-src` then has `'self'`.
 pub fn site_css_is_file(head: &str) -> bool {
-    head.match_indices("<link rel=\"stylesheet\" href=\"/assets/site.").any(|(at, _)| head[at..].find('>').is_some_and(|end| head[at..at + end].contains(" integrity=\"sha256-")))
+    head.match_indices("<link rel=\"stylesheet\" href=\"/assets/site.")
+        .any(|(at, _)| {
+            head[at..]
+                .find('>')
+                .is_some_and(|end| head[at..at + end].contains(" integrity=\"sha256-"))
+        })
 }
 
 /// The URL and the integrity of the file the CSS of one folder of pages is served as, on a site whose own CSS is a
 /// file ([`site_css_is_file`]): `/assets/markdown.<hash>.css`, named by its contents.
 pub fn folder_css_asset(css: &str) -> (String, String) {
     let digest = sha256(css.as_bytes());
-    (format!("/assets/markdown.{}.css", &hex(&digest)[..16]), base64(&digest))
+    (
+        format!("/assets/markdown.{}.css", &hex(&digest)[..16]),
+        base64(&digest),
+    )
 }
 
 /// `head` and `csp` as the build wrote them, for the pages of one folder that has CSS of its own (`css`): the CSS is
@@ -3781,15 +4580,32 @@ pub fn folder_css_asset(css: &str) -> (String, String) {
 /// - On a site whose own CSS is a file ([`site_css_is_file`]), the folder's CSS is a file too: a `<link>` with its
 ///   integrity, allowed by the `'self'` that is there. The second value says so, with the URL to write the file at.
 /// - On every other site it is a `<style>`, and its hash is added to `style-src`.
-pub fn add_folder_css(head: &str, csp: &str, css: &str) -> Result<(String, String, Option<String>), String> {
+pub fn add_folder_css(
+    head: &str,
+    csp: &str,
+    css: &str,
+) -> Result<(String, String, Option<String>), String> {
     if css.to_ascii_lowercase().contains("</style") {
-        return Err("the CSS holds the text </style, which cannot be written inside <style>".to_string());
+        return Err(
+            "the CSS holds the text </style, which cannot be written inside <style>".to_string(),
+        );
     }
     let at = folder_css_position(head);
-    let style_src = csp.split(';').map(|d| d.split_ascii_whitespace().collect::<Vec<&str>>()).find(|words| words.first() == Some(&"style-src"));
-    if site_css_is_file(head) && style_src.as_ref().is_some_and(|words| words.contains(&"'self'")) {
+    let style_src = csp
+        .split(';')
+        .map(|d| d.split_ascii_whitespace().collect::<Vec<&str>>())
+        .find(|words| words.first() == Some(&"style-src"));
+    if site_css_is_file(head)
+        && style_src
+            .as_ref()
+            .is_some_and(|words| words.contains(&"'self'"))
+    {
         let (path, integrity) = folder_css_asset(css);
-        let head = format!("{}<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\">{}", &head[..at], &head[at..]);
+        let head = format!(
+            "{}<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\">{}",
+            &head[..at],
+            &head[at..]
+        );
         return Ok((head, csp.to_string(), Some(path)));
     }
     let head = format!("{}<style>{css}</style>{}", &head[..at], &head[at..]);
@@ -3828,33 +4644,81 @@ mod tests {
         let rest = "default-src 'none'; script-src 'sha256-P='";
         // A site with CSS in its pages: before the site's <style>, after the script that comes first
         let head = "<script>patch('<style>')</script><style>@layer global, layout, components, pages;</style><script type=\"module\" src=\"/assets/a.1.js\" integrity=\"sha256-A=\"></script>";
-        let (new, csp, file) = add_folder_css(head, &format!("{rest}; style-src 'sha256-S='; base-uri 'none'"), css).unwrap();
-        assert_eq!(new, head.replacen("</script><style>", &format!("</script><style>{css}</style><style>"), 1));
-        assert_eq!(csp, format!("{rest}; style-src 'sha256-S=' {hash}; base-uri 'none'"));
+        let (new, csp, file) = add_folder_css(
+            head,
+            &format!("{rest}; style-src 'sha256-S='; base-uri 'none'"),
+            css,
+        )
+        .unwrap();
+        assert_eq!(
+            new,
+            head.replacen(
+                "</script><style>",
+                &format!("</script><style>{css}</style><style>"),
+                1
+            )
+        );
+        assert_eq!(
+            csp,
+            format!("{rest}; style-src 'sha256-S=' {hash}; base-uri 'none'")
+        );
         assert_eq!(file, None);
         // A site without CSS: at the start, and 'none' goes
-        let (new, csp, _) = add_folder_css("<script>patch()</script>", &format!("{rest}; style-src 'none'"), css).unwrap();
+        let (new, csp, _) = add_folder_css(
+            "<script>patch()</script>",
+            &format!("{rest}; style-src 'none'"),
+            css,
+        )
+        .unwrap();
         assert_eq!(new, format!("<style>{css}</style><script>patch()</script>"));
         assert_eq!(csp, format!("{rest}; style-src {hash}"));
-        let (new, csp, _) = add_folder_css("", "default-src 'none'; style-src 'none'", css).unwrap();
-        assert_eq!((new, csp), (format!("<style>{css}</style>"), format!("default-src 'none'; style-src {hash}")));
+        let (new, csp, _) =
+            add_folder_css("", "default-src 'none'; style-src 'none'", css).unwrap();
+        assert_eq!(
+            (new, csp),
+            (
+                format!("<style>{css}</style>"),
+                format!("default-src 'none'; style-src {hash}")
+            )
+        );
         // The font CSS in a file of its own (style-src has 'self') with the site's CSS in the pages: a <style> still,
         // before the font's <link>
         let fonts = "<link rel=\"stylesheet\" href=\"/assets/fonts.1.css\"><style>a{}</style>";
         let (new, csp, file) = add_folder_css(fonts, "style-src 'self' 'sha256-S='", css).unwrap();
-        assert_eq!((new, csp, file), (format!("<style>{css}</style>{fonts}"), format!("style-src 'self' 'sha256-S=' {hash}"), None));
+        assert_eq!(
+            (new, csp, file),
+            (
+                format!("<style>{css}</style>{fonts}"),
+                format!("style-src 'self' 'sha256-S=' {hash}"),
+                None
+            )
+        );
         // The site's CSS in a file (css = "external"): the folder's CSS is a file too, and the policy stays as it is
         let external = "<script>patch()</script><link rel=\"stylesheet\" href=\"/assets/site.0123456789abcdef.css\" integrity=\"sha256-S=\">";
         let (path, integrity) = folder_css_asset(css);
-        assert!(path.starts_with("/assets/markdown.") && path.ends_with(".css") && path.len() == "/assets/markdown..css".len() + 16, "{path}");
+        assert!(
+            path.starts_with("/assets/markdown.")
+                && path.ends_with(".css")
+                && path.len() == "/assets/markdown..css".len() + 16,
+            "{path}"
+        );
         let (new, csp, file) = add_folder_css(external, "style-src 'self'", css).unwrap();
         assert_eq!(new, external.replacen("<link", &format!("<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\"><link"), 1));
         assert_eq!((csp.as_str(), file), ("style-src 'self'", Some(path)));
         // Without 'self' in the policy, never a file
-        assert_eq!(add_folder_css(external, "style-src 'sha256-S='", css).unwrap().2, None);
+        assert_eq!(
+            add_folder_css(external, "style-src 'sha256-S='", css)
+                .unwrap()
+                .2,
+            None
+        );
         // What cannot be written, and a policy with nowhere to allow it
-        assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>").unwrap_err().contains("</style"));
-        assert!(add_folder_css("", "default-src 'none'", css).unwrap_err().contains("no style-src"));
+        assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>")
+            .unwrap_err()
+            .contains("</style"));
+        assert!(add_folder_css("", "default-src 'none'", css)
+            .unwrap_err()
+            .contains("no style-src"));
     }
 
     /// The JS of a folder's layout.html joins the head and the policy of that folder's pages (Issue #350): with the
@@ -3862,11 +4726,19 @@ mod tests {
     /// own beside the site's, and their hashes. Nothing else of the policy changes
     #[test]
     fn the_script_of_a_folder_joins_the_head_and_the_policy() {
-        use super::{add_folder_script, base64, drop_unused_scripts, folder_script_asset, module_script, sha256, ElementScript};
+        use super::{
+            add_folder_script, base64, drop_unused_scripts, folder_script_asset, module_script,
+            sha256, ElementScript,
+        };
         let hash = |text: &str| format!("'sha256-{}'", base64(&sha256(text.as_bytes())));
         let js = "customElements.define(\"x-fold\", class extends HTMLElement {});\n";
         let (path, integrity) = folder_script_asset(js);
-        assert!(path.starts_with("/assets/hermet/markdown.") && path.ends_with(".js") && path.len() == "/assets/hermet/markdown..js".len() + 16, "{path}");
+        assert!(
+            path.starts_with("/assets/hermet/markdown.")
+                && path.ends_with(".js")
+                && path.len() == "/assets/hermet/markdown..js".len() + 16,
+            "{path}"
+        );
         assert_eq!(integrity, base64(&sha256(js.as_bytes())));
         // The same JS is the same file, and other JS is another
         assert_eq!(folder_script_asset(js).0, path);
@@ -3874,45 +4746,128 @@ mod tests {
         let rest = "default-src 'none'; style-src 'sha256-S='; trusted-types 'none'";
 
         // Loaded with the page, on a site without JS: 'none' goes, the hash of the file comes
-        let (head, csp) = add_folder_script("<style>a{}</style>", &format!("script-src 'none'; {rest}"), &path, &integrity, None).unwrap();
-        assert_eq!(head, format!("<style>a{{}}</style>{}", module_script(&path, &integrity)));
+        let (head, csp) = add_folder_script(
+            "<style>a{}</style>",
+            &format!("script-src 'none'; {rest}"),
+            &path,
+            &integrity,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            head,
+            format!("<style>a{{}}</style>{}", module_script(&path, &integrity))
+        );
         assert_eq!(csp, format!("script-src 'sha256-{integrity}'; {rest}"));
         // On a site with JS: after the site's scripts, and the site's hashes stay. The tag is the one a page without
         // the element loses (for)
         let site = "<script type=\"importmap\">{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-CCC=\"}}</script><script type=\"module\" src=\"/assets/menu.2.js\" integrity=\"sha256-MMM=\"></script>";
         let map = &site["<script type=\"importmap\">".len()..site.find("</script>").unwrap()];
-        let policy = format!("script-src {} 'sha256-CCC=' 'sha256-MMM='; {rest}", hash(map));
+        let policy = format!(
+            "script-src {} 'sha256-CCC=' 'sha256-MMM='; {rest}",
+            hash(map)
+        );
         let (head, csp) = add_folder_script(site, &policy, &path, &integrity, None).unwrap();
         assert_eq!(head, format!("{site}{}", module_script(&path, &integrity)));
-        assert_eq!(csp, format!("script-src {} 'sha256-CCC=' 'sha256-MMM=' 'sha256-{integrity}'; {rest}", hash(map)));
+        assert_eq!(
+            csp,
+            format!(
+                "script-src {} 'sha256-CCC=' 'sha256-MMM=' 'sha256-{integrity}'; {rest}",
+                hash(map)
+            )
+        );
         let page = format!("<html><head>{head}</head><body><p>no element</p></body></html>");
-        let scripts = [ElementScript { elements: &["x-fold"], src: &path, integrity: &integrity }];
-        assert_eq!(drop_unused_scripts(&page, &head, &scripts), format!("<html><head>{site}</head><body><p>no element</p></body></html>"));
+        let scripts = [ElementScript {
+            elements: &["x-fold"],
+            src: &path,
+            integrity: &integrity,
+        }];
+        assert_eq!(
+            drop_unused_scripts(&page, &head, &scripts),
+            format!("<html><head>{site}</head><body><p>no element</p></body></html>")
+        );
 
         // Loaded later: the site's import map gets the file's integrity (one import map), the loader is right after
         // it, and the policy has the new map's hash in place of the old one's, the file's and the loader's
         let loader = "(()=>{/* the loader of the folder */})()";
-        let (head, csp) = add_folder_script(site, &policy, &path, &integrity, Some(loader)).unwrap();
+        let (head, csp) =
+            add_folder_script(site, &policy, &path, &integrity, Some(loader)).unwrap();
         let new_map = format!("{{\"imports\":{{\"chart\":\"/assets/chart.1.js\"}},\"integrity\":{{\"/assets/chart.1.js\":\"sha256-CCC=\",\"{path}\":\"sha256-{integrity}\"}}}}");
         assert_eq!(head, format!("<script type=\"importmap\">{new_map}</script><script>{loader}</script><script type=\"module\" src=\"/assets/menu.2.js\" integrity=\"sha256-MMM=\"></script>"));
         assert_eq!(head.matches("importmap").count(), 1);
-        assert_eq!(csp, format!("script-src 'sha256-CCC=' 'sha256-MMM=' {} 'sha256-{integrity}' {}; {rest}", hash(&new_map), hash(loader)));
+        assert_eq!(
+            csp,
+            format!(
+                "script-src 'sha256-CCC=' 'sha256-MMM=' {} 'sha256-{integrity}' {}; {rest}",
+                hash(&new_map),
+                hash(loader)
+            )
+        );
         assert!(!head.contains(&module_script(&path, &integrity)));
         // A site with a loader of its own keeps it, after the folder's
-        let with_loader = site.replacen("</script>", "</script><script>(()=>{/* the site's */})()</script>", 1);
-        let (head, _) = add_folder_script(&with_loader, &policy, &path, &integrity, Some(loader)).unwrap();
+        let with_loader = site.replacen(
+            "</script>",
+            "</script><script>(()=>{/* the site's */})()</script>",
+            1,
+        );
+        let (head, _) =
+            add_folder_script(&with_loader, &policy, &path, &integrity, Some(loader)).unwrap();
         assert!(head.contains(&format!("</script><script>{loader}</script><script>(()=>{{/* the site's */}})()</script><script type=\"module\"")), "{head}");
         // A site without an import map gets one, before its first module script, or at the end of a head without one
-        let (head, csp) = add_folder_script("<style>a{}</style><script type=\"module\" src=\"/assets/x.js\"></script>", &format!("script-src 'sha256-X='; {rest}"), &path, &integrity, Some(loader)).unwrap();
-        let only = format!("{{\"imports\":{{}},\"integrity\":{{\"{path}\":\"sha256-{integrity}\"}}}}");
+        let (head, csp) = add_folder_script(
+            "<style>a{}</style><script type=\"module\" src=\"/assets/x.js\"></script>",
+            &format!("script-src 'sha256-X='; {rest}"),
+            &path,
+            &integrity,
+            Some(loader),
+        )
+        .unwrap();
+        let only =
+            format!("{{\"imports\":{{}},\"integrity\":{{\"{path}\":\"sha256-{integrity}\"}}}}");
         assert_eq!(head, format!("<style>a{{}}</style><script type=\"importmap\">{only}</script><script>{loader}</script><script type=\"module\" src=\"/assets/x.js\"></script>"));
-        assert_eq!(csp, format!("script-src 'sha256-X=' {} 'sha256-{integrity}' {}; {rest}", hash(&only), hash(loader)));
-        let (head, csp) = add_folder_script("", &format!("script-src 'none'; {rest}"), &path, &integrity, Some(loader)).unwrap();
-        assert_eq!(head, format!("<script type=\"importmap\">{only}</script><script>{loader}</script>"));
-        assert_eq!(csp, format!("script-src {} 'sha256-{integrity}' {}; {rest}", hash(&only), hash(loader)));
+        assert_eq!(
+            csp,
+            format!(
+                "script-src 'sha256-X=' {} 'sha256-{integrity}' {}; {rest}",
+                hash(&only),
+                hash(loader)
+            )
+        );
+        let (head, csp) = add_folder_script(
+            "",
+            &format!("script-src 'none'; {rest}"),
+            &path,
+            &integrity,
+            Some(loader),
+        )
+        .unwrap();
+        assert_eq!(
+            head,
+            format!("<script type=\"importmap\">{only}</script><script>{loader}</script>")
+        );
+        assert_eq!(
+            csp,
+            format!(
+                "script-src {} 'sha256-{integrity}' {}; {rest}",
+                hash(&only),
+                hash(loader)
+            )
+        );
 
-        assert!(add_folder_script("", "default-src 'none'", &path, &integrity, None).unwrap_err().contains("no script-src"));
-        assert!(add_folder_script("", "script-src 'none'", &path, &integrity, Some("a</script>")).unwrap_err().contains("</"));
+        assert!(
+            add_folder_script("", "default-src 'none'", &path, &integrity, None)
+                .unwrap_err()
+                .contains("no script-src")
+        );
+        assert!(add_folder_script(
+            "",
+            "script-src 'none'",
+            &path,
+            &integrity,
+            Some("a</script>")
+        )
+        .unwrap_err()
+        .contains("</"));
     }
 
     /// Modules made at build time join the import map and the policy the build wrote (Issue #125)
@@ -3926,7 +4881,9 @@ mod tests {
         let named: Vec<&str> = parts
             .iter()
             .filter_map(|part| match part {
-                Part::Text(f) | Part::Attr(f) | Part::Url(f) | Part::SrcsetUrl(f) => Some(f.as_str()),
+                Part::Text(f) | Part::Attr(f) | Part::Url(f) | Part::SrcsetUrl(f) => {
+                    Some(f.as_str())
+                }
                 Part::Head => Some("hermet:head"),
                 Part::PageLang => Some("hermet:lang"),
                 Part::PageDir => Some("hermet:dir"),
@@ -3934,13 +4891,22 @@ mod tests {
                 Part::Lit(_) => None,
             })
             .collect();
-        assert_eq!(named, ["title", "hermet:head", "url", "kind", "text", "text"]);
+        assert_eq!(
+            named,
+            ["title", "hermet:head", "url", "kind", "text", "text"]
+        );
         assert_eq!(offsets.len(), named.len());
         for (name, at) in named.iter().zip(&offsets) {
-            assert!(src[*at..].starts_with(&format!("{{{name}}}")), "{name} at {at}");
+            assert!(
+                src[*at..].starts_with(&format!("{{{name}}}")),
+                "{name} at {at}"
+            );
         }
         // The two {text} are the ones in <a> and <p>: neither is the comment's on line 1 or the script's on line 2
-        let lines: Vec<usize> = offsets.iter().map(|at| src[..*at].matches('\n').count() + 1).collect();
+        let lines: Vec<usize> = offsets
+            .iter()
+            .map(|at| src[..*at].matches('\n').count() + 1)
+            .collect();
         assert_eq!(lines, [2, 2, 3, 3, 3, 4]);
         assert_eq!(parse_template(src).unwrap(), parts);
     }
@@ -3950,32 +4916,86 @@ mod tests {
         use super::{add_modules, base64, module_asset, sha256, BuiltModule};
         let allow = |s: &str| format!("'sha256-{}'", base64(&sha256(s.as_bytes())));
         let (path, integrity) = module_asset("search-index", "export const pages = [];");
-        assert!(path.starts_with("/assets/search-index.") && path.ends_with(".js") && path.len() == "/assets/search-index..js".len() + 16, "{path}");
-        let m = [BuiltModule { name: "search-index", path: &path, integrity: &integrity }];
-        let policy = |script: &str| format!("default-src 'none'; script-src {script}; style-src 'none'; trusted-types 'none'");
+        assert!(
+            path.starts_with("/assets/search-index.")
+                && path.ends_with(".js")
+                && path.len() == "/assets/search-index..js".len() + 16,
+            "{path}"
+        );
+        let m = [BuiltModule {
+            name: "search-index",
+            path: &path,
+            integrity: &integrity,
+        }];
+        let policy = |script: &str| {
+            format!(
+                "default-src 'none'; script-src {script}; style-src 'none'; trusted-types 'none'"
+            )
+        };
         // A head with an import map: the entries are added after the ones it has, and the map's hash is exchanged
         let old = "{\"imports\":{\"uplot\":\"/assets/uplot.0123456789abcdef.js\"},\"integrity\":{\"/assets/uplot.0123456789abcdef.js\":\"sha256-AAAA\"}}";
         let head = format!("<style>a{{}}</style><script type=\"importmap\">{old}</script><script type=\"module\" src=\"/assets/x.js\"></script>");
-        let (new_head, csp) = add_modules(&head, &policy(&format!("{} 'sha256-AAAA' 'sha256-X'", allow(old))), &m).unwrap();
+        let (new_head, csp) = add_modules(
+            &head,
+            &policy(&format!("{} 'sha256-AAAA' 'sha256-X'", allow(old))),
+            &m,
+        )
+        .unwrap();
         let new = format!("{{\"imports\":{{\"uplot\":\"/assets/uplot.0123456789abcdef.js\",\"search-index\":\"{path}\"}},\"integrity\":{{\"/assets/uplot.0123456789abcdef.js\":\"sha256-AAAA\",\"{path}\":\"sha256-{integrity}\"}}}}");
         assert_eq!(new_head, format!("<style>a{{}}</style><script type=\"importmap\">{new}</script><script type=\"module\" src=\"/assets/x.js\"></script>"));
-        assert_eq!(csp, policy(&format!("'sha256-AAAA' 'sha256-X' {} 'sha256-{integrity}'", allow(&new))));
+        assert_eq!(
+            csp,
+            policy(&format!(
+                "'sha256-AAAA' 'sha256-X' {} 'sha256-{integrity}'",
+                allow(&new)
+            ))
+        );
         // An import map with Client Island JS loaded later only (no imports yet)
         let later = "{\"imports\":{},\"integrity\":{\"/assets/c.js\":\"sha256-C\"}}";
-        let (h, _) = add_modules(&format!("<script type=\"importmap\">{later}</script>"), &policy(&allow(later)), &m).unwrap();
+        let (h, _) = add_modules(
+            &format!("<script type=\"importmap\">{later}</script>"),
+            &policy(&allow(later)),
+            &m,
+        )
+        .unwrap();
         assert!(h.contains(&format!("{{\"imports\":{{\"search-index\":\"{path}\"}},\"integrity\":{{\"/assets/c.js\":\"sha256-C\",\"{path}\"")), "{h}");
         // No import map: one is written before the first module script; without any script, at the end ('none' goes)
         let only = format!("{{\"imports\":{{\"search-index\":\"{path}\"}},\"integrity\":{{\"{path}\":\"sha256-{integrity}\"}}}}");
-        let (h, csp) = add_modules("<style>a{}</style><script type=\"module\" src=\"/assets/x.js\"></script>", &policy("'sha256-X'"), &m).unwrap();
+        let (h, csp) = add_modules(
+            "<style>a{}</style><script type=\"module\" src=\"/assets/x.js\"></script>",
+            &policy("'sha256-X'"),
+            &m,
+        )
+        .unwrap();
         assert_eq!(h, format!("<style>a{{}}</style><script type=\"importmap\">{only}</script><script type=\"module\" src=\"/assets/x.js\"></script>"));
-        assert_eq!(csp, policy(&format!("'sha256-X' {} 'sha256-{integrity}'", allow(&only))));
+        assert_eq!(
+            csp,
+            policy(&format!("'sha256-X' {} 'sha256-{integrity}'", allow(&only)))
+        );
         let (h, csp) = add_modules("<style>a{}</style>", &policy("'none'"), &m).unwrap();
-        assert_eq!(h, format!("<style>a{{}}</style><script type=\"importmap\">{only}</script>"));
-        assert_eq!(csp, policy(&format!("{} 'sha256-{integrity}'", allow(&only))));
+        assert_eq!(
+            h,
+            format!("<style>a{{}}</style><script type=\"importmap\">{only}</script>")
+        );
+        assert_eq!(
+            csp,
+            policy(&format!("{} 'sha256-{integrity}'", allow(&only)))
+        );
         // Nothing to add: unchanged. A map in another form, or a policy without script-src, is an error
-        assert_eq!(add_modules("<b>", "x", &[]).unwrap(), ("<b>".to_string(), "x".to_string()));
-        assert!(add_modules("<script type=\"importmap\">{}</script>", &policy("'none'"), &m).unwrap_err().contains("not in the form"));
-        assert!(add_modules("", "default-src 'none'", &m).unwrap_err().contains("no script-src"));
+        assert_eq!(
+            add_modules("<b>", "x", &[]).unwrap(),
+            ("<b>".to_string(), "x".to_string())
+        );
+        assert!(add_modules(
+            "<script type=\"importmap\">{}</script>",
+            &policy("'none'"),
+            &m
+        )
+        .unwrap_err()
+        .contains("not in the form"));
+        assert!(add_modules("", "default-src 'none'", &m)
+            .unwrap_err()
+            .contains("no script-src"));
     }
 
     /// The languages of a page are written at the end of `<head>`, in the order given, with their values escaped; a head
@@ -3983,17 +5003,45 @@ mod tests {
     #[test]
     fn the_languages_of_a_page_are_written_once() {
         use super::insert_alternates;
-        let links = [("en", "https://example.com/a&b"), ("x-default", "https://example.com/\"")];
+        let links = [
+            ("en", "https://example.com/a&b"),
+            ("x-default", "https://example.com/\""),
+        ];
         let written = "<link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/a&amp;b\"><link rel=\"alternate\" hreflang=\"x-default\" href=\"https://example.com/&quot;\">";
-        for head in ["", "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\">", "<!-- <link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"> </head> -->", "<link rel=\"license\" hreflang=\"fr\" href=\"/fr\">"] {
-            assert_eq!(insert_alternates(&format!("<html><head>{head}</head><body></body></html>"), &links), Ok(Some(format!("<html><head>{head}{written}</head><body></body></html>"))));
+        for head in [
+            "",
+            "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\">",
+            "<!-- <link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"> </head> -->",
+            "<link rel=\"license\" hreflang=\"fr\" href=\"/fr\">",
+        ] {
+            assert_eq!(
+                insert_alternates(
+                    &format!("<html><head>{head}</head><body></body></html>"),
+                    &links
+                ),
+                Ok(Some(format!(
+                    "<html><head>{head}{written}</head><body></body></html>"
+                )))
+            );
         }
-        for own in ["<link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\">", "<LINK HREFLANG=fr REL='nofollow Alternate' href=/fr>"] {
-            assert_eq!(insert_alternates(&format!("<html><head>{own}</head><body></body></html>"), &links), Ok(None), "{own}");
+        for own in [
+            "<link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\">",
+            "<LINK HREFLANG=fr REL='nofollow Alternate' href=/fr>",
+        ] {
+            assert_eq!(
+                insert_alternates(
+                    &format!("<html><head>{own}</head><body></body></html>"),
+                    &links
+                ),
+                Ok(None),
+                "{own}"
+            );
         }
         // A link in the body is not in the head
         assert!(insert_alternates("<html><head></head><body><a hreflang=\"fr\" rel=\"alternate\" href=\"/fr\">fr</a></body></html>", &links).unwrap().is_some());
-        assert!(insert_alternates("<html><body></body></html>", &links).unwrap_err().contains("no <head>"));
+        assert!(insert_alternates("<html><body></body></html>", &links)
+            .unwrap_err()
+            .contains("no <head>"));
     }
 
     /// A JSON-LD data block (`Markup::json_ld` in hermet; Issue #145) in a rendered page: what the Shared Renderer does to a
@@ -4001,9 +5049,20 @@ mod tests {
     /// not read as the page's own tags.
     #[test]
     fn a_json_ld_data_block_stays_as_written_in_a_rendered_page() {
-        use super::{check_rendered_html, drop_unused_scripts, insert_canonical, module_script, ElementScript};
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
-        let head = format!("{}{}", module_script("/assets/always.3.js", "CCC="), chart.head_tag());
+        use super::{
+            check_rendered_html, drop_unused_scripts, insert_canonical, module_script,
+            ElementScript,
+        };
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
+        let head = format!(
+            "{}{}",
+            module_script("/assets/always.3.js", "CCC="),
+            chart.head_tag()
+        );
         // As Markup::json_ld writes it: < > & are \uXXXX. The values name a placeholder, an element with a script, a
         // link and the ends of the head and of the body
         let block = r#"<script type="application/ld+json">{"name":"\u003cx-chart\u003e \u003c/head\u003e \u003c/body\u003e \u003clink rel=\"canonical\"\u003e data-island=\"cart\""}</script>"#;
@@ -4013,42 +5072,95 @@ mod tests {
         assert!(cut.ends_with("<p data-island=\"who\">b</p>"), "{cut}");
         // The page has no <x-chart> (the block's text is not one): its script is taken out, and both blocks stay
         let trimmed = drop_unused_scripts(cut, &head, &[chart]);
-        assert!(!trimmed.contains("/assets/chart.1.js") && trimmed.matches(block).count() == 2, "{trimmed}");
+        assert!(
+            !trimmed.contains("/assets/chart.1.js") && trimmed.matches(block).count() == 2,
+            "{trimmed}"
+        );
         // The canonical link is written at the head's own end, and the link the block names is not the page's
         let out = insert_canonical(&trimmed, "https://example.com/a").unwrap();
-        assert!(out.contains(&format!("{block}<link rel=\"canonical\" href=\"https://example.com/a\"></head><body>")) && out.matches(block).count() == 2, "{out}");
+        assert!(
+            out.contains(&format!(
+                "{block}<link rel=\"canonical\" href=\"https://example.com/a\"></head><body>"
+            )) && out.matches(block).count() == 2,
+            "{out}"
+        );
     }
 
     /// A page's <head> keeps the scripts of the elements the page has, and loses the others (Issue #53)
     #[test]
     fn scripts_follow_the_elements_of_the_page() {
-        use super::{check_rendered_html, drop_unused_scripts, fragment_scripts, module_script, ElementScript};
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
-        let menu = ElementScript { elements: &["x-menu", "x-menu-item"], src: "/assets/menu.2.js", integrity: "BBB=" };
+        use super::{
+            check_rendered_html, drop_unused_scripts, fragment_scripts, module_script,
+            ElementScript,
+        };
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
+        let menu = ElementScript {
+            elements: &["x-menu", "x-menu-item"],
+            src: "/assets/menu.2.js",
+            integrity: "BBB=",
+        };
         let always = module_script("/assets/always.3.js", "CCC=");
-        let head = format!("<style>p{{}}</style>{always}{}{}", chart.head_tag(), menu.head_tag());
-        let page = |body: &str| format!("<!doctype html><html><head><title>x-chart</title>{head}</head><body>{body}");
+        let head = format!(
+            "<style>p{{}}</style>{always}{}{}",
+            chart.head_tag(),
+            menu.head_tag()
+        );
+        let page = |body: &str| {
+            format!("<!doctype html><html><head><title>x-chart</title>{head}</head><body>{body}")
+        };
         let scripts = [chart, menu];
         let trimmed = |body: &str| {
             let html = page(body);
             let out = drop_unused_scripts(&html, &head, &scripts);
             // Only the head changed, and what is left of it is where the full head was
-            assert!(out.starts_with("<!doctype html><html><head><title>x-chart</title><style>p{}</style>") && out.ends_with(&format!("</head><body>{body}")), "{out}");
+            assert!(
+                out.starts_with(
+                    "<!doctype html><html><head><title>x-chart</title><style>p{}</style>"
+                ) && out.ends_with(&format!("</head><body>{body}")),
+                "{out}"
+            );
             // The script that names no element stays on every page
             assert!(out.contains(&always), "{out}");
-            (out.contains("/assets/chart.1.js"), out.contains("/assets/menu.2.js"))
+            (
+                out.contains("/assets/chart.1.js"),
+                out.contains("/assets/menu.2.js"),
+            )
         };
         assert_eq!(trimmed("<p>plain</p>"), (false, false));
         assert_eq!(trimmed("<x-chart data-x=\"1\"></x-chart>"), (true, false));
         assert_eq!(trimmed("<X-Chart></X-Chart>"), (true, false));
-        assert_eq!(trimmed("<ul><x-menu-item>a</x-menu-item></ul>"), (false, true));
-        assert_eq!(trimmed("<x-chart></x-chart><x-menu></x-menu>"), (true, true));
+        assert_eq!(
+            trimmed("<ul><x-menu-item>a</x-menu-item></ul>"),
+            (false, true)
+        );
+        assert_eq!(
+            trimmed("<x-chart></x-chart><x-menu></x-menu>"),
+            (true, true)
+        );
         // In a <template> (cloned by a Client Island, or a declarative shadow root): the page has it
-        assert_eq!(trimmed("<template><x-chart></x-chart></template>"), (true, false));
-        assert_eq!(trimmed("<x-card><template shadowrootmode=\"open\"><x-menu></x-menu></template></x-card>"), (false, true));
+        assert_eq!(
+            trimmed("<template><x-chart></x-chart></template>"),
+            (true, false)
+        );
+        assert_eq!(
+            trimmed(
+                "<x-card><template shadowrootmode=\"open\"><x-menu></x-menu></template></x-card>"
+            ),
+            (false, true)
+        );
         // Not elements: a longer name, text, an attribute value, a comment, the title in <head>
-        assert_eq!(trimmed("<x-chart-legend></x-chart-legend><x-menus></x-menus>"), (false, false));
-        assert_eq!(trimmed("<p>&lt;x-chart&gt; <a title=\"<x-menu>\">x</a></p><!-- <x-chart> -->"), (false, false));
+        assert_eq!(
+            trimmed("<x-chart-legend></x-chart-legend><x-menus></x-menus>"),
+            (false, false)
+        );
+        assert_eq!(
+            trimmed("<p>&lt;x-chart&gt; <a title=\"<x-menu>\">x</a></p><!-- <x-chart> -->"),
+            (false, false)
+        );
         // The trimmed page still passes the Shared Renderer's check with the head it now has
         let html = page("<x-chart></x-chart>");
         let out = drop_unused_scripts(&html, &head, &scripts);
@@ -4061,10 +5173,23 @@ mod tests {
         // drop_unused_scripts for every body above, and None when nothing is taken out
         use super::{drop_listed_scripts, page_scripts_list};
         let list = page_scripts_list(&scripts);
-        assert_eq!(list, "/assets/chart.1.js\tAAA=\tx-chart\n/assets/menu.2.js\tBBB=\tx-menu x-menu-item\n");
-        for body in ["<p>plain</p>", "<x-chart data-x=\"1\"></x-chart>", "<ul><x-menu-item>a</x-menu-item></ul>", "<template><x-chart></x-chart></template>", "<p>&lt;x-chart&gt;</p><!-- <x-menu> -->"] {
+        assert_eq!(
+            list,
+            "/assets/chart.1.js\tAAA=\tx-chart\n/assets/menu.2.js\tBBB=\tx-menu x-menu-item\n"
+        );
+        for body in [
+            "<p>plain</p>",
+            "<x-chart data-x=\"1\"></x-chart>",
+            "<ul><x-menu-item>a</x-menu-item></ul>",
+            "<template><x-chart></x-chart></template>",
+            "<p>&lt;x-chart&gt;</p><!-- <x-menu> -->",
+        ] {
             let html = page(body);
-            assert_eq!(drop_listed_scripts(&html, &list).unwrap(), drop_unused_scripts(&html, &head, &scripts), "{body}");
+            assert_eq!(
+                drop_listed_scripts(&html, &list).unwrap(),
+                drop_unused_scripts(&html, &head, &scripts),
+                "{body}"
+            );
         }
         let both = page("<x-chart></x-chart><x-menu></x-menu>");
         assert_eq!(drop_listed_scripts(&both, &list), None);
@@ -4076,11 +5201,20 @@ mod tests {
 
         // A page of a folder of Markdown can have a script beside the site's (Issue #350): its line is for that page
         use super::{page_scripts_lines, ScriptsList};
-        let fold = ElementScript { elements: &["x-fold", "x-more"], src: "/assets/hermet/markdown.3.js", integrity: "CCC=" };
-        assert_eq!(page_scripts_lines("blog/a/index.html", &[fold]), "page\tblog/a/index.html\t/assets/hermet/markdown.3.js\tCCC=\tx-fold x-more\n");
+        let fold = ElementScript {
+            elements: &["x-fold", "x-more"],
+            src: "/assets/hermet/markdown.3.js",
+            integrity: "CCC=",
+        };
+        assert_eq!(
+            page_scripts_lines("blog/a/index.html", &[fold]),
+            "page\tblog/a/index.html\t/assets/hermet/markdown.3.js\tCCC=\tx-fold x-more\n"
+        );
         assert_eq!(page_scripts_lines("blog/a/index.html", &[]), "");
         let folder_head = format!("{head}{}", fold.head_tag());
-        let folder_page = |body: &str| format!("<!doctype html><html><head>{folder_head}</head><body>{body}</body></html>");
+        let folder_page = |body: &str| {
+            format!("<!doctype html><html><head>{folder_head}</head><body>{body}</body></html>")
+        };
         // Two folders with the same JS share the file. The pages of blog/ load it for an element (for="x-fold"); the
         // pages of docs/ load it always (no for), and have no line. The lines are in the order the pages were written:
         // either order gives the same pages
@@ -4088,39 +5222,81 @@ mod tests {
         for listed in [format!("{list}{blog}"), format!("{blog}{list}")] {
             let read = ScriptsList::read(&listed);
             // With its element, a page of blog/ keeps the folder's script (and loses the site's, whose elements it does not have)
-            let kept = read.drop_unused("blog/a/index.html", &folder_page("<x-more></x-more>")).unwrap();
-            assert!(kept.contains(&fold.head_tag()) && !kept.contains("/assets/chart.1.js"), "{kept}");
+            let kept = read
+                .drop_unused("blog/a/index.html", &folder_page("<x-more></x-more>"))
+                .unwrap();
+            assert!(
+                kept.contains(&fold.head_tag()) && !kept.contains("/assets/chart.1.js"),
+                "{kept}"
+            );
             // Without it, the page of blog/ loses the script, and the page of docs/ keeps it
             let plain = folder_page("<p>plain</p>");
-            assert!(!read.drop_unused("blog/a/index.html", &plain).unwrap().contains("/assets/hermet/"));
+            assert!(!read
+                .drop_unused("blog/a/index.html", &plain)
+                .unwrap()
+                .contains("/assets/hermet/"));
             let docs = read.drop_unused("docs/index.html", &plain).unwrap();
-            assert!(docs.contains(&fold.head_tag()) && !docs.contains("/assets/chart.1.js") && !docs.contains("/assets/menu.2.js"), "{docs}");
+            assert!(
+                docs.contains(&fold.head_tag())
+                    && !docs.contains("/assets/chart.1.js")
+                    && !docs.contains("/assets/menu.2.js"),
+                "{docs}"
+            );
             // A page of the site is read as before these lines
-            assert_eq!(read.drop_unused("index.html", &page("<p>plain</p>")), drop_listed_scripts(&page("<p>plain</p>"), &list));
+            assert_eq!(
+                read.drop_unused("index.html", &page("<p>plain</p>")),
+                drop_listed_scripts(&page("<p>plain</p>"), &list)
+            );
             assert_eq!(read.drop_unused("index.html", &both), None);
         }
         // A list without lines for the site: the folder's page alone has something to lose
         let read = ScriptsList::read(&blog);
-        assert_eq!(read.drop_unused("docs/index.html", &folder_page("<p>plain</p>")), None);
-        assert!(read.drop_unused("blog/a/index.html", &folder_page("<p>plain</p>")).unwrap().contains("/assets/chart.1.js"));
+        assert_eq!(
+            read.drop_unused("docs/index.html", &folder_page("<p>plain</p>")),
+            None
+        );
+        assert!(read
+            .drop_unused("blog/a/index.html", &folder_page("<p>plain</p>"))
+            .unwrap()
+            .contains("/assets/chart.1.js"));
         // A line for a page is not a line for every page, and one without its fields is skipped
-        assert_eq!(drop_listed_scripts(&folder_page("<p>plain</p>"), &blog), None);
-        assert_eq!(ScriptsList::read("page\tblog/a/index.html\n").drop_unused("blog/a/index.html", &folder_page("<p>plain</p>")), None);
+        assert_eq!(
+            drop_listed_scripts(&folder_page("<p>plain</p>"), &blog),
+            None
+        );
+        assert_eq!(
+            ScriptsList::read("page\tblog/a/index.html\n")
+                .drop_unused("blog/a/index.html", &folder_page("<p>plain</p>")),
+            None
+        );
 
         // A Server Island's fragment brings the scripts of its elements, async
         assert_eq!(fragment_scripts("<p>3 items</p>", &scripts), "");
         assert_eq!(fragment_scripts("<x-menu><a href=\"/\">x</a></x-menu>", &scripts), "<script type=\"module\" async src=\"/assets/menu.2.js\" integrity=\"sha256-BBB=\"></script>");
-        assert_eq!(fragment_scripts("<x-menu></x-menu><x-chart></x-chart>", &scripts), format!("{}{}", chart.late_tag(), menu.late_tag()));
+        assert_eq!(
+            fragment_scripts("<x-menu></x-menu><x-chart></x-chart>", &scripts),
+            format!("{}{}", chart.late_tag(), menu.late_tag())
+        );
         assert_eq!(fragment_scripts("<x-menu></x-menu>", &[]), "");
 
         // Edge cases: mixed-case tags, <script>/<style> bodies, quoted & unquoted attributes, comments,
         // <template> shadow roots, EOF-truncated tags, multiple dropped scripts, and duplicate script lines
-        let extra = ElementScript { elements: &["x-modal", "x-dialog"], src: "/assets/modal.4.js", integrity: "DDD=" };
+        let extra = ElementScript {
+            elements: &["x-modal", "x-dialog"],
+            src: "/assets/modal.4.js",
+            integrity: "DDD=",
+        };
         let three_scripts = [chart, menu, extra];
-        let three_head = format!("<style>p{{}}</style>{always}{}{}{}", extra.head_tag(), chart.head_tag(), menu.head_tag());
+        let three_head = format!(
+            "<style>p{{}}</style>{always}{}{}{}",
+            extra.head_tag(),
+            chart.head_tag(),
+            menu.head_tag()
+        );
         let three_list = page_scripts_list(&three_scripts);
         let three_scripts_list = ScriptsList::read(&three_list);
-        let three_page = |body: &str| format!("<!doctype html><html><head>{three_head}</head><body>{body}");
+        let three_page =
+            |body: &str| format!("<!doctype html><html><head>{three_head}</head><body>{body}");
 
         let edge_bodies = [
             // Mixed-case start tags and multi-element scripts
@@ -4158,14 +5334,30 @@ mod tests {
         for body in edge_bodies {
             let html = three_page(body);
             let expected_frag = legacy_fragment_scripts(body, &three_scripts);
-            assert_eq!(fragment_scripts(body, &three_scripts), expected_frag, "fragment_scripts mismatch on {body:?}");
+            assert_eq!(
+                fragment_scripts(body, &three_scripts),
+                expected_frag,
+                "fragment_scripts mismatch on {body:?}"
+            );
 
             let expected_drop = legacy_drop_unused_scripts(&html, &three_head, &three_scripts);
-            assert_eq!(drop_unused_scripts(&html, &three_head, &three_scripts), expected_drop, "drop_unused_scripts mismatch on {body:?}");
+            assert_eq!(
+                drop_unused_scripts(&html, &three_head, &three_scripts),
+                expected_drop,
+                "drop_unused_scripts mismatch on {body:?}"
+            );
 
             let expected_listed = legacy_drop_listed_scripts(&html, &three_list);
-            assert_eq!(drop_listed_scripts(&html, &three_list), expected_listed, "drop_listed_scripts mismatch on {body:?}");
-            assert_eq!(three_scripts_list.drop_unused("index.html", &html), expected_listed, "ScriptsList::drop_unused mismatch on {body:?}");
+            assert_eq!(
+                drop_listed_scripts(&html, &three_list),
+                expected_listed,
+                "drop_listed_scripts mismatch on {body:?}"
+            );
+            assert_eq!(
+                three_scripts_list.drop_unused("index.html", &html),
+                expected_listed,
+                "ScriptsList::drop_unused mismatch on {body:?}"
+            );
         }
 
         // Malformed HTML where `<x-name` appears inside another tag (as an attribute name or part of another tag name,
@@ -4177,42 +5369,91 @@ mod tests {
             "<x-foo<x-chart>>",
         ] {
             let html = three_page(malformed);
-            assert_eq!(fragment_scripts(malformed, &three_scripts), "", "malformed {malformed:?} should not match");
+            assert_eq!(
+                fragment_scripts(malformed, &three_scripts),
+                "",
+                "malformed {malformed:?} should not match"
+            );
             let dropped = drop_unused_scripts(&html, &three_head, &three_scripts);
-            assert!(!dropped.contains("/assets/chart.1.js"), "malformed {malformed:?} should drop chart script: {dropped}");
-            assert_eq!(drop_listed_scripts(&html, &three_list).as_deref(), Some(dropped.as_str()), "malformed {malformed:?}");
-            assert_eq!(three_scripts_list.drop_unused("index.html", &html).as_deref(), Some(dropped.as_str()), "malformed {malformed:?}");
+            assert!(
+                !dropped.contains("/assets/chart.1.js"),
+                "malformed {malformed:?} should drop chart script: {dropped}"
+            );
+            assert_eq!(
+                drop_listed_scripts(&html, &three_list).as_deref(),
+                Some(dropped.as_str()),
+                "malformed {malformed:?}"
+            );
+            assert_eq!(
+                three_scripts_list
+                    .drop_unused("index.html", &html)
+                    .as_deref(),
+                Some(dropped.as_str()),
+                "malformed {malformed:?}"
+            );
             // Confirm this is where the old substring-on-masked-text scanner differed (old kept the script).
-            assert_eq!(legacy_fragment_scripts(malformed, &three_scripts), chart.late_tag(), "legacy kept script on {malformed:?}");
+            assert_eq!(
+                legacy_fragment_scripts(malformed, &three_scripts),
+                chart.late_tag(),
+                "legacy kept script on {malformed:?}"
+            );
         }
 
         // Duplicate script lines: single tag in HTML (removed once, no overlapping-range panic)
         let dup_list = format!("{three_list}{three_list}malformed\tline\n");
         let plain_three = three_page("<p>plain</p>");
-        assert_eq!(drop_listed_scripts(&plain_three, &dup_list), legacy_drop_listed_scripts(&plain_three, &dup_list));
-        assert_eq!(ScriptsList::read(&dup_list).drop_unused("index.html", &plain_three), legacy_drop_listed_scripts(&plain_three, &dup_list));
+        assert_eq!(
+            drop_listed_scripts(&plain_three, &dup_list),
+            legacy_drop_listed_scripts(&plain_three, &dup_list)
+        );
+        assert_eq!(
+            ScriptsList::read(&dup_list).drop_unused("index.html", &plain_three),
+            legacy_drop_listed_scripts(&plain_three, &dup_list)
+        );
 
         // Duplicate script lines: tag appears twice in HTML (both occurrences removed)
-        let double_tag_html = format!("<!doctype html><html><head>{}{}{}</head><body><p>plain</p></body></html>", chart.head_tag(), menu.head_tag(), chart.head_tag());
-        assert_eq!(drop_listed_scripts(&double_tag_html, &dup_list), legacy_drop_listed_scripts(&double_tag_html, &dup_list));
-        assert_eq!(ScriptsList::read(&dup_list).drop_unused("index.html", &double_tag_html), legacy_drop_listed_scripts(&double_tag_html, &dup_list));
+        let double_tag_html = format!(
+            "<!doctype html><html><head>{}{}{}</head><body><p>plain</p></body></html>",
+            chart.head_tag(),
+            menu.head_tag(),
+            chart.head_tag()
+        );
+        assert_eq!(
+            drop_listed_scripts(&double_tag_html, &dup_list),
+            legacy_drop_listed_scripts(&double_tag_html, &dup_list)
+        );
+        assert_eq!(
+            ScriptsList::read(&dup_list).drop_unused("index.html", &double_tag_html),
+            legacy_drop_listed_scripts(&double_tag_html, &dup_list)
+        );
 
         // Duplicate script lines where one line's element is used and the other line's element is unused
-        let conflicting_dup = "/assets/chart.1.js\tAAA=\tx-chart\n/assets/chart.1.js\tAAA=\tx-unused\n";
+        let conflicting_dup =
+            "/assets/chart.1.js\tAAA=\tx-chart\n/assets/chart.1.js\tAAA=\tx-unused\n";
         let with_chart = three_page("<x-chart></x-chart>");
-        assert_eq!(drop_listed_scripts(&with_chart, conflicting_dup), legacy_drop_listed_scripts(&with_chart, conflicting_dup));
-        assert_eq!(ScriptsList::read(conflicting_dup).drop_unused("index.html", &with_chart), legacy_drop_listed_scripts(&with_chart, conflicting_dup));
+        assert_eq!(
+            drop_listed_scripts(&with_chart, conflicting_dup),
+            legacy_drop_listed_scripts(&with_chart, conflicting_dup)
+        );
+        assert_eq!(
+            ScriptsList::read(conflicting_dup).drop_unused("index.html", &with_chart),
+            legacy_drop_listed_scripts(&with_chart, conflicting_dup)
+        );
     }
 
     #[test]
     fn lazy_head_is_pruned_per_page_in_postprocess_and_scripts_list() {
         use super::{
-            drop_listed_scripts, module_script, page_scripts_list_with_lazy, postprocess_rendered_html_with_lazy,
-            ElementScript, LazyHead, ScriptsList,
+            drop_listed_scripts, module_script, page_scripts_list_with_lazy,
+            postprocess_rendered_html_with_lazy, ElementScript, LazyHead, ScriptsList,
         };
 
         let eager = module_script("/assets/theme.0.js", "THEME=");
-        let for_chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "CHART=" };
+        let for_chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "CHART=",
+        };
         let import_map_empty_modules = "<script type=\"importmap\">{\"imports\":{},\"integrity\":{\"/assets/stage.2.js\":\"sha256-STAGE=\"}}</script>";
         let import_map_with_modules = "<script type=\"importmap\">{\"imports\":{\"util\":\"/assets/util.3.js\"},\"integrity\":{\"/assets/util.3.js\":\"sha256-UTIL=\",\"/assets/stage.2.js\":\"sha256-STAGE=\"}}</script>";
         let loader_tag = "<script>(()=>{/*loader*/})()</script>";
@@ -4228,48 +5469,150 @@ mod tests {
             prunable_import_map_tag: None,
         };
 
-        let head_no_modules = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{}", for_chart.head_tag());
-        let head_with_modules = format!("<style>body{{}}</style>{import_map_with_modules}{loader_tag}{}", for_chart.head_tag());
-        let head_with_eager = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{eager}{}", for_chart.head_tag());
-        let doc = |head: &str, body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
+        let head_no_modules = format!(
+            "<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{}",
+            for_chart.head_tag()
+        );
+        let head_with_modules = format!(
+            "<style>body{{}}</style>{import_map_with_modules}{loader_tag}{}",
+            for_chart.head_tag()
+        );
+        let head_with_eager = format!(
+            "<style>body{{}}</style>{import_map_empty_modules}{loader_tag}{eager}{}",
+            for_chart.head_tag()
+        );
+        let doc = |head: &str, body: &str| {
+            format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>")
+        };
 
         // 1. Static page (no lazy elements, no data-island, no retained module scripts) with empty modules drops both loader and import map (and unused for_chart)
         let plain_no_mod = doc(
             &head_no_modules,
             "<p>static docs</p><!-- <x-stage></x-stage><script type=\"module\"></script> --><template><script type=\"module\"></script></template><script>const s = '<x-outline>';</script>",
         );
-        let res = postprocess_rendered_html_with_lazy(&plain_no_mod, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res = postprocess_rendered_html_with_lazy(
+            &plain_no_mod,
+            &[],
+            &head_no_modules,
+            &[for_chart],
+            &[],
+            Some(lazy_no_modules),
+            None,
+        )
+        .unwrap();
         assert!(!res.html.contains(loader_tag), "{}", res.html);
         assert!(!res.html.contains(import_map_empty_modules), "{}", res.html);
         assert!(!res.html.contains(&for_chart.head_tag()), "{}", res.html);
 
         // 2. Static page with non-empty modules drops only loader and retains import map
         let plain_with_mod = doc(&head_with_modules, "<p>static docs</p>");
-        let res_mod = postprocess_rendered_html_with_lazy(&plain_with_mod, &[], &head_with_modules, &[for_chart], &[], Some(lazy_with_modules), None).unwrap();
+        let res_mod = postprocess_rendered_html_with_lazy(
+            &plain_with_mod,
+            &[],
+            &head_with_modules,
+            &[for_chart],
+            &[],
+            Some(lazy_with_modules),
+            None,
+        )
+        .unwrap();
         assert!(!res_mod.html.contains(loader_tag), "{}", res_mod.html);
-        assert!(res_mod.html.contains(import_map_with_modules), "{}", res_mod.html);
-        assert!(!res_mod.html.contains(&for_chart.head_tag()), "{}", res_mod.html);
+        assert!(
+            res_mod.html.contains(import_map_with_modules),
+            "{}",
+            res_mod.html
+        );
+        assert!(
+            !res_mod.html.contains(&for_chart.head_tag()),
+            "{}",
+            res_mod.html
+        );
 
         // 3. Page with a retained ElementScript (<x-chart>) or an always-on <script type="module"> retains loader and import map
         //    (an eager module script may dynamically insert a lazy custom element into the DOM or a shadow root)
         let chart_page = doc(&head_no_modules, "<x-chart></x-chart>");
-        let res_chart = postprocess_rendered_html_with_lazy(&chart_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let res_chart = postprocess_rendered_html_with_lazy(
+            &chart_page,
+            &[],
+            &head_no_modules,
+            &[for_chart],
+            &[],
+            Some(lazy_no_modules),
+            None,
+        )
+        .unwrap();
         assert!(matches!(res_chart.html, std::borrow::Cow::Borrowed(_)));
-        assert!(res_chart.html.contains(loader_tag) && res_chart.html.contains(import_map_empty_modules), "{}", res_chart.html);
+        assert!(
+            res_chart.html.contains(loader_tag)
+                && res_chart.html.contains(import_map_empty_modules),
+            "{}",
+            res_chart.html
+        );
 
         let eager_page = doc(&head_with_eager, "<p>has eager theme script</p>");
-        let res_eager = postprocess_rendered_html_with_lazy(&eager_page, &[], &head_with_eager, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
-        assert!(res_eager.html.contains(loader_tag) && res_eager.html.contains(import_map_empty_modules) && res_eager.html.contains(&eager) && !res_eager.html.contains(&for_chart.head_tag()), "{}", res_eager.html);
+        let res_eager = postprocess_rendered_html_with_lazy(
+            &eager_page,
+            &[],
+            &head_with_eager,
+            &[for_chart],
+            &[],
+            Some(lazy_no_modules),
+            None,
+        )
+        .unwrap();
+        assert!(
+            res_eager.html.contains(loader_tag)
+                && res_eager.html.contains(import_map_empty_modules)
+                && res_eager.html.contains(&eager)
+                && !res_eager.html.contains(&for_chart.head_tag()),
+            "{}",
+            res_eager.html
+        );
 
-        let body_module_page = doc(&head_no_modules, "<p>inline</p><script type=\"module\">console.log(1)</script>");
-        let res_body_mod = postprocess_rendered_html_with_lazy(&body_module_page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
-        assert!(res_body_mod.html.contains(loader_tag) && res_body_mod.html.contains(import_map_empty_modules) && !res_body_mod.html.contains(&for_chart.head_tag()), "{}", res_body_mod.html);
+        let body_module_page = doc(
+            &head_no_modules,
+            "<p>inline</p><script type=\"module\">console.log(1)</script>",
+        );
+        let res_body_mod = postprocess_rendered_html_with_lazy(
+            &body_module_page,
+            &[],
+            &head_no_modules,
+            &[for_chart],
+            &[],
+            Some(lazy_no_modules),
+            None,
+        )
+        .unwrap();
+        assert!(
+            res_body_mod.html.contains(loader_tag)
+                && res_body_mod.html.contains(import_map_empty_modules)
+                && !res_body_mod.html.contains(&for_chart.head_tag()),
+            "{}",
+            res_body_mod.html
+        );
 
         // 4. Page with data-island placeholder retains both loader and import map
-        let with_island = doc(&head_no_modules, "<div data-island=\"cart\">loading</div><x-chart></x-chart>");
-        let res_island = postprocess_rendered_html_with_lazy(&with_island, &["cart"], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
+        let with_island = doc(
+            &head_no_modules,
+            "<div data-island=\"cart\">loading</div><x-chart></x-chart>",
+        );
+        let res_island = postprocess_rendered_html_with_lazy(
+            &with_island,
+            &["cart"],
+            &head_no_modules,
+            &[for_chart],
+            &[],
+            Some(lazy_no_modules),
+            None,
+        )
+        .unwrap();
         assert!(matches!(res_island.html, std::borrow::Cow::Borrowed(_)));
-        assert!(res_island.html.contains(loader_tag) && res_island.html.contains(import_map_empty_modules), "{}", res_island.html);
+        assert!(
+            res_island.html.contains(loader_tag)
+                && res_island.html.contains(import_map_empty_modules),
+            "{}",
+            res_island.html
+        );
 
         // 5. Page with a lazy custom element (normal, mixed-case, or inside <template>) retains both tags
         for body in [
@@ -4278,36 +5621,95 @@ mod tests {
             "<template><x-stage></x-stage></template><x-chart></x-chart>",
         ] {
             let page = doc(&head_no_modules, body);
-            let res_lazy = postprocess_rendered_html_with_lazy(&page, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
-            assert!(matches!(res_lazy.html, std::borrow::Cow::Borrowed(_)), "{body}");
-            assert!(res_lazy.html.contains(loader_tag) && res_lazy.html.contains(import_map_empty_modules), "{body}: {}", res_lazy.html);
+            let res_lazy = postprocess_rendered_html_with_lazy(
+                &page,
+                &[],
+                &head_no_modules,
+                &[for_chart],
+                &[],
+                Some(lazy_no_modules),
+                None,
+            )
+            .unwrap();
+            assert!(
+                matches!(res_lazy.html, std::borrow::Cow::Borrowed(_)),
+                "{body}"
+            );
+            assert!(
+                res_lazy.html.contains(loader_tag)
+                    && res_lazy.html.contains(import_map_empty_modules),
+                "{body}: {}",
+                res_lazy.html
+            );
         }
 
         // Lazy element or module script only after </body> (cut tail) must NOT retain loader or import map
         let trailing_lazy = format!("<!doctype html><html><head>{head_no_modules}</head><body><p>plain</p></body><x-stage></x-stage><script type=\"module\"></script></html>");
-        let res_trailing = postprocess_rendered_html_with_lazy(&trailing_lazy, &[], &head_no_modules, &[for_chart], &[], Some(lazy_no_modules), None).unwrap();
-        assert!(!res_trailing.html.contains(loader_tag) && !res_trailing.html.contains(import_map_empty_modules), "{}", res_trailing.html);
+        let res_trailing = postprocess_rendered_html_with_lazy(
+            &trailing_lazy,
+            &[],
+            &head_no_modules,
+            &[for_chart],
+            &[],
+            Some(lazy_no_modules),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !res_trailing.html.contains(loader_tag)
+                && !res_trailing.html.contains(import_map_empty_modules),
+            "{}",
+            res_trailing.html
+        );
 
         // 6. Same cases via page_scripts_list_with_lazy + ScriptsList + drop_listed_scripts (including when ElementScript list is empty)
         let list_no_mod = page_scripts_list_with_lazy(&[for_chart], Some(lazy_no_modules));
         let parsed_no_mod = ScriptsList::read(&list_no_mod);
-        let dropped = parsed_no_mod.drop_unused("guide.html", &plain_no_mod).unwrap();
-        assert!(!dropped.contains(loader_tag) && !dropped.contains(import_map_empty_modules) && !dropped.contains(&for_chart.head_tag()), "{dropped}");
-        assert_eq!(drop_listed_scripts(&plain_no_mod, &list_no_mod).as_deref(), Some(dropped.as_str()));
+        let dropped = parsed_no_mod
+            .drop_unused("guide.html", &plain_no_mod)
+            .unwrap();
+        assert!(
+            !dropped.contains(loader_tag)
+                && !dropped.contains(import_map_empty_modules)
+                && !dropped.contains(&for_chart.head_tag()),
+            "{dropped}"
+        );
+        assert_eq!(
+            drop_listed_scripts(&plain_no_mod, &list_no_mod).as_deref(),
+            Some(dropped.as_str())
+        );
 
         let list_with_mod = page_scripts_list_with_lazy(&[for_chart], Some(lazy_with_modules));
         let parsed_with_mod = ScriptsList::read(&list_with_mod);
-        let dropped_mod = parsed_with_mod.drop_unused("guide.html", &plain_with_mod).unwrap();
-        assert!(!dropped_mod.contains(loader_tag) && dropped_mod.contains(import_map_with_modules) && !dropped_mod.contains(&for_chart.head_tag()), "{dropped_mod}");
-        assert_eq!(drop_listed_scripts(&plain_with_mod, &list_with_mod).as_deref(), Some(dropped_mod.as_str()));
+        let dropped_mod = parsed_with_mod
+            .drop_unused("guide.html", &plain_with_mod)
+            .unwrap();
+        assert!(
+            !dropped_mod.contains(loader_tag)
+                && dropped_mod.contains(import_map_with_modules)
+                && !dropped_mod.contains(&for_chart.head_tag()),
+            "{dropped_mod}"
+        );
+        assert_eq!(
+            drop_listed_scripts(&plain_with_mod, &list_with_mod).as_deref(),
+            Some(dropped_mod.as_str())
+        );
 
         // Retained ElementScript (<x-chart>) keeps loader & import map in ScriptsList path too
         assert_eq!(parsed_no_mod.drop_unused("chart.html", &chart_page), None);
         assert_eq!(drop_listed_scripts(&chart_page, &list_no_mod), None);
 
         // Always-on eager <script type="module"> drops unused for_chart but keeps loader & import map
-        let dropped_eager = parsed_no_mod.drop_unused("eager.html", &eager_page).unwrap();
-        assert!(dropped_eager.contains(loader_tag) && dropped_eager.contains(import_map_empty_modules) && dropped_eager.contains(&eager) && !dropped_eager.contains(&for_chart.head_tag()), "{dropped_eager}");
+        let dropped_eager = parsed_no_mod
+            .drop_unused("eager.html", &eager_page)
+            .unwrap();
+        assert!(
+            dropped_eager.contains(loader_tag)
+                && dropped_eager.contains(import_map_empty_modules)
+                && dropped_eager.contains(&eager)
+                && !dropped_eager.contains(&for_chart.head_tag()),
+            "{dropped_eager}"
+        );
 
         assert_eq!(parsed_no_mod.drop_unused("island.html", &with_island), None);
         assert_eq!(drop_listed_scripts(&with_island, &list_no_mod), None);
@@ -4316,33 +5718,52 @@ mod tests {
         assert_eq!(drop_listed_scripts(&with_lazy, &list_no_mod), None);
 
         // Lazy-only list (no ElementScript entries at all) still prunes on static pages without module scripts
-        let head_lazy_only = format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}");
+        let head_lazy_only =
+            format!("<style>body{{}}</style>{import_map_empty_modules}{loader_tag}");
         let plain_lazy_only = doc(&head_lazy_only, "<p>static docs</p>");
         let lazy_only_list = page_scripts_list_with_lazy(&[], Some(lazy_no_modules));
         let parsed_lazy_only = ScriptsList::read(&lazy_only_list);
-        let dropped_lazy_only = parsed_lazy_only.drop_unused("faq.html", &plain_lazy_only).unwrap();
-        assert!(!dropped_lazy_only.contains(loader_tag) && !dropped_lazy_only.contains(import_map_empty_modules), "{dropped_lazy_only}");
+        let dropped_lazy_only = parsed_lazy_only
+            .drop_unused("faq.html", &plain_lazy_only)
+            .unwrap();
+        assert!(
+            !dropped_lazy_only.contains(loader_tag)
+                && !dropped_lazy_only.contains(import_map_empty_modules),
+            "{dropped_lazy_only}"
+        );
     }
 
     #[test]
     fn scoped_stylesheets_are_pruned_per_page_and_injected_for_fragments() {
         use super::{
-            decode_styles_mask, dedup_fragment_styles, drop_listed_styles, fragment_styles, page_styles_list,
-            postprocess_rendered_html_with_styles, stylesheet_link, PageStyle,
+            decode_styles_mask, dedup_fragment_styles, drop_listed_styles, fragment_styles,
+            page_styles_list, postprocess_rendered_html_with_styles, stylesheet_link, PageStyle,
         };
 
         let base = stylesheet_link("/assets/site.0000000000000000.css", "BASE=");
-        let card_tag = stylesheet_link("/assets/style-components-card.1111111111111111.css", "CARD=");
+        let card_tag = stylesheet_link(
+            "/assets/style-components-card.1111111111111111.css",
+            "CARD=",
+        );
         let hero_tag = stylesheet_link("/assets/style-pages-hero.2222222222222222.css", "HERO=");
-        let card = PageStyle { classes: &["card_123456", "card_title_789abc"], tag: &card_tag };
-        let hero = PageStyle { classes: &["hero_abcdef"], tag: &hero_tag };
+        let card = PageStyle {
+            classes: &["card_123456", "card_title_789abc"],
+            tag: &card_tag,
+        };
+        let hero = PageStyle {
+            classes: &["hero_abcdef"],
+            tag: &hero_tag,
+        };
         let styles = [card, hero];
         let head = format!("{base}{card_tag}{hero_tag}");
-        let page = |body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
+        let page = |body: &str| {
+            format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>")
+        };
 
         // Plain page keeps only base stylesheet
         let plain = page("<p>plain hero_abcdef</p><!-- <div class=\"card_123456\"> --><script>const c = 'class=\"hero_abcdef\"';</script>");
-        let res_plain = postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None).unwrap();
+        let res_plain =
+            postprocess_rendered_html_with_styles(&plain, &[], &head, &[], &styles, None).unwrap();
         let pruned_plain = res_plain.html;
         assert!(pruned_plain.contains(&base), "{pruned_plain}");
         assert!(!pruned_plain.contains(&card_tag), "{pruned_plain}");
@@ -4351,41 +5772,91 @@ mod tests {
 
         // Page using card class (even inside <template>) keeps base + card, drops hero
         let with_card = page("<template><div class=\"wrap card_title_789abc\"></div></template>");
-        let res_card = postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None).unwrap();
+        let res_card =
+            postprocess_rendered_html_with_styles(&with_card, &[], &head, &[], &styles, None)
+                .unwrap();
         let pruned_card = res_card.html;
-        assert!(pruned_card.contains(&base) && pruned_card.contains(&card_tag) && !pruned_card.contains(&hero_tag), "{pruned_card}");
+        assert!(
+            pruned_card.contains(&base)
+                && pruned_card.contains(&card_tag)
+                && !pruned_card.contains(&hero_tag),
+            "{pruned_card}"
+        );
         let mask_card = res_card.styles_mask;
-        assert_eq!(decode_styles_mask(&mask_card, styles.len()), vec![true, false]);
+        assert_eq!(
+            decode_styles_mask(&mask_card, styles.len()),
+            vec![true, false]
+        );
 
         // Page using both returns Cow::Borrowed on zero-edit fast path
         let with_both = page("<div class=\"card_123456\"><h1 class='hero_abcdef'>Hi</h1></div>");
-        let res_both = postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None).unwrap();
+        let res_both =
+            postprocess_rendered_html_with_styles(&with_both, &[], &head, &[], &styles, None)
+                .unwrap();
         let kept_both = res_both.html;
         assert!(matches!(kept_both, std::borrow::Cow::Borrowed(_)));
-        assert!(kept_both.contains(&base) && kept_both.contains(&card_tag) && kept_both.contains(&hero_tag));
-        assert_eq!(decode_styles_mask(&res_both.styles_mask, styles.len()), vec![true, true]);
+        assert!(
+            kept_both.contains(&base)
+                && kept_both.contains(&card_tag)
+                && kept_both.contains(&hero_tag)
+        );
+        assert_eq!(
+            decode_styles_mask(&res_both.styles_mask, styles.len()),
+            vec![true, true]
+        );
 
         // Commented </head> before {hermet:head} must not stop detection of real links retained in <head>
         let commented_head_close = format!("<!doctype html><html><head><!-- </head> -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
-        let res_comment_close = postprocess_rendered_html_with_styles(&commented_head_close, &[], &head, &[], &styles, None).unwrap();
-        assert!(res_comment_close.html.contains(&card_tag) && !res_comment_close.html.contains(&hero_tag));
-        assert_eq!(decode_styles_mask(&res_comment_close.styles_mask, styles.len()), vec![true, false]);
+        let res_comment_close = postprocess_rendered_html_with_styles(
+            &commented_head_close,
+            &[],
+            &head,
+            &[],
+            &styles,
+            None,
+        )
+        .unwrap();
+        assert!(
+            res_comment_close.html.contains(&card_tag)
+                && !res_comment_close.html.contains(&hero_tag)
+        );
+        assert_eq!(
+            decode_styles_mask(&res_comment_close.styles_mask, styles.len()),
+            vec![true, false]
+        );
 
         // Commented stylesheet <link> in <head> must not be counted as present when pruned from {hermet:head}
         let commented_link = format!("<!doctype html><html><head><!-- {hero_tag} -->{head}</head><body><div class=\"card_123456\"></div></body></html>");
-        let res_comment_link = postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None).unwrap();
-        assert_eq!(decode_styles_mask(&res_comment_link.styles_mask, styles.len()), vec![true, false]);
+        let res_comment_link =
+            postprocess_rendered_html_with_styles(&commented_link, &[], &head, &[], &styles, None)
+                .unwrap();
+        assert_eq!(
+            decode_styles_mask(&res_comment_link.styles_mask, styles.len()),
+            vec![true, false]
+        );
 
         // Deferred prerender list round-trips
         let list = page_styles_list(&styles);
-        assert_eq!(drop_listed_styles(&plain, &list).unwrap(), format!("{pruned_plain}</body></html>"));
-        assert_eq!(drop_listed_styles(&with_card, &list).unwrap(), format!("{pruned_card}</body></html>"));
+        assert_eq!(
+            drop_listed_styles(&plain, &list).unwrap(),
+            format!("{pruned_plain}</body></html>")
+        );
+        assert_eq!(
+            drop_listed_styles(&with_card, &list).unwrap(),
+            format!("{pruned_card}</body></html>")
+        );
         assert_eq!(drop_listed_styles(&with_both, &list), None);
 
         // Server Island fragment injection and deduplication against <head> + earlier fragments
         assert_eq!(fragment_styles("<p>plain</p>", &styles), "");
-        assert_eq!(fragment_styles("<section class=\"card_123456\">x</section>", &styles), card_tag);
-        let both_tags = fragment_styles("<div class=\"hero_abcdef\"><span class=\"card_title_789abc\"></span></div>", &styles);
+        assert_eq!(
+            fragment_styles("<section class=\"card_123456\">x</section>", &styles),
+            card_tag
+        );
+        let both_tags = fragment_styles(
+            "<div class=\"hero_abcdef\"><span class=\"card_title_789abc\"></span></div>",
+            &styles,
+        );
         assert_eq!(both_tags, format!("{card_tag}{hero_tag}"));
 
         // If <head> already has card_tag, dedup_fragment_styles strips card_tag and keeps only hero_tag
@@ -4409,20 +5880,28 @@ mod tests {
 
     #[test]
     fn styles_list_handles_edge_cases_and_matches_drop_listed_styles() {
-        use super::{drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field, used_class_tokens, PageStyle, StylesList};
+        use super::{
+            drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field,
+            used_class_tokens, PageStyle, StylesList,
+        };
 
         // Reference implementation matching the original per-line unescape + replacen behavior
         let legacy_drop_listed_styles = |html: &str, list: &str| -> Option<String> {
             let mut used = None;
             let mut page = None::<String>;
             for line in list.lines() {
-                let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
+                let Some((classes, escaped_tag)) = line.split_once('\t') else {
+                    continue;
+                };
                 let tag = unescape_list_field(escaped_tag);
                 if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
                     continue;
                 }
                 let used = used.get_or_insert_with(|| used_class_tokens(html));
-                if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
+                if !classes
+                    .split(' ')
+                    .any(|name| !name.is_empty() && used.contains(name))
+                {
                     page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
                 }
             }
@@ -4435,9 +5914,18 @@ mod tests {
         let footer_tag = stylesheet_link("/assets/footer.3333333333333333.css", "FOOT=");
 
         let styles = [
-            PageStyle { classes: &["card_123456", "card_title_789abc"], tag: &card_tag },
-            PageStyle { classes: &["hero_abcdef"], tag: inline_tag },
-            PageStyle { classes: &["footer_fedcba"], tag: &footer_tag },
+            PageStyle {
+                classes: &["card_123456", "card_title_789abc"],
+                tag: &card_tag,
+            },
+            PageStyle {
+                classes: &["hero_abcdef"],
+                tag: inline_tag,
+            },
+            PageStyle {
+                classes: &["footer_fedcba"],
+                tag: &footer_tag,
+            },
         ];
         // Include malformed lines, empty tags, empty classes, extra spaces
         let raw_list = format!(
@@ -4446,8 +5934,11 @@ mod tests {
         );
         let parsed = StylesList::read(&raw_list);
 
-        let head = format!("{base}{card_tag}{inline_tag}{footer_tag}<style>.no-classes{{}}</style>");
-        let page = |body: &str| format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>");
+        let head =
+            format!("{base}{card_tag}{inline_tag}{footer_tag}<style>.no-classes{{}}</style>");
+        let page = |body: &str| {
+            format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>")
+        };
 
         let bodies = [
             "<p>plain</p>",
@@ -4460,39 +5951,71 @@ mod tests {
         for body in bodies {
             let html = page(body);
             let expected = legacy_drop_listed_styles(&html, &raw_list);
-            assert_eq!(parsed.drop_unused(&html), expected, "StylesList::drop_unused mismatch on {body:?}");
-            assert_eq!(drop_listed_styles(&html, &raw_list), expected, "drop_listed_styles mismatch on {body:?}");
+            assert_eq!(
+                parsed.drop_unused(&html),
+                expected,
+                "StylesList::drop_unused mismatch on {body:?}"
+            );
+            assert_eq!(
+                drop_listed_styles(&html, &raw_list),
+                expected,
+                "drop_listed_styles mismatch on {body:?}"
+            );
         }
 
         // No listed stylesheet tag present in HTML returns None without dropping anything
-        let no_tags = "<!doctype html><html><head><title>x</title></head><body><p>hi</p></body></html>";
+        let no_tags =
+            "<!doctype html><html><head><title>x</title></head><body><p>hi</p></body></html>";
         assert_eq!(parsed.drop_unused(no_tags), None);
         assert_eq!(drop_listed_styles(no_tags, &raw_list), None);
 
         // Empty list returns None
-        assert_eq!(StylesList::read("").drop_unused(&page("<p>plain</p>")), None);
+        assert_eq!(
+            StylesList::read("").drop_unused(&page("<p>plain</p>")),
+            None
+        );
 
         // Duplicate lines in list: single tag in HTML (removed once, no overlap panic)
         let dup_list = format!("{0}{0}", page_styles_list(&styles));
         let plain = page("<p>plain</p>");
-        assert_eq!(StylesList::read(&dup_list).drop_unused(&plain), legacy_drop_listed_styles(&plain, &dup_list));
-        assert_eq!(drop_listed_styles(&plain, &dup_list), legacy_drop_listed_styles(&plain, &dup_list));
+        assert_eq!(
+            StylesList::read(&dup_list).drop_unused(&plain),
+            legacy_drop_listed_styles(&plain, &dup_list)
+        );
+        assert_eq!(
+            drop_listed_styles(&plain, &dup_list),
+            legacy_drop_listed_styles(&plain, &dup_list)
+        );
 
         // Duplicate lines in list: tag appears twice in HTML (both occurrences removed)
         let double_tag_html = format!("<!doctype html><html><head>{card_tag}{inline_tag}{card_tag}</head><body><p>plain</p></body></html>");
-        assert_eq!(StylesList::read(&dup_list).drop_unused(&double_tag_html), legacy_drop_listed_styles(&double_tag_html, &dup_list));
+        assert_eq!(
+            StylesList::read(&dup_list).drop_unused(&double_tag_html),
+            legacy_drop_listed_styles(&double_tag_html, &dup_list)
+        );
 
         // Duplicate lines where one line's class is used and the other line's class is unused
         let conflicting_dup = format!("card_123456\t{card_tag}\nunused_cls\t{card_tag}\n");
         let with_card = page("<div class=\"card_123456\"></div>");
-        assert_eq!(StylesList::read(&conflicting_dup).drop_unused(&with_card), legacy_drop_listed_styles(&with_card, &conflicting_dup));
+        assert_eq!(
+            StylesList::read(&conflicting_dup).drop_unused(&with_card),
+            legacy_drop_listed_styles(&with_card, &conflicting_dup)
+        );
 
         // Overlapping tags (one tag is a substring of another): safely skips overlapping range without panicking
         let overlap_list = "a_cls\t<style>.outer{color:red}</style>\nb_cls\t.outer{color:red}\n";
         let overlap_html = "<!doctype html><html><head><style>.outer{color:red}</style></head><body><p>plain</p></body></html>";
-        let overlap_out = StylesList::read(overlap_list).drop_unused(overlap_html).unwrap();
-        assert_eq!(overlap_out, "<!doctype html><html><head></head><body><p>plain</p></body></html>");
-        assert_eq!(overlap_out, legacy_drop_listed_styles(overlap_html, overlap_list).unwrap());
+        let overlap_out = StylesList::read(overlap_list)
+            .drop_unused(overlap_html)
+            .unwrap();
+        assert_eq!(
+            overlap_out,
+            "<!doctype html><html><head></head><body><p>plain</p></body></html>"
+        );
+        assert_eq!(
+            overlap_out,
+            legacy_drop_listed_styles(overlap_html, overlap_list).unwrap()
+        );
     }
 
     #[test]
@@ -4504,46 +6027,95 @@ mod tests {
         let out = insert_canonical(tricky, "https://example.com/").unwrap();
         assert!(out.ends_with("<meta content=\"</head>\"><link rel=\"canonical\" href=\"https://example.com/\"></HEAD><body><header></header>"), "{out}");
         // A page that writes its own stops: two would be named
-        for own in ["<link rel=\"canonical\" href=\"/x\">", "<LINK REL=Canonical href=/x>", "<link rel=\"alternate canonical\" href=\"/x\">"] {
-            let e = insert_canonical(&format!("<html><head>{own}</head><body>"), "https://example.com/").unwrap_err();
+        for own in [
+            "<link rel=\"canonical\" href=\"/x\">",
+            "<LINK REL=Canonical href=/x>",
+            "<link rel=\"alternate canonical\" href=\"/x\">",
+        ] {
+            let e = insert_canonical(
+                &format!("<html><head>{own}</head><body>"),
+                "https://example.com/",
+            )
+            .unwrap_err();
             assert!(e.contains("already has <link rel=\"canonical\">"), "{e}");
         }
         // Other links, and the word in a comment or outside <head>, are not one
-        for other in ["<link rel=\"stylesheet\" href=\"/canonical.css\">", "<!-- <link rel=\"canonical\" href=\"/x\"> -->"] {
-            assert!(insert_canonical(&format!("<html><head>{other}</head><body>"), "https://example.com/").is_ok(), "{other}");
+        for other in [
+            "<link rel=\"stylesheet\" href=\"/canonical.css\">",
+            "<!-- <link rel=\"canonical\" href=\"/x\"> -->",
+        ] {
+            assert!(
+                insert_canonical(
+                    &format!("<html><head>{other}</head><body>"),
+                    "https://example.com/"
+                )
+                .is_ok(),
+                "{other}"
+            );
         }
-        assert!(insert_canonical("<html><head></head><body><link rel=\"canonical\" href=\"/x\">", "https://example.com/").is_ok());
-        assert!(insert_canonical("<p>a fragment</p>", "https://example.com/").unwrap_err().contains("no <head>"));
+        assert!(insert_canonical(
+            "<html><head></head><body><link rel=\"canonical\" href=\"/x\">",
+            "https://example.com/"
+        )
+        .is_ok());
+        assert!(
+            insert_canonical("<p>a fragment</p>", "https://example.com/")
+                .unwrap_err()
+                .contains("no <head>")
+        );
         // The inside of <template> is not the document's: its link is not a canonical, and its </head> does not end <head>
         let inert = "<html><head><template><link rel='canonical' href='/sample'></head></template><title>a</title></head><body>";
         let out = insert_canonical(inert, "https://example.com/").unwrap();
         assert!(out.ends_with("<title>a</title><link rel=\"canonical\" href=\"https://example.com/\"></head><body>"), "{out}");
         // A link after the template is the document's
-        assert!(insert_canonical("<html><head><template><p>x</p></template><link rel=canonical href=/x></head><body>", "https://example.com/").is_err());
+        assert!(insert_canonical(
+            "<html><head><template><p>x</p></template><link rel=canonical href=/x></head><body>",
+            "https://example.com/"
+        )
+        .is_err());
     }
 
     #[test]
     fn a_head_script_goes_last_in_head_once() {
         const JS: &str = "{const u=\"/sw.js\";go(u)}";
         let tag = format!("<script>{JS}</script>");
-        let once = |html: &str| insert_head_script(html, JS).unwrap().unwrap_or_else(|| panic!("already there: {html}"));
+        let once = |html: &str| {
+            insert_head_script(html, JS)
+                .unwrap()
+                .unwrap_or_else(|| panic!("already there: {html}"))
+        };
         // Written twice, the second pass changes nothing; the first one wrote it once, before the head's own end tag
         let twice = |html: &str, expected: &str| {
             let out = once(html);
             assert_eq!(out, expected, "{html}");
             assert_eq!(insert_head_script(&out, JS), Ok(None), "{html}");
         };
-        twice("<!doctype html><html><head><title>a</title></HEAD><body><p>x</p>", &format!("<!doctype html><html><head><title>a</title>{tag}</HEAD><body><p>x</p>"));
+        twice(
+            "<!doctype html><html><head><title>a</title></HEAD><body><p>x</p>",
+            &format!("<!doctype html><html><head><title>a</title>{tag}</HEAD><body><p>x</p>"),
+        );
         // </head> in a comment, a script, a style, an attribute value or a <template> is not the end of <head>
         // (2026-12-06: the search was one for the text, and a page with it in a comment got the script inside the comment)
-        for inert in ["<!-- </head> -->", "<script>var a = '</head>';</script>", "<style>a::after{content:'</head>'}</style>", "<meta name=\"description\" content=\"</head>\">", "<template></head></template>"] {
-            twice(&format!("<html><head>{inert}<title>a</title></head><body><header></header>"), &format!("<html><head>{inert}<title>a</title>{tag}</head><body><header></header>"));
+        for inert in [
+            "<!-- </head> -->",
+            "<script>var a = '</head>';</script>",
+            "<style>a::after{content:'</head>'}</style>",
+            "<meta name=\"description\" content=\"</head>\">",
+            "<template></head></template>",
+        ] {
+            twice(
+                &format!("<html><head>{inert}<title>a</title></head><body><header></header>"),
+                &format!("<html><head>{inert}<title>a</title>{tag}</head><body><header></header>"),
+            );
         }
         // The script's text where the browser does not run it is not the script: the page still gets one that runs,
         // once, and what it had is left as it was
         let not_run = [
             format!("<!-- {tag} -->"),
-            format!("<meta name=\"description\" content=\"{}\">", tag.replace('"', "&quot;")),
+            format!(
+                "<meta name=\"description\" content=\"{}\">",
+                tag.replace('"', "&quot;")
+            ),
             format!("<meta name=description content='{tag}'>"),
             format!("<template>{tag}</template>"),
             format!("<script type=\"text/plain\">{JS}</script>"),
@@ -4555,28 +6127,68 @@ mod tests {
             format!("<style>{tag}</style>"),
         ];
         for inert in &not_run {
-            twice(&format!("<html><head>{inert}</head><body>"), &format!("<html><head>{inert}{tag}</head><body>"));
+            twice(
+                &format!("<html><head>{inert}</head><body>"),
+                &format!("<html><head>{inert}{tag}</head><body>"),
+            );
         }
         // What a browser reads as text: the content of <title> and <textarea>, and in a head, of <noscript>. A </head>
         // there does not end the head, and the script's text there is not the script
-        for text in ["<title>about </head></title>", "<title>a</title><noscript><link rel=\"stylesheet\" href=\"/a.css\"></head></noscript>"] {
-            twice(&format!("<html><head>{text}<meta name=\"a\" content=\"b\"></head><body>"), &format!("<html><head>{text}<meta name=\"a\" content=\"b\">{tag}</head><body>"));
+        for text in [
+            "<title>about </head></title>",
+            "<title>a</title><noscript><link rel=\"stylesheet\" href=\"/a.css\"></head></noscript>",
+        ] {
+            twice(
+                &format!("<html><head>{text}<meta name=\"a\" content=\"b\"></head><body>"),
+                &format!("<html><head>{text}<meta name=\"a\" content=\"b\">{tag}</head><body>"),
+            );
         }
-        for text in [format!("<title>{tag}</title>"), format!("<title>a</title><textarea>{tag}</textarea>"), format!("<noscript>{tag}</noscript>")] {
-            twice(&format!("<html><head>{text}</head><body>"), &format!("<html><head>{text}{tag}</head><body>"));
+        for text in [
+            format!("<title>{tag}</title>"),
+            format!("<title>a</title><textarea>{tag}</textarea>"),
+            format!("<noscript>{tag}</noscript>"),
+        ] {
+            twice(
+                &format!("<html><head>{text}</head><body>"),
+                &format!("<html><head>{text}{tag}</head><body>"),
+            );
         }
         // In <body> it runs too late to count
-        twice(&format!("<html><head></head><body>{tag}"), &format!("<html><head>{tag}</head><body>{tag}"));
+        twice(
+            &format!("<html><head></head><body>{tag}"),
+            &format!("<html><head>{tag}</head><body>{tag}"),
+        );
         // The forms the browser runs while it reads the head
-        for runs in [tag.clone(), format!("<SCRIPT>{JS}</SCRIPT>"), format!("<script type=\"text/javascript\">{JS}</script>"), format!("<script type=''>{JS}</script >"), format!("<script nonce=\"abc\" >{JS}</script>")] {
-            for around in ["{}", "<!-- </head> -->{}<title>a</title>", "<template>x</template>{}", "<script>a()</script>{}<script>b()</script>"] {
+        for runs in [
+            tag.clone(),
+            format!("<SCRIPT>{JS}</SCRIPT>"),
+            format!("<script type=\"text/javascript\">{JS}</script>"),
+            format!("<script type=''>{JS}</script >"),
+            format!("<script nonce=\"abc\" >{JS}</script>"),
+        ] {
+            for around in [
+                "{}",
+                "<!-- </head> -->{}<title>a</title>",
+                "<template>x</template>{}",
+                "<script>a()</script>{}<script>b()</script>",
+            ] {
                 let page = format!("<html><head>{}</head><body>", around.replace("{}", &runs));
                 assert_eq!(insert_head_script(&page, JS), Ok(None), "{page}");
             }
         }
-        assert!(insert_head_script("<p>a fragment</p>", JS).unwrap_err().contains("no <head>"));
-        for no_end in ["<html><head><!-- </head> --><body>", "<html><head><title></head></title><body>"] {
-            assert!(insert_head_script(no_end, JS).unwrap_err().contains("no <head>"), "{no_end}");
+        assert!(insert_head_script("<p>a fragment</p>", JS)
+            .unwrap_err()
+            .contains("no <head>"));
+        for no_end in [
+            "<html><head><!-- </head> --><body>",
+            "<html><head><title></head></title><body>",
+        ] {
+            assert!(
+                insert_head_script(no_end, JS)
+                    .unwrap_err()
+                    .contains("no <head>"),
+                "{no_end}"
+            );
         }
     }
 
@@ -4584,14 +6196,26 @@ mod tests {
     fn head_script_single_pass_edge_cases() {
         const JS: &str = "{const u=\"/sw.js\";go(u)}";
         let tag = format!("<script>{JS}</script>");
-        let once = |html: &str| insert_head_script(html, JS).unwrap().unwrap_or_else(|| panic!("expected insertion: {html}"));
+        let once = |html: &str| {
+            insert_head_script(html, JS)
+                .unwrap()
+                .unwrap_or_else(|| panic!("expected insertion: {html}"))
+        };
 
         // </head> and <script>{JS}</script> inside every raw-text element (all 8 RAW_TEXT tags) are ignored
-        for raw in ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"] {
-            let html = format!("<html><head><{raw}>before </head> {tag} after</{raw}></head><body></body></html>");
+        for raw in [
+            "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+        ] {
+            let html = format!(
+                "<html><head><{raw}>before </head> {tag} after</{raw}></head><body></body></html>"
+            );
             let expected = format!("<html><head><{raw}>before </head> {tag} after</{raw}>{tag}</head><body></body></html>");
             assert_eq!(once(&html), expected, "raw-text <{raw}>");
-            assert_eq!(insert_head_script(&expected, JS), Ok(None), "idempotent raw-text <{raw}>");
+            assert_eq!(
+                insert_head_script(&expected, JS),
+                Ok(None),
+                "idempotent raw-text <{raw}>"
+            );
         }
 
         // Nested <template> and <noscript> inside <template> do not end <head> or swallow </template>
@@ -4604,7 +6228,11 @@ mod tests {
         // Self-closing comments <!--> and <!---> close immediately so the following </head> is real
         for comment in ["<!-->", "<!--->"] {
             let html = format!("<html><head>{comment}</head><body></body></html>");
-            assert_eq!(once(&html), format!("<html><head>{comment}{tag}</head><body></body></html>"), "{comment}");
+            assert_eq!(
+                once(&html),
+                format!("<html><head>{comment}{tag}</head><body></body></html>"),
+                "{comment}"
+            );
         }
 
         // Quoted and unquoted attributes containing </head> or >
@@ -4615,11 +6243,19 @@ mod tests {
             "<meta data-a=\"a>b</head>\">",
         ] {
             let html = format!("<html><head>{attr_tag}</head><body></body></html>");
-            assert_eq!(once(&html), format!("<html><head>{attr_tag}{tag}</head><body></body></html>"), "{attr_tag}");
+            assert_eq!(
+                once(&html),
+                format!("<html><head>{attr_tag}{tag}</head><body></body></html>"),
+                "{attr_tag}"
+            );
         }
 
         // <head> inside a comment, <template>, or <title> before the real <head> is skipped
-        for prefix in ["<!-- <head></head> -->", "<template><head></head></template>", "<title><head></head></title>"] {
+        for prefix in [
+            "<!-- <head></head> -->",
+            "<template><head></head></template>",
+            "<title><head></head></title>",
+        ] {
             let html = format!("<!doctype html><html>{prefix}<head><meta charset=\"utf-8\"></head><body></body></html>");
             assert_eq!(
                 once(&html),
@@ -4652,7 +6288,11 @@ mod tests {
             format!("<script type=\"application/json\">{JS}</script>"),
         ] {
             let html = format!("<html><head>{non_running}</head><body></body></html>");
-            assert_eq!(once(&html), format!("<html><head>{non_running}{tag}</head><body></body></html>"), "{non_running}");
+            assert_eq!(
+                once(&html),
+                format!("<html><head>{non_running}{tag}</head><body></body></html>"),
+                "{non_running}"
+            );
         }
 
         // Missing </head> still errors even when the registration script is present or <noscript> is unclosed
@@ -4661,7 +6301,11 @@ mod tests {
             "<html><head><noscript></head><body></body></html>".to_string(),
             "<html><head><template></head><body></body></html>".to_string(),
         ] {
-            assert_eq!(insert_head_script(&missing_close, JS), Err("the page has no <head>…</head>".into()), "{missing_close}");
+            assert_eq!(
+                insert_head_script(&missing_close, JS),
+                Err("the page has no <head>…</head>".into()),
+                "{missing_close}"
+            );
         }
 
         // Malformed inputs where the old two-reader scan disagreed and returned Err, while the single tokenizer
@@ -4679,36 +6323,87 @@ mod tests {
         ] {
             let expected = malformed.replace("</head>", &format!("{tag}</head>"));
             assert_eq!(once(malformed), expected, "malformed: {malformed}");
-            assert_eq!(insert_head_script(&expected, JS), Ok(None), "idempotent malformed: {malformed}");
+            assert_eq!(
+                insert_head_script(&expected, JS),
+                Ok(None),
+                "idempotent malformed: {malformed}"
+            );
         }
     }
 
     #[test]
     fn sitemap_lists_the_urls_escaped() {
-        let xml = sitemap_xml(&["https://example.com/".to_string(), "https://example.com/a?b=1&c=2".to_string()]);
+        let xml = sitemap_xml(&[
+            "https://example.com/".to_string(),
+            "https://example.com/a?b=1&c=2".to_string(),
+        ]);
         assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<url><loc>https://example.com/</loc></url>\n<url><loc>https://example.com/a?b=1&amp;c=2</loc></url>\n</urlset>\n");
     }
 
     /// A URL with a date has <lastmod>, one without has none, and a list with no date is the sitemap of before
     #[test]
     fn sitemap_writes_lastmod_only_for_a_url_with_a_date() {
-        let xml = sitemap_xml_dated(&[("https://example.com/a".to_string(), Some("2026-12-01".to_string())), ("https://example.com/b".to_string(), None), ("https://example.com/c".to_string(), Some("2026-12-01T09:30:00+09:00".to_string()))]);
+        let xml = sitemap_xml_dated(&[
+            (
+                "https://example.com/a".to_string(),
+                Some("2026-12-01".to_string()),
+            ),
+            ("https://example.com/b".to_string(), None),
+            (
+                "https://example.com/c".to_string(),
+                Some("2026-12-01T09:30:00+09:00".to_string()),
+            ),
+        ]);
         assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<url><loc>https://example.com/a</loc><lastmod>2026-12-01</lastmod></url>\n<url><loc>https://example.com/b</loc></url>\n<url><loc>https://example.com/c</loc><lastmod>2026-12-01T09:30:00+09:00</lastmod></url>\n</urlset>\n");
-        let urls = ["https://example.com/".to_string(), "https://example.com/a?b=1&c=2".to_string()];
-        assert_eq!(sitemap_xml_dated(&urls.iter().map(|u| (u.clone(), None)).collect::<Vec<_>>()), sitemap_xml(&urls));
+        let urls = [
+            "https://example.com/".to_string(),
+            "https://example.com/a?b=1&c=2".to_string(),
+        ];
+        assert_eq!(
+            sitemap_xml_dated(&urls.iter().map(|u| (u.clone(), None)).collect::<Vec<_>>()),
+            sitemap_xml(&urls)
+        );
     }
 
     /// Within both limits of one sitemap file, the one sitemap.xml of before; above either, an index and numbered files
     /// that hold every URL once, in the order given, each within both limits (#383)
     #[test]
     fn sitemap_files_split_by_count_and_by_bytes() {
-        let entries = |n: usize| (1..=n).map(|i| (format!("https://example.com/{i}"), (i % 2 == 0).then(|| "2026-12-01".to_string()))).collect::<Vec<_>>();
-        let names = |files: &[(String, String)]| files.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        let entries = |n: usize| {
+            (1..=n)
+                .map(|i| {
+                    (
+                        format!("https://example.com/{i}"),
+                        (i % 2 == 0).then(|| "2026-12-01".to_string()),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let names = |files: &[(String, String)]| {
+            files
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        };
         // The URLs of each numbered file, read back from the file
-        let urls_in = |xml: &str| xml.split("<loc>").skip(1).map(|rest| rest.split("</loc>").next().unwrap().to_string()).collect::<Vec<_>>();
-        let index_of = |n: usize| sitemap_index_xml(&(1..=n).map(|i| format!("https://example.com/sitemap-{i}.xml")).collect::<Vec<_>>());
+        let urls_in = |xml: &str| {
+            xml.split("<loc>")
+                .skip(1)
+                .map(|rest| rest.split("</loc>").next().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let index_of = |n: usize| {
+            sitemap_index_xml(
+                &(1..=n)
+                    .map(|i| format!("https://example.com/sitemap-{i}.xml"))
+                    .collect::<Vec<_>>(),
+            )
+        };
         // Checks a split: the index names exactly the files after it, each is within both limits, and the URLs are all there once, in order
-        let check = |files: &[(String, String)], all: &[(String, Option<String>)], max_urls: usize, max_bytes: usize| {
+        let check = |files: &[(String, String)],
+                     all: &[(String, Option<String>)],
+                     max_urls: usize,
+                     max_bytes: usize| {
             assert_eq!(files[0].0, "sitemap.xml");
             assert_eq!(files[0].1, index_of(files.len() - 1));
             let mut seen = Vec::new();
@@ -4716,77 +6411,179 @@ mod tests {
                 assert_eq!(name, &sitemap_part(i + 1));
                 assert!(xml.len() <= max_bytes, "{name}: {}", xml.len());
                 let urls = urls_in(xml);
-                assert!(!urls.is_empty() && urls.len() <= max_urls, "{name}: {}", urls.len());
-                assert_eq!(xml, &sitemap_xml_dated(&all[seen.len()..seen.len() + urls.len()]));
+                assert!(
+                    !urls.is_empty() && urls.len() <= max_urls,
+                    "{name}: {}",
+                    urls.len()
+                );
+                assert_eq!(
+                    xml,
+                    &sitemap_xml_dated(&all[seen.len()..seen.len() + urls.len()])
+                );
                 seen.extend(urls);
             }
-            assert_eq!(seen, all.iter().map(|(url, _)| url.clone()).collect::<Vec<_>>());
+            assert_eq!(
+                seen,
+                all.iter().map(|(url, _)| url.clone()).collect::<Vec<_>>()
+            );
         };
         // Within the limits: sitemap.xml as sitemap_xml_dated writes it, and nothing else. Exactly at either limit too
         for n in [1, 3] {
-            assert_eq!(sitemap_files_within("https://example.com", &entries(n), 3, usize::MAX), Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&entries(n)))]));
+            assert_eq!(
+                sitemap_files_within("https://example.com", &entries(n), 3, usize::MAX),
+                Ok(vec![(
+                    "sitemap.xml".to_string(),
+                    sitemap_xml_dated(&entries(n))
+                )])
+            );
         }
         let exact = sitemap_xml_dated(&entries(5)).len();
-        assert_eq!(sitemap_files_within("https://example.com", &entries(5), 100, exact), Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&entries(5)))]));
+        assert_eq!(
+            sitemap_files_within("https://example.com", &entries(5), 100, exact),
+            Ok(vec![(
+                "sitemap.xml".to_string(),
+                sitemap_xml_dated(&entries(5))
+            )])
+        );
         // One over the count: two files, the second with the URL that did not fit
-        let files = sitemap_files_within("https://example.com", &entries(4), 3, usize::MAX).unwrap();
-        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        let files =
+            sitemap_files_within("https://example.com", &entries(4), 3, usize::MAX).unwrap();
+        assert_eq!(
+            names(&files),
+            ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]
+        );
         assert_eq!(urls_in(&files[2].1), ["https://example.com/4"]);
         check(&files, &entries(4), 3, usize::MAX);
-        let files = sitemap_files_within("https://example.com", &entries(9), 3, usize::MAX).unwrap();
-        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml", "sitemap-3.xml"]);
+        let files =
+            sitemap_files_within("https://example.com", &entries(9), 3, usize::MAX).unwrap();
+        assert_eq!(
+            names(&files),
+            [
+                "sitemap.xml",
+                "sitemap-1.xml",
+                "sitemap-2.xml",
+                "sitemap-3.xml"
+            ]
+        );
         check(&files, &entries(9), 3, usize::MAX);
         // One byte over: split by the bytes, though the count is within its limit. A file exactly at the limit is kept whole
-        let files = sitemap_files_within("https://example.com", &entries(5), 100, exact - 1).unwrap();
-        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        let files =
+            sitemap_files_within("https://example.com", &entries(5), 100, exact - 1).unwrap();
+        assert_eq!(
+            names(&files),
+            ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]
+        );
         check(&files, &entries(5), 100, exact - 1);
         let first_four = sitemap_xml_dated(&entries(4)).len();
         assert_eq!(files[1].1.len(), first_four);
-        let files = sitemap_files_within("https://example.com", &entries(9), 100, first_four).unwrap();
+        let files =
+            sitemap_files_within("https://example.com", &entries(9), 100, first_four).unwrap();
         assert_eq!(files[1].1, sitemap_xml_dated(&entries(4)));
         check(&files, &entries(9), 100, first_four);
         // Both limits at once: whichever comes first ends a file
-        let files = sitemap_files_within("https://example.com", &entries(9), 5, first_four).unwrap();
-        assert_eq!(files[1..].iter().map(|(_, xml)| urls_in(xml).len()).collect::<Vec<_>>(), [4, 4, 1]);
+        let files =
+            sitemap_files_within("https://example.com", &entries(9), 5, first_four).unwrap();
+        assert_eq!(
+            files[1..]
+                .iter()
+                .map(|(_, xml)| urls_in(xml).len())
+                .collect::<Vec<_>>(),
+            [4, 4, 1]
+        );
         check(&files, &entries(9), 5, first_four);
-        let files = sitemap_files_within("https://example.com", &entries(9), 3, first_four).unwrap();
+        let files =
+            sitemap_files_within("https://example.com", &entries(9), 3, first_four).unwrap();
         assert!(files[1..].iter().all(|(_, xml)| urls_in(xml).len() == 3));
         check(&files, &entries(9), 3, first_four);
         // The bytes are those of the file as written: an escaped & is five bytes
         let long_path = "x".repeat(300);
-        let amp = vec![(format!("https://example.com/{long_path}?a=1&b=2"), None), (format!("https://example.com/{long_path}"), None)];
+        let amp = vec![
+            (format!("https://example.com/{long_path}?a=1&b=2"), None),
+            (format!("https://example.com/{long_path}"), None),
+        ];
         let whole = sitemap_xml_dated(&amp).len();
-        assert_eq!(sitemap_files_within("https://example.com", &amp, 100, whole).unwrap().len(), 1);
-        assert_eq!(sitemap_files_within("https://example.com", &amp, 100, whole - 1).unwrap().len(), 3);
+        assert_eq!(
+            sitemap_files_within("https://example.com", &amp, 100, whole)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            sitemap_files_within("https://example.com", &amp, 100, whole - 1)
+                .unwrap()
+                .len(),
+            3
+        );
         // One URL that alone makes a file larger than the limit, and an index beyond the limits, stop
         let alone = sitemap_xml_dated(&entries(1)).len();
-        let why = sitemap_files_within("https://example.com", &entries(3), 100, alone - 1).unwrap_err();
-        assert!(why.starts_with("sitemap.xml: the URL https://example.com/1 alone makes a sitemap file of"), "{why}");
-        assert!(sitemap_files_within("https://example.com", &entries(10), 2, usize::MAX).unwrap_err().contains("the sitemap index would name 5 sitemap files"));
+        let why =
+            sitemap_files_within("https://example.com", &entries(3), 100, alone - 1).unwrap_err();
+        assert!(
+            why.starts_with(
+                "sitemap.xml: the URL https://example.com/1 alone makes a sitemap file of"
+            ),
+            "{why}"
+        );
+        assert!(
+            sitemap_files_within("https://example.com", &entries(10), 2, usize::MAX)
+                .unwrap_err()
+                .contains("the sitemap index would name 5 sitemap files")
+        );
         assert!(sitemap_files_within("https://example.com", &entries(10), 5, usize::MAX).is_ok());
         let long = format!("https://{}.example", "a".repeat(5000));
         assert!(sitemap_files_within(&long, &entries(9), 3, 20_000).is_ok());
-        assert!(sitemap_files_within(&long, &entries(9), 3, 10_000).unwrap_err().contains("the sitemap index would name 3 sitemap files in"));
+        assert!(sitemap_files_within(&long, &entries(9), 3, 10_000)
+            .unwrap_err()
+            .contains("the sitemap index would name 3 sitemap files in"));
         // The real limits: 50,000 URLs, then the next file
         let many = entries(SITEMAP_MAX_URLS + 1);
-        assert_eq!(sitemap_files("https://example.com", &many[..SITEMAP_MAX_URLS]).unwrap().len(), 1);
+        assert_eq!(
+            sitemap_files("https://example.com", &many[..SITEMAP_MAX_URLS])
+                .unwrap()
+                .len(),
+            1
+        );
         let files = sitemap_files("https://example.com", &many).unwrap();
-        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        assert_eq!(
+            names(&files),
+            ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]
+        );
         check(&files, &many, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES);
         assert_eq!(urls_in(&files[1].1).len(), SITEMAP_MAX_URLS);
         assert_eq!(SITEMAP_MAX_BYTES, 25 * 1024 * 1024);
         // The real byte limit, 25 MiB, with fewer URLs than 50,000: long URLs make a second file, the first as full as
         // the limit lets it be
-        let long_urls = (1..=45_000).map(|i| (format!("https://example.com/{}/{i}", "p".repeat(600)), None)).collect::<Vec<_>>();
+        let long_urls = (1..=45_000)
+            .map(|i| (format!("https://example.com/{}/{i}", "p".repeat(600)), None))
+            .collect::<Vec<_>>();
         let files = sitemap_files("https://example.com", &long_urls).unwrap();
-        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        assert_eq!(
+            names(&files),
+            ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]
+        );
         check(&files, &long_urls, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES);
         let first = urls_in(&files[1].1).len();
-        assert!(files[1].1.len() <= SITEMAP_MAX_BYTES && files[1].1.len() + sitemap_xml(&[long_urls[first].0.clone()]).len() - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len() > SITEMAP_MAX_BYTES, "{}", files[1].1.len());
+        assert!(
+            files[1].1.len() <= SITEMAP_MAX_BYTES
+                && files[1].1.len() + sitemap_xml(&[long_urls[first].0.clone()]).len()
+                    - SITEMAP_URLSET_START.len()
+                    - SITEMAP_URLSET_END.len()
+                    > SITEMAP_MAX_BYTES,
+            "{}",
+            files[1].1.len()
+        );
         // Within 25 MiB, one file of the same URLs (as many as fit at the length of the longest)
-        let fit = (SITEMAP_MAX_BYTES - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len()) / (sitemap_xml(&[long_urls[44_999].0.clone()]).len() - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len());
+        let fit = (SITEMAP_MAX_BYTES - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len())
+            / (sitemap_xml(&[long_urls[44_999].0.clone()]).len()
+                - SITEMAP_URLSET_START.len()
+                - SITEMAP_URLSET_END.len());
         assert!(fit < first + 1 && fit > 40_000, "{fit} {first}");
-        assert_eq!(sitemap_files("https://example.com", &long_urls[..fit]).unwrap().len(), 1);
+        assert_eq!(
+            sitemap_files("https://example.com", &long_urls[..fit])
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     /// `escaped_xml_len` and `sitemap_url_len` match the exact UTF-8 byte length written by `escape_xml` and `sitemap_url`
@@ -4806,12 +6603,21 @@ mod tests {
                 assert_eq!(escaped_xml_len(s, apos), out.len(), "s={s:?} apos={apos:?}");
             }
         }
-        let dates = [None, Some("2026-12-01"), Some("2026-12-01T09:30:00+09:00"), Some("2026&<>\"'")];
+        let dates = [
+            None,
+            Some("2026-12-01"),
+            Some("2026-12-01T09:30:00+09:00"),
+            Some("2026&<>\"'"),
+        ];
         for url in samples {
             for modified in dates {
                 let mut out = String::new();
                 sitemap_url(url, modified, &mut out);
-                assert_eq!(sitemap_url_len(url, modified), out.len(), "url={url:?} modified={modified:?}");
+                assert_eq!(
+                    sitemap_url_len(url, modified),
+                    out.len(),
+                    "url={url:?} modified={modified:?}"
+                );
             }
         }
     }
@@ -4821,9 +6627,16 @@ mod tests {
     fn sitemap_files_edge_cases_and_exact_errors() {
         let wrapper = SITEMAP_URLSET_START.len() + SITEMAP_URLSET_END.len();
         // Empty input: fits when wrapper <= max_bytes (even with max_urls == 0), errors when wrapper > max_bytes
-        assert_eq!(sitemap_files("https://example.com", &[]), Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&[]))]));
-        assert_eq!(sitemap_files_within("https://example.com", &[], 0, wrapper), Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&[]))]));
-        let empty_err = sitemap_files_within("https://example.com", &[], 10, wrapper - 1).unwrap_err();
+        assert_eq!(
+            sitemap_files("https://example.com", &[]),
+            Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&[]))])
+        );
+        assert_eq!(
+            sitemap_files_within("https://example.com", &[], 0, wrapper),
+            Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&[]))])
+        );
+        let empty_err =
+            sitemap_files_within("https://example.com", &[], 10, wrapper - 1).unwrap_err();
         let one_index = sitemap_index_xml(&["https://example.com/sitemap-1.xml".to_string()]);
         assert_eq!(
             empty_err,
@@ -4831,26 +6644,41 @@ mod tests {
         );
         // Non-empty input with max_urls == 0 errors on the index count, or on the single URL first if it exceeds max_bytes
         let mixed = vec![
-            ("https://example.com/日本語?a=1&b='2'".to_string(), Some("2026-12-01".to_string())),
+            (
+                "https://example.com/日本語?a=1&b='2'".to_string(),
+                Some("2026-12-01".to_string()),
+            ),
             ("https://example.com/café/🚀".to_string(), None),
-            ("https://example.com/c?x=<y>&z=\"w\"".to_string(), Some("2026-12-01T09:30:00Z".to_string())),
+            (
+                "https://example.com/c?x=<y>&z=\"w\"".to_string(),
+                Some("2026-12-01T09:30:00Z".to_string()),
+            ),
         ];
-        let zero_err = sitemap_files_within("https://example.com", &mixed[..1], 0, usize::MAX).unwrap_err();
-        let two_index = sitemap_index_xml(&["https://example.com/sitemap-1.xml".to_string(), "https://example.com/sitemap-2.xml".to_string()]);
+        let zero_err =
+            sitemap_files_within("https://example.com", &mixed[..1], 0, usize::MAX).unwrap_err();
+        let two_index = sitemap_index_xml(&[
+            "https://example.com/sitemap-1.xml".to_string(),
+            "https://example.com/sitemap-2.xml".to_string(),
+        ]);
         assert_eq!(
             zero_err,
             format!("sitemap.xml: the sitemap index would name 2 sitemap files in {} bytes, and an index may name at most 0 in {} bytes", two_index.len(), usize::MAX)
         );
         let first_len = sitemap_xml_dated(&mixed[..1]).len();
-        let single_err = sitemap_files_within("https://example.com", &mixed, 0, first_len - 1).unwrap_err();
+        let single_err =
+            sitemap_files_within("https://example.com", &mixed, 0, first_len - 1).unwrap_err();
         assert_eq!(
             single_err,
             format!("sitemap.xml: the URL {} alone makes a sitemap file of {first_len} bytes, and one sitemap file may have at most {}", mixed[0].0, first_len - 1)
         );
         // Exact max_bytes and max_urls splits with XML escaping and multi-byte UTF-8
         let all_len = sitemap_xml_dated(&mixed).len();
-        assert_eq!(sitemap_files_within("https://example.com", &mixed, 3, all_len), Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&mixed))]));
-        let split_bytes = sitemap_files_within("https://example.com", &mixed, 10, all_len - 1).unwrap();
+        assert_eq!(
+            sitemap_files_within("https://example.com", &mixed, 3, all_len),
+            Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&mixed))])
+        );
+        let split_bytes =
+            sitemap_files_within("https://example.com", &mixed, 10, all_len - 1).unwrap();
         assert_eq!(
             split_bytes,
             vec![
@@ -4871,40 +6699,100 @@ mod tests {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<sitemap><loc>https://example.com/sitemap-1.xml</loc></sitemap>\n<sitemap><loc>https://example.com/sitemap-2.xml</loc></sitemap>\n</sitemapindex>\n"
         );
         assert!(sitemap_index_xml(&[]).starts_with(SITEMAP_INDEX_START));
-        assert_eq!((sitemap_part(1), sitemap_part(12)), ("sitemap-1.xml".to_string(), "sitemap-12.xml".to_string()));
-        for part in ["sitemap-1.xml", "sitemap-9.xml", "sitemap-10.xml", "sitemap-123.xml"] {
+        assert_eq!(
+            (sitemap_part(1), sitemap_part(12)),
+            ("sitemap-1.xml".to_string(), "sitemap-12.xml".to_string())
+        );
+        for part in [
+            "sitemap-1.xml",
+            "sitemap-9.xml",
+            "sitemap-10.xml",
+            "sitemap-123.xml",
+        ] {
             assert!(is_sitemap_part(part), "{part}");
         }
-        for other in ["sitemap.xml", "sitemap-0.xml", "sitemap-01.xml", "sitemap-.xml", "sitemap-a.xml", "sitemap-1.xml.html", "a/sitemap-1.xml", "sitemap-1.XML", "sitemap-1-2.xml"] {
+        for other in [
+            "sitemap.xml",
+            "sitemap-0.xml",
+            "sitemap-01.xml",
+            "sitemap-.xml",
+            "sitemap-a.xml",
+            "sitemap-1.xml.html",
+            "a/sitemap-1.xml",
+            "sitemap-1.XML",
+            "sitemap-1-2.xml",
+        ] {
             assert!(!is_sitemap_part(other), "{other}");
         }
     }
 
     /// Every form of date `sitemap_lastmod` accepts (also given to the schema check below)
-    const LASTMOD_ACCEPTED: [&str; 9] = ["2026-12-01", "2024-02-29", "2000-02-29", "0001-01-01", "2026-12-01T09:30:00Z", "2026-12-01T23:59:59.123+09:00", "2026-12-01T00:00:00-05:30", "2026-12-01T00:00:00+14:00", "2026-12-01T12:00:00-14:00"];
+    const LASTMOD_ACCEPTED: [&str; 9] = [
+        "2026-12-01",
+        "2024-02-29",
+        "2000-02-29",
+        "0001-01-01",
+        "2026-12-01T09:30:00Z",
+        "2026-12-01T23:59:59.123+09:00",
+        "2026-12-01T00:00:00-05:30",
+        "2026-12-01T00:00:00+14:00",
+        "2026-12-01T12:00:00-14:00",
+    ];
 
     /// A sitemap with every accepted form of date is valid against the sitemap schema, and the forms refused for the
     /// schema's sake are not. Runs when HERMET_SITEMAP_XSD names the schema file (CI gives it the copy
     /// in this repository, .github/schemas/sitemap-0.9/sitemap.xsd); needs xmllint.
     #[test]
     fn a_sitemap_with_dates_is_valid_against_the_sitemap_schema() {
-        let Ok(xsd) = std::env::var("HERMET_SITEMAP_XSD") else { return };
-        let dir = std::env::temp_dir().join(format!("hermet-sitemap-schema-{}", std::process::id()));
+        let Ok(xsd) = std::env::var("HERMET_SITEMAP_XSD") else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("hermet-sitemap-schema-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let validate = |name: &str, xml: &str| {
             let file = dir.join(name);
             std::fs::write(&file, xml).unwrap();
-            let run = std::process::Command::new("xmllint").arg("--noout").arg("--schema").arg(&xsd).arg(&file).output().expect("xmllint runs");
-            (run.status.success(), String::from_utf8_lossy(&run.stderr).into_owned())
+            let run = std::process::Command::new("xmllint")
+                .arg("--noout")
+                .arg("--schema")
+                .arg(&xsd)
+                .arg(&file)
+                .output()
+                .expect("xmllint runs");
+            (
+                run.status.success(),
+                String::from_utf8_lossy(&run.stderr).into_owned(),
+            )
         };
-        let mut urls: Vec<(String, Option<String>)> = LASTMOD_ACCEPTED.iter().enumerate().map(|(i, date)| (format!("https://example.com/{i}?a=1&b=2"), Some(date.to_string()))).collect();
+        let mut urls: Vec<(String, Option<String>)> = LASTMOD_ACCEPTED
+            .iter()
+            .enumerate()
+            .map(|(i, date)| {
+                (
+                    format!("https://example.com/{i}?a=1&b=2"),
+                    Some(date.to_string()),
+                )
+            })
+            .collect();
         urls.push(("https://example.com/undated".to_string(), None));
         let (valid, said) = validate("accepted.xml", &sitemap_xml_dated(&urls));
         assert!(valid, "{said}");
         // The schema is the one deciding: a form sitemap_lastmod refuses for its sake does not validate when written
-        for refused in ["2026-12-01T09:30Z", "2026-12-01T09:30:00+15:00", "0000-01-01", "2026-02-30"] {
+        for refused in [
+            "2026-12-01T09:30Z",
+            "2026-12-01T09:30:00+15:00",
+            "0000-01-01",
+            "2026-02-30",
+        ] {
             assert!(sitemap_lastmod(refused).is_err(), "{refused}");
-            let (valid, said) = validate("refused.xml", &sitemap_xml_dated(&[("https://example.com/".to_string(), Some(refused.to_string()))]));
+            let (valid, said) = validate(
+                "refused.xml",
+                &sitemap_xml_dated(&[(
+                    "https://example.com/".to_string(),
+                    Some(refused.to_string()),
+                )]),
+            );
             assert!(!valid && said.contains("lastmod"), "{refused}: {said}");
         }
         std::fs::remove_dir_all(&dir).ok();
@@ -4943,16 +6831,29 @@ mod tests {
             ("2026-12-01T09:30:00.Z", "no digit follows the point"),
             ("2026-12-01T09:30:00", "a time needs its time zone"),
             ("2026-12-01T09:30", "the time has no seconds"),
-            ("2026-12-01T09:30:00+0900", "the time zone is not Z or an offset"),
+            (
+                "2026-12-01T09:30:00+0900",
+                "the time zone is not Z or an offset",
+            ),
             ("2026-12-01T09:30:00+24:00", "an offset is at most 14:00"),
-            ("2026-12-01T09:30:00z", "the time zone is not Z or an offset"),
-            ("2026-12-01T09:30:00Z</lastmod>", "the time zone is not Z or an offset"),
+            (
+                "2026-12-01T09:30:00z",
+                "the time zone is not Z or an offset",
+            ),
+            (
+                "2026-12-01T09:30:00Z</lastmod>",
+                "the time zone is not Z or an offset",
+            ),
             ("2026-12-01\n", "after the date comes T"),
             ("２０２６-12-01", "does not start with a date"),
             ("Tuesday", "does not start with a date"),
         ] {
             let got = sitemap_lastmod(wrong).unwrap_err();
-            assert!(got.contains(why) && got.starts_with(&format!("{wrong:?} is not a date for <lastmod>")), "{wrong}: {got}");
+            assert!(
+                got.contains(why)
+                    && got.starts_with(&format!("{wrong:?} is not a date for <lastmod>")),
+                "{wrong}: {got}"
+            );
         }
     }
 
@@ -4988,7 +6889,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn line_numbers_after_scripts_point_at_the_file() {
         use super::{extract_scripts_mapped, parse_template};
@@ -4997,7 +6897,12 @@ mod tests {
         let e = extract_scripts_mapped(src);
         let err = parse_template(&e.html).unwrap_err();
         let want = src.lines().position(|l| l.contains("<noscript>")).unwrap() + 1;
-        assert_eq!(e.original_line(err.line), want, "line after stripping {}", err.line);
+        assert_eq!(
+            e.original_line(err.line),
+            want,
+            "line after stripping {}",
+            err.line
+        );
         // Lines before the script stay the same
         assert_eq!(e.original_line(1), 1);
         // With no script, lines stay the same
@@ -5009,31 +6914,57 @@ mod tests {
     fn script_text_inside_attribute_values_is_not_a_script() {
         use super::extract_scripts;
         // <script> and <template> inside attribute values are text to an HTML parser (2026-11-18, the same pattern as the CSS review feedback)
-        let (html, scripts) = extract_scripts("<p title=\"<script>alert(1)</script>\">x</p><script>real()</script>");
+        let (html, scripts) =
+            extract_scripts("<p title=\"<script>alert(1)</script>\">x</p><script>real()</script>");
         assert_eq!(scripts, vec!["real()".to_string()]);
-        assert!(html.contains("title=\"<script>alert(1)</script>\""), "{html}");
+        assert!(
+            html.contains("title=\"<script>alert(1)</script>\""),
+            "{html}"
+        );
         let (_, scripts) = extract_scripts("<p title='<template>'></p><script>a()</script>");
-        assert_eq!(scripts, vec!["a()".to_string()], "<template> in an attribute value does not change the depth");
+        assert_eq!(
+            scripts,
+            vec!["a()".to_string()],
+            "<template> in an attribute value does not change the depth"
+        );
     }
 
     #[test]
     fn tags_are_read_like_html() {
         use super::{check_comments, check_scripts, extract_scripts, scope_file};
         // A ' inside an unquoted value is an ordinary character. The <style> and <script> after it are read (2026-11-18, fixed after review feedback)
-        let s = scope_file("pages/A.html", "<img alt=Bob's><style>.a{color:red}</style><p class=\"a\">").unwrap();
-        assert!(s.css.contains("color:red") && !s.html.contains("<style"), "{s:?}");
-        assert_eq!(extract_scripts("<img alt=Bob's><script>customElements.define()</script>").1, vec!["customElements.define()".to_string()]);
+        let s = scope_file(
+            "pages/A.html",
+            "<img alt=Bob's><style>.a{color:red}</style><p class=\"a\">",
+        )
+        .unwrap();
+        assert!(
+            s.css.contains("color:red") && !s.html.contains("<style"),
+            "{s:?}"
+        );
+        assert_eq!(
+            extract_scripts("<img alt=Bob's><script>customElements.define()</script>").1,
+            vec!["customElements.define()".to_string()]
+        );
         // <template>, <script>, and <!-- inside attribute values are text for the checks too
         assert!(check_scripts("<p title='<template>'></p><script>a()</script>").is_ok());
         assert!(check_scripts("<p title=\"<script>\"></p>").is_ok());
         assert!(check_comments("<p title=\"<!--\"></p>").is_ok());
         // Names run to their boundary: <script-loader> and <template-row> are not <script> and <template>
-        assert_eq!(extract_scripts("<script-loader>hi</script-loader>").1, Vec::<String>::new());
+        assert_eq!(
+            extract_scripts("<script-loader>hi</script-loader>").1,
+            Vec::<String>::new()
+        );
         assert!(check_scripts("<template-row><script>a()</script></template-row>").is_ok());
-        assert_eq!(extract_scripts("<template-row><script>a()</script></template-row>").1, vec!["a()".to_string()]);
+        assert_eq!(
+            extract_scripts("<template-row><script>a()</script></template-row>").1,
+            vec!["a()".to_string()]
+        );
         // For a script inside a real template, both behave the same (the check rejects it, extraction does not take it)
         assert!(check_scripts("<template><script>a()</script></template>").is_err());
-        assert!(extract_scripts("<template><script>a()</script></template>").1.is_empty());
+        assert!(extract_scripts("<template><script>a()</script></template>")
+            .1
+            .is_empty());
     }
 
     #[test]
@@ -5041,7 +6972,10 @@ mod tests {
         // Text in the body or in comments is not picked up; single-quoted, uppercase, and unquoted attributes are (what a browser's [data-island="…"] matches)
         let html = "<p>body text that says data-island=\"cart\"</p><!-- <div data-island=\"c\"> --><div data-island='a'></div><div DATA-ISLAND=\"b\"></div><div class=\"x\" data-island=d></div>";
         assert_eq!(data_islands(html), vec!["a", "b", "d"]);
-        assert_eq!(data_islands("<div title=\" data-island=&quot;x&quot;\" data-island=\"y\"></div>"), vec!["y"]);
+        assert_eq!(
+            data_islands("<div title=\" data-island=&quot;x&quot;\" data-island=\"y\"></div>"),
+            vec!["y"]
+        );
     }
 
     #[test]
@@ -5060,8 +6994,15 @@ mod tests {
         }
         // Interpolation inside uses attribute escaping (Markup and TrustedHtml are rejected by type)
         assert_eq!(
-            parse_template("<title>{t} | shop</title><textarea name=\"m\">{body}</textarea>").unwrap(),
-            vec![Part::Lit("<title>".into()), Part::Attr("t".into()), Part::Lit(" | shop</title><textarea name=\"m\">".into()), Part::Attr("body".into()), Part::Lit("</textarea>".into())]
+            parse_template("<title>{t} | shop</title><textarea name=\"m\">{body}</textarea>")
+                .unwrap(),
+            vec![
+                Part::Lit("<title>".into()),
+                Part::Attr("t".into()),
+                Part::Lit(" | shop</title><textarea name=\"m\">".into()),
+                Part::Attr("body".into()),
+                Part::Lit("</textarea>".into())
+            ]
         );
         assert!(parse_template("<title>a &amp; b</title>").is_ok());
     }
@@ -5087,11 +7028,16 @@ mod tests {
     #[test]
     fn data_island_attribute_form() {
         assert!(parse_template("<div data-island=\"cart\">…</div>").is_ok());
-        for bad in ["<div data-island='cart'></div>", "<div DATA-ISLAND=\"cart\"></div>", "<div data-island=\"{name}\"></div>", "<div data-island=cart></div>", "<div data-island=\"\"></div>"] {
+        for bad in [
+            "<div data-island='cart'></div>",
+            "<div DATA-ISLAND=\"cart\"></div>",
+            "<div data-island=\"{name}\"></div>",
+            "<div data-island=cart></div>",
+            "<div data-island=\"\"></div>",
+        ] {
             assert!(parse_template(bad).is_err(), "{bad}");
         }
     }
-
 
     #[test]
     fn head_placement() {
@@ -5105,7 +7051,9 @@ mod tests {
         assert!(ok("<head><template id=\"t\"><header>Logo</header></template><script>HP</script></head><body></body>").is_ok());
         // </head> inside an attribute value is not an end tag
         assert!(ok("<head><meta name=\"description\" content=\"explaining </head> in HTML\"><script>HP</script></head><body></body>").is_ok());
-        assert!(ok("<head><meta content='<template>'><script>HP</script></head><body></body>").is_ok());
+        assert!(
+            ok("<head><meta content='<template>'><script>HP</script></head><body></body>").is_ok()
+        );
         // Tags inside comments are not counted (a template that kept an old <head> in a comment)
         assert!(ok("<!-- <head><title>old</title></head> --><head><!-- </head> --><script>HP</script></head><body></body>").is_ok());
         for (bad, why) in [
@@ -5132,40 +7080,81 @@ mod tests {
     #[test]
     fn shared_renderer_html_checks() {
         let head = "<script>HP</script>";
-        let page = |head_part: &str, body: &str| format!("<!doctype html><html><head>{head_part}</head><body>{body}</body></html>");
+        let page = |head_part: &str, body: &str| {
+            format!("<!doctype html><html><head>{head_part}</head><body>{body}</body></html>")
+        };
         // What is returned stops just before the last </body>
-        assert_eq!(check_rendered_html(&page(head, "<p>x</p>"), &[], head), Ok("<!doctype html><html><head><script>HP</script></head><body><p>x</p>"));
+        assert_eq!(
+            check_rendered_html(&page(head, "<p>x</p>"), &[], head),
+            Ok("<!doctype html><html><head><script>HP</script></head><body><p>x</p>")
+        );
         // Even a page with 0 Server Islands checks {hermet:head} if there is JS (before, only pages with registered Islands were checked)
         let e = check_rendered_html(&page("", "<p>x</p>"), &[], head).unwrap_err();
         assert!(e.contains("{hermet:head}"), "{e}");
         // Anything after </body> is not sent, so it is not counted
         let after = format!("<!doctype html><html><head></head><body><p>x</p></body>{head}</html>");
         assert!(check_rendered_html(&after, &[], head).is_err());
-        let placeholder_after = format!("<!doctype html><html><head>{head}</head><body></body><div data-island=\"cart\"></div>");
-        assert!(check_rendered_html(&placeholder_after, &["cart"], head).unwrap_err().contains("placeholder"));
+        let placeholder_after = format!(
+            "<!doctype html><html><head>{head}</head><body></body><div data-island=\"cart\"></div>"
+        );
+        assert!(check_rendered_html(&placeholder_after, &["cart"], head)
+            .unwrap_err()
+            .contains("placeholder"));
         // Placeholders and registrations
-        assert!(check_rendered_html(&page(head, "<div data-island=\"cart\"></div>"), &["cart"], head).is_ok());
-        assert!(check_rendered_html(&page(head, "<div data-island=\"cart\"></div>"), &[], head).is_err());
+        assert!(check_rendered_html(
+            &page(head, "<div data-island=\"cart\"></div>"),
+            &["cart"],
+            head
+        )
+        .is_ok());
+        assert!(
+            check_rendered_html(&page(head, "<div data-island=\"cart\"></div>"), &[], head)
+                .is_err()
+        );
         // A site without JS (empty head) does not require {hermet:head}
         assert!(check_rendered_html(&page("", "<p>x</p>"), &[], "").is_ok());
         // Placeholders inside <template> are not counted (querySelector does not search there, so no fragment arrives). If registered, it is "missing placeholder"
-        let in_template = page(head, "<template><div data-island=\"cart\"></div></template>");
-        assert!(check_rendered_html(&in_template, &["cart"], head).unwrap_err().contains("placeholder"));
+        let in_template = page(
+            head,
+            "<template><div data-island=\"cart\"></div></template>",
+        );
+        assert!(check_rendered_html(&in_template, &["cart"], head)
+            .unwrap_err()
+            .contains("placeholder"));
         assert!(check_rendered_html(&in_template, &[], head).is_ok());
         let in_shadow = page(head, "<x-box><template shadowrootmode=\"open\"><div data-island=\"cart\"></div></template></x-box>");
         assert!(check_rendered_html(&in_shadow, &["cart"], head).is_err());
         // Placeholders after a closed nested <template> are counted
-        assert!(check_rendered_html(&page(head, "<template><template></template></template><div data-island=\"cart\"></div>"), &["cart"], head).is_ok());
+        assert!(check_rendered_html(
+            &page(
+                head,
+                "<template><template></template></template><div data-island=\"cart\"></div>"
+            ),
+            &["cart"],
+            head
+        )
+        .is_ok());
         // On a page that omits </body>, do not cut at the text </body> inside an attribute value
-        let attr_body = format!("<html><head>{head}</head><body><a title=\"</body>\" href=\"/x\">x</a>");
-        assert_eq!(check_rendered_html(&attr_body, &[], head), Ok(attr_body.as_str()));
+        let attr_body =
+            format!("<html><head>{head}</head><body><a title=\"</body>\" href=\"/x\">x</a>");
+        assert_eq!(
+            check_rendered_html(&attr_body, &[], head),
+            Ok(attr_body.as_str())
+        );
         // The last </body> is cut even in uppercase or with whitespace. Do not cut at the text </body> inside <style>
         let upper = format!("<html><head>{head}</head><body><p>x</p></BODY ></html>");
-        assert_eq!(check_rendered_html(&upper, &[], head), Ok(&upper[..upper.find("</BODY").unwrap()]));
-        let in_style = format!("<html><head>{head}<style>p::after{{content:\"</body>\"}}</style></head><body><p>x</p>");
-        assert_eq!(check_rendered_html(&in_style, &[], head), Ok(in_style.as_str()));
+        assert_eq!(
+            check_rendered_html(&upper, &[], head),
+            Ok(&upper[..upper.find("</BODY").unwrap()])
+        );
+        let in_style = format!(
+            "<html><head>{head}<style>p::after{{content:\"</body>\"}}</style></head><body><p>x</p>"
+        );
+        assert_eq!(
+            check_rendered_html(&in_style, &[], head),
+            Ok(in_style.as_str())
+        );
     }
-
 
     #[test]
     fn data_islands_skip_style_and_script() {
@@ -5187,11 +7176,30 @@ mod tests {
     /// What counts as a placeholder (the rule the README gives): a lowercase name between braces and nothing else
     #[test]
     fn a_placeholder_is_a_lowercase_name_between_braces() {
-        for (text, inner) in [("{title}", "title"), ("{item_count}", "item_count"), ("{_x}", "_x"), ("{a1}", "a1"), ("{hermet:head}", "hermet:head")] {
+        for (text, inner) in [
+            ("{title}", "title"),
+            ("{item_count}", "item_count"),
+            ("{_x}", "_x"),
+            ("{a1}", "a1"),
+            ("{hermet:head}", "hermet:head"),
+        ] {
             assert_eq!(placeholder(text, 0), Some((inner, text.len())), "{text}");
         }
         // Left as text: empty, spaces, an uppercase letter, a leading digit, other characters, no closing brace, a brace escaped as a character reference
-        for text in ["{}", "{ message }", "{message }", "{Load}", "{loadPage}", "{1st}", "{a-b}", "{a.b}", "{a:b}", "{load", "App {", "&#123;load}"] {
+        for text in [
+            "{}",
+            "{ message }",
+            "{message }",
+            "{Load}",
+            "{loadPage}",
+            "{1st}",
+            "{a-b}",
+            "{a.b}",
+            "{a:b}",
+            "{load",
+            "App {",
+            "&#123;load}",
+        ] {
             assert!(!has_placeholder(text), "{text}");
         }
         // The closing brace needs no escape, and a placeholder later in the same text is still one
@@ -5200,15 +7208,55 @@ mod tests {
 
     #[test]
     fn fixed_files_kinds_and_names() {
-        for (rel, kind) in [("favicon.ico", FixedKind::Image), ("icons/app-192.png", FixedKind::Image), ("og.jpg", FixedKind::Image), ("favicon.svg", FixedKind::Image), ("app.webmanifest", FixedKind::Manifest), ("robots.txt", FixedKind::Text), (".well-known/security.txt", FixedKind::Text), ("sitemap.xml", FixedKind::Xml)] {
+        for (rel, kind) in [
+            ("favicon.ico", FixedKind::Image),
+            ("icons/app-192.png", FixedKind::Image),
+            ("og.jpg", FixedKind::Image),
+            ("favicon.svg", FixedKind::Image),
+            ("app.webmanifest", FixedKind::Manifest),
+            ("robots.txt", FixedKind::Text),
+            (".well-known/security.txt", FixedKind::Text),
+            ("sitemap.xml", FixedKind::Xml),
+        ] {
             assert_eq!(fixed_kind(rel), Some(kind), "{rel}");
             assert!(fixed_rel_ok(rel), "{rel}");
         }
         // Not served from public/: documents and code, files without an extension (the rule files of Static Assets), fonts, uppercase extensions
-        for rel in ["index.html", "sw.js", "site.css", "data.json", "_headers", "_redirects", "_worker.js", "font.woff2", "FAVICON.ICO", "a.SVG", "page.xhtml", "a.svgz"] {
+        for rel in [
+            "index.html",
+            "sw.js",
+            "site.css",
+            "data.json",
+            "_headers",
+            "_redirects",
+            "_worker.js",
+            "font.woff2",
+            "FAVICON.ICO",
+            "a.SVG",
+            "page.xhtml",
+            "a.svgz",
+        ] {
             assert_eq!(fixed_kind(rel), None, "{rel}");
         }
-        for rel in ["", "assets/a.png", "static/a.png", "__hermet/a.txt", ".hidden.txt", ".git/a.txt", "a/.well-known/b.txt", ".well-known", ".well-known/", ".well-known/.x.txt", "a b.png", "a//b.png", "../a.png", "/a.png", "_worker.js/a.png", "_worker.js.png", "_worker.jsx/a.txt"] {
+        for rel in [
+            "",
+            "assets/a.png",
+            "static/a.png",
+            "__hermet/a.txt",
+            ".hidden.txt",
+            ".git/a.txt",
+            "a/.well-known/b.txt",
+            ".well-known",
+            ".well-known/",
+            ".well-known/.x.txt",
+            "a b.png",
+            "a//b.png",
+            "../a.png",
+            "/a.png",
+            "_worker.js/a.png",
+            "_worker.js.png",
+            "_worker.jsx/a.txt",
+        ] {
             assert!(!fixed_rel_ok(rel), "{rel}");
         }
     }
@@ -5222,24 +7270,53 @@ mod tests {
         let parts = parse_template(r#"<p class="a {kind}">{name}</p>"#).unwrap();
         assert_eq!(
             parts,
-            vec![lit(r#"<p class="a "#), Part::Attr("kind".into()), lit(r#"">"#), Part::Text("name".into()), lit("</p>")]
+            vec![
+                lit(r#"<p class="a "#),
+                Part::Attr("kind".into()),
+                lit(r#"">"#),
+                Part::Text("name".into()),
+                lit("</p>")
+            ]
         );
     }
 
     #[test]
     fn url_attr_takes_whole_value() {
         let parts = parse_template(r#"<a href="{back}">x</a>"#).unwrap();
-        assert_eq!(parts, vec![lit(r#"<a href=""#), Part::Url("back".into()), lit(r#"">x</a>"#)]);
+        assert_eq!(
+            parts,
+            vec![
+                lit(r#"<a href=""#),
+                Part::Url("back".into()),
+                lit(r#"">x</a>"#)
+            ]
+        );
         assert!(parse_template(r#"<a href="/p/{id}">x</a>"#).is_err());
-        assert_eq!(parse_template(r#"<a href="/fixed">x</a>"#).unwrap(), vec![lit(r#"<a href="/fixed">x</a>"#)]);
+        assert_eq!(
+            parse_template(r#"<a href="/fixed">x</a>"#).unwrap(),
+            vec![lit(r#"<a href="/fixed">x</a>"#)]
+        );
     }
 
     /// The URL of each candidate of a srcset is one {field}; the descriptors are text (#242)
     #[test]
     fn srcset_takes_one_field_for_each_candidate() {
         let url = |f: &str| Part::SrcsetUrl(f.into());
-        let (parts, offsets) = parse_template_with_offsets(r#"<img src="{a}" srcset="{a} 1x, {b} 2x" alt="">"#).unwrap();
-        assert_eq!(parts, vec![lit(r#"<img src=""#), Part::Url("a".into()), lit(r#"" srcset=""#), url("a"), lit(" 1x, "), url("b"), lit(r#" 2x" alt="">"#)]);
+        let (parts, offsets) =
+            parse_template_with_offsets(r#"<img src="{a}" srcset="{a} 1x, {b} 2x" alt="">"#)
+                .unwrap();
+        assert_eq!(
+            parts,
+            vec![
+                lit(r#"<img src=""#),
+                Part::Url("a".into()),
+                lit(r#"" srcset=""#),
+                url("a"),
+                lit(" 1x, "),
+                url("b"),
+                lit(r#" 2x" alt="">"#)
+            ]
+        );
         assert_eq!(offsets, [10, 23, 31]);
         for (ok, count) in [
             ("{a}", 1),
@@ -5248,15 +7325,29 @@ mod tests {
             ("{a} 1x,{b} 1.5x,{c} 3x", 3),
             ("\n  {a} 640w,\n  {b} 1280w\n", 2),
         ] {
-            for template in [format!("<img srcset=\"{ok}\">"), format!("<picture><SOURCE SRCSET='{ok}'><img src=\"/a.png\"></picture>")] {
-                let parts = parse_template(&template).unwrap_or_else(|e| panic!("{template}: {}", e.msg));
-                assert_eq!(parts.iter().filter(|part| matches!(part, Part::SrcsetUrl(_))).count(), count, "{template}");
+            for template in [
+                format!("<img srcset=\"{ok}\">"),
+                format!("<picture><SOURCE SRCSET='{ok}'><img src=\"/a.png\"></picture>"),
+            ] {
+                let parts =
+                    parse_template(&template).unwrap_or_else(|e| panic!("{template}: {}", e.msg));
+                assert_eq!(
+                    parts
+                        .iter()
+                        .filter(|part| matches!(part, Part::SrcsetUrl(_)))
+                        .count(),
+                    count,
+                    "{template}"
+                );
                 // The text around the fields stays as it was written
-                let back: String = parts.iter().map(|part| match part {
-                    Part::Lit(s) => s.clone(),
-                    Part::SrcsetUrl(f) => format!("{{{f}}}"),
-                    other => panic!("{other:?}"),
-                }).collect();
+                let back: String = parts
+                    .iter()
+                    .map(|part| match part {
+                        Part::Lit(s) => s.clone(),
+                        Part::SrcsetUrl(f) => format!("{{{f}}}"),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
                 assert_eq!(back, template);
             }
         }
@@ -5271,7 +7362,10 @@ mod tests {
             ("{a}.png 1x", "write a space between {a}"),
             ("{a}{b} 1x", "write a space between {a}"),
             ("{a}1x", "write a space between {a}"),
-            ("{hermet:head} 1x", "{hermet:head} is written only in <head>"),
+            (
+                "{hermet:head} 1x",
+                "{hermet:head} is written only in <head>",
+            ),
             // The browser would read "a.png,b.png" as one URL
             ("{a},{b} 2x", "write a space after the comma"),
             // The descriptor is text: a width or a density, above 0
@@ -5302,9 +7396,18 @@ mod tests {
             assert!(found.msg.contains(why), "{bad}: {}", found.msg);
         }
         // The line of the candidate, in a list on several lines
-        assert_eq!(parse_template("<img\n srcset=\"{a} 1x,\n {b} 1x\">").unwrap_err().line, 3);
+        assert_eq!(
+            parse_template("<img\n srcset=\"{a} 1x,\n {b} 1x\">")
+                .unwrap_err()
+                .line,
+            3
+        );
         // Only <img> and <source>, and not imagesrcset
-        for bad in [r#"<div srcset="{a} 1x"></div>"#, r#"<link rel="preload" as="image" imagesrcset="{a} 1x">"#, "<img srcset={a}>"] {
+        for bad in [
+            r#"<div srcset="{a} 1x"></div>"#,
+            r#"<link rel="preload" as="image" imagesrcset="{a} 1x">"#,
+            "<img srcset={a}>",
+        ] {
             assert!(parse_template(bad).is_err(), "{bad}");
         }
     }
@@ -5313,7 +7416,14 @@ mod tests {
     #[test]
     fn url_lists_and_meta_refresh() {
         let parts = parse_template(r#"<svg><a xlink:href="{back}">x</a></svg>"#).unwrap();
-        assert_eq!(parts, vec![lit(r#"<svg><a xlink:href=""#), Part::Url("back".into()), lit(r#"">x</a></svg>"#)]);
+        assert_eq!(
+            parts,
+            vec![
+                lit(r#"<svg><a xlink:href=""#),
+                Part::Url("back".into()),
+                lit(r#"">x</a></svg>"#)
+            ]
+        );
         assert!(parse_template(r#"<svg><a XLINK:HREF="/p/{id}">x</a></svg>"#).is_err());
         for bad in [
             r#"<link rel="preload" as="image" imagesrcset="{a}">"#,
@@ -5371,7 +7481,15 @@ mod tests {
         ] {
             assert!(parse_template(bad).is_err(), "{bad}");
         }
-        for ok in ["<!DOCTYPE html><p>{x}</p>", "<!doctype html>", "</>", "a &amp; {x}", "a & b {x}", "<p>&lt;{x}</p>", "1 < 2"] {
+        for ok in [
+            "<!DOCTYPE html><p>{x}</p>",
+            "<!doctype html>",
+            "</>",
+            "a &amp; {x}",
+            "a & b {x}",
+            "<p>&lt;{x}</p>",
+            "1 < 2",
+        ] {
             assert!(parse_template(ok).is_ok(), "{ok}");
         }
     }
@@ -5394,16 +7512,31 @@ mod tests {
     fn placeholder_nesting_finds_a_placeholder_inside_another_and_the_fields_inside_placeholders() {
         let read = |src: &str| super::placeholder_nesting(&super::parse_template(src).unwrap());
         // Side by side: nothing
-        assert_eq!(read("<div data-island=\"a\"><p>x</p></div>\n<div data-island=\"b\"></div>"), super::PlaceholderNesting::default());
+        assert_eq!(
+            read("<div data-island=\"a\"><p>x</p></div>\n<div data-island=\"b\"></div>"),
+            super::PlaceholderNesting::default()
+        );
         // Inside: the outer, the inner and the inner's line
         let nested = read("<main>\n<div data-island=\"outer\">\n  <span data-island=\"inner\"></span>\n</div>\n</main>");
         assert_eq!(nested.nested, Some(("outer".into(), "inner".into(), 3)));
         // A <p> a browser closes before the next block, and an unclosed <li>, are not parents
-        assert_eq!(read("<p data-island=\"a\">x\n<div data-island=\"b\"></div>").nested, None);
-        assert_eq!(read("<ul><li data-island=\"a\">x<li data-island=\"b\">y</ul>").nested, None);
+        assert_eq!(
+            read("<p data-island=\"a\">x\n<div data-island=\"b\"></div>").nested,
+            None
+        );
+        assert_eq!(
+            read("<ul><li data-island=\"a\">x<li data-island=\"b\">y</ul>").nested,
+            None
+        );
         // Void elements and /> do not open
-        assert_eq!(read("<img data-island=\"a\" alt=\"\"><div data-island=\"b\"></div>").nested, None);
-        assert_eq!(read("<svg><g data-island=\"a\"/><g data-island=\"b\"/></svg>").nested, None);
+        assert_eq!(
+            read("<img data-island=\"a\" alt=\"\"><div data-island=\"b\"></div>").nested,
+            None
+        );
+        assert_eq!(
+            read("<svg><g data-island=\"a\"/><g data-island=\"b\"/></svg>").nested,
+            None
+        );
         // Not read inside <template>, comments and <script>
         assert_eq!(read("<div data-island=\"a\"><template><i data-island=\"b\"></i></template><!-- <i data-island=\"c\"> --></div>").nested, None);
         // Fields as element content inside a placeholder; one inside an attribute, or outside, is not listed
@@ -5414,26 +7547,59 @@ mod tests {
         let after = read("<template>{label}</template>\n<div data-island=\"header\">{main}</div>");
         assert_eq!(after.fields_in_placeholders, vec!["main".to_string()]);
         // A browser closes a <p> before <ul>, <table>, <li> and the like: side by side, not nested (review, 2026-11-27)
-        assert_eq!(read("<p data-island=\"intro\">a\n<ul data-island=\"items\"><li>b</li></ul>").nested, None);
+        assert_eq!(
+            read("<p data-island=\"intro\">a\n<ul data-island=\"items\"><li>b</li></ul>").nested,
+            None
+        );
         // <table> closes it only in no-quirks mode: a document with <!doctype html> (review, 2026-11-27). Without it (a
         // fragment, or a document in quirks mode, or another doctype) the <p> stays open and the <table> is inside it
-        let table = "<p data-island=\"intro\">a\n<table data-island=\"t\"><tr><td>b</td></tr></table>";
-        for doctype in ["<!doctype html>\n", "<!DOCTYPE HTML>\n", "<!-- c -->\n<!doctype html>\n", "<!doctype html system \"about:legacy-compat\">\n"] {
-            let doc = format!("{doctype}<html><head><title>t</title></head><body>{table}</body></html>");
+        let table =
+            "<p data-island=\"intro\">a\n<table data-island=\"t\"><tr><td>b</td></tr></table>";
+        for doctype in [
+            "<!doctype html>\n",
+            "<!DOCTYPE HTML>\n",
+            "<!-- c -->\n<!doctype html>\n",
+            "<!doctype html system \"about:legacy-compat\">\n",
+        ] {
+            let doc =
+                format!("{doctype}<html><head><title>t</title></head><body>{table}</body></html>");
             assert_eq!(read(&doc).nested, None, "{doctype}");
         }
-        for quirks in ["", "<html>", "<!doctype html public \"-//W3C//DTD HTML 4.01 Transitional//EN\">\n"] {
-            let doc = format!("{quirks}<html><head><title>t</title></head><body>{table}</body></html>");
-            assert_eq!(read(&doc).nested.map(|(o, i, _)| (o, i)), Some(("intro".into(), "t".into())), "{quirks:?}");
+        for quirks in [
+            "",
+            "<html>",
+            "<!doctype html public \"-//W3C//DTD HTML 4.01 Transitional//EN\">\n",
+        ] {
+            let doc =
+                format!("{quirks}<html><head><title>t</title></head><body>{table}</body></html>");
+            assert_eq!(
+                read(&doc).nested.map(|(o, i, _)| (o, i)),
+                Some(("intro".into(), "t".into())),
+                "{quirks:?}"
+            );
         }
-        assert_eq!(read(table).nested.map(|(o, i, _)| (o, i)), Some(("intro".into(), "t".into())));
+        assert_eq!(
+            read(table).nested.map(|(o, i, _)| (o, i)),
+            Some(("intro".into(), "t".into()))
+        );
         // A fragment that starts with <!doctype html> is still a fragment: nested (review, 2026-11-27)
-        assert_eq!(read(&format!("<!doctype html>\n{table}")).nested.map(|(o, i, _)| (o, i)), Some(("intro".into(), "t".into())));
+        assert_eq!(
+            read(&format!("<!doctype html>\n{table}"))
+                .nested
+                .map(|(o, i, _)| (o, i)),
+            Some(("intro".into(), "t".into()))
+        );
         // But a placeholder inside an element that does not close it still is
-        assert_eq!(read("<p data-island=\"intro\">a <span data-island=\"s\">b</span></p>").nested, Some(("intro".into(), "s".into(), 1)));
+        assert_eq!(
+            read("<p data-island=\"intro\">a <span data-island=\"s\">b</span></p>").nested,
+            Some(("intro".into(), "s".into(), 1))
+        );
         // Text with characters of more than one byte before, between and inside placeholders
         let wide = read("<p>条文・前文…</p>\n<div data-island=\"a\">読み込み中…{x}</div>\n<div data-island=\"b\">…</div>");
-        assert_eq!((wide.nested, wide.fields_in_placeholders), (None, vec!["x".to_string()]));
+        assert_eq!(
+            (wide.nested, wide.fields_in_placeholders),
+            (None, vec!["x".to_string()])
+        );
     }
 
     #[test]
@@ -5443,10 +7609,14 @@ mod tests {
         assert!(check_islands(html, &["header", "cart"]).is_ok());
         assert!(check_islands(html, &["cart", "header"]).is_ok());
         let missing = check_islands(html, &["cart"]).unwrap_err();
-        assert!(missing.contains("header") && missing.contains("has no registered Island"), "{missing}");
+        assert!(
+            missing.contains("header") && missing.contains("has no registered Island"),
+            "{missing}"
+        );
         let typo = check_islands(html, &["header", "cart", "cartt"]).unwrap_err();
         assert!(typo.contains("cartt"), "{typo}");
-        let dup = check_islands(r#"<i data-island="a"></i><i data-island="a"></i>"#, &["a"]).unwrap_err();
+        let dup =
+            check_islands(r#"<i data-island="a"></i><i data-island="a"></i>"#, &["a"]).unwrap_err();
         assert!(dup.contains("more than once"), "{dup}");
         assert!(check_islands("<p>none</p>", &[]).is_ok());
     }
@@ -5465,7 +7635,12 @@ mod tests {
         ] {
             assert!(check_comments(bad).is_err(), "{bad}");
         }
-        assert_eq!(check_comments("<p>\n</p>\n<!-- <style> -->").unwrap_err().line, 3);
+        assert_eq!(
+            check_comments("<p>\n</p>\n<!-- <style> -->")
+                .unwrap_err()
+                .line,
+            3
+        );
     }
 
     #[test]
@@ -5493,8 +7668,18 @@ mod tests {
             assert!(check_comments(src).is_err(), "check_comments: {src}");
         }
         assert_eq!(check_comments("<p>\n</p><!--> -->").unwrap_err().line, 2);
-        assert!(parse_template("<!----!><div data-island=\"cart\"></div><!-- x -->").is_err() && check_comments("<!----!><i></i><!-- x -->").is_err());
-        for src in ["<!----><p>x</p>", "<!-- a - b -- c --><p>x</p>", "<!-- ! > --><p>x</p>", "<p title=\"<!-->\"></p>", "<!--!> --><p>x</p>", "<!--!--><p>x</p>"] {
+        assert!(
+            parse_template("<!----!><div data-island=\"cart\"></div><!-- x -->").is_err()
+                && check_comments("<!----!><i></i><!-- x -->").is_err()
+        );
+        for src in [
+            "<!----><p>x</p>",
+            "<!-- a - b -- c --><p>x</p>",
+            "<!-- ! > --><p>x</p>",
+            "<p title=\"<!-->\"></p>",
+            "<!--!> --><p>x</p>",
+            "<!--!--><p>x</p>",
+        ] {
             assert!(parse_template(src).is_ok(), "parse_template: {src}");
             assert!(check_comments(src).is_ok(), "check_comments: {src}");
         }
@@ -5502,7 +7687,10 @@ mod tests {
 
     #[test]
     fn head_directive_and_error_line() {
-        assert_eq!(parse_template("<head>{hermet:head}</head>").unwrap()[1], Part::Head);
+        assert_eq!(
+            parse_template("<head>{hermet:head}</head>").unwrap()[1],
+            Part::Head
+        );
         assert_eq!(parse_template("<p>\n<i>\n<b {x}>").unwrap_err().line, 3);
     }
 
@@ -5514,7 +7702,10 @@ mod tests {
         assert!(html.contains("<script>in</script>") && !html.contains("out"));
         assert_eq!(styles(src), vec!["a{}".to_string()]);
         // End tags followed by more name characters (</style-x>, </styles>) do not close. <style-x> is not <style>
-        assert_eq!(styles("<style>a{}</style-x>b{}</style><style-x>c</style-x>"), vec!["a{}</style-x>b{}".to_string()]);
+        assert_eq!(
+            styles("<style>a{}</style-x>b{}</style><style-x>c</style-x>"),
+            vec!["a{}</style-x>b{}".to_string()]
+        );
     }
 
     /// Reads RCDATA (title, textarea) and script/style end tags to the end of the name, as browsers do (2026-11-20, review feedback)
@@ -5528,20 +7719,49 @@ mod tests {
         // End tags with whitespace or in uppercase are end tags
         assert_eq!(
             parse_template("<title>{t}</TITLE ><p>{x}</p>").unwrap(),
-            vec![Part::Lit("<title>".into()), Part::Attr("t".into()), Part::Lit("</TITLE ><p>".into()), Part::Text("x".into()), Part::Lit("</p>".into())]
+            vec![
+                Part::Lit("<title>".into()),
+                Part::Attr("t".into()),
+                Part::Lit("</TITLE ><p>".into()),
+                Part::Text("x".into()),
+                Part::Lit("</p>".into())
+            ]
         );
         // An end tag with the right name but not closed by >, or with attributes after the name, is rejected (2026-11-21, added after review)
-        for bad in ["<title>a</title", "<title>a</title x>", "<textarea>a</textarea\n<p>{x}</p>", "<style>a{}</style x>", "<script>a()</script\n<p>"] {
+        for bad in [
+            "<title>a</title",
+            "<title>a</title x>",
+            "<textarea>a</textarea\n<p>{x}</p>",
+            "<style>a{}</style x>",
+            "<script>a()</script\n<p>",
+        ] {
             assert!(parse_template(bad).is_err(), "{bad:?}");
         }
-        for bad in ["<script>a()</script", "<script>a()</script\n<p>x</p>", "<style>a{}</style x>", "<script>a()</script/>"] {
+        for bad in [
+            "<script>a()</script",
+            "<script>a()</script\n<p>x</p>",
+            "<style>a{}</style x>",
+            "<script>a()</script/>",
+        ] {
             assert!(check_scripts(bad).is_err(), "{bad:?}");
         }
         assert!(check_scripts("<script>a()</SCRIPT \n><style>a{}</style>").is_ok());
         // CSS extraction (scope_file) works the same way
-        assert!(scope_file("pages/A.html", "<style>.a{color:red}</style x><p class=\"a\">x</p>").is_err());
-        assert!(scope_file("pages/A.html", "<style>.a{color:red}</style\n<p class=\"a\">x</p>").is_err());
-        assert!(scope_file("pages/A.html", "<style>.a{color:red}</STYLE ><p class=\"a\">x</p>").is_ok());
+        assert!(scope_file(
+            "pages/A.html",
+            "<style>.a{color:red}</style x><p class=\"a\">x</p>"
+        )
+        .is_err());
+        assert!(scope_file(
+            "pages/A.html",
+            "<style>.a{color:red}</style\n<p class=\"a\">x</p>"
+        )
+        .is_err());
+        assert!(scope_file(
+            "pages/A.html",
+            "<style>.a{color:red}</STYLE ><p class=\"a\">x</p>"
+        )
+        .is_ok());
         // </style-x> inside <style> is content. Interpolation syntax after it is not interpreted
         assert_eq!(
             parse_template("<style>a{}</style-x>{x}</style>").unwrap(),
@@ -5569,18 +7789,38 @@ mod tests {
         }
         // In HTML tokenization, a leading '=' starts an attribute name and '"' is ordinary inside it,
         // so data-island="x" after whitespace is a separate attribute rather than part of a quoted value.
-        assert_eq!(data_islands("<div =\" data-island=\"x\" \"></div>"), vec!["x"]);
-        let nesting = placeholder_nesting(&[Part::Lit("<div data-island=\"outer\"><span =\" data-island=\"inner\" \"></span></div>".into())]);
+        assert_eq!(
+            data_islands("<div =\" data-island=\"x\" \"></div>"),
+            vec!["x"]
+        );
+        let nesting = placeholder_nesting(&[Part::Lit(
+            "<div data-island=\"outer\"><span =\" data-island=\"inner\" \"></span></div>".into(),
+        )]);
         assert_eq!(nesting.nested, Some(("outer".into(), "inner".into(), 1)));
     }
 
     #[test]
     fn hmac_and_session_keys() {
         // RFC 4231, test cases 1, 2, 3 and 6 (a key longer than a block)
-        assert_eq!(hex(&hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
-        assert_eq!(hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
-        assert_eq!(hex(&hmac_sha256(&[0xaa; 20], &[0xdd; 50])), "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe");
-        assert_eq!(hex(&hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+        assert_eq!(
+            hex(&hmac_sha256(&[0x0b; 20], b"Hi There")),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(&[0xaa; 20], &[0xdd; 50])),
+            "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
         // base64url: the alphabet without + and /, and no padding
         assert_eq!(base64url(b""), "");
         assert_eq!(base64url(b"f"), "Zg");
@@ -5590,23 +7830,58 @@ mod tests {
         // A key's value, and the one name of each number
         let key = session_key_value(&[7u8; 32]);
         assert!(key.len() == 43 && session_key_value_ok(&key), "{key}");
-        for bad in ["", "short", &key[..42], &format!("{key}A"), &key.replace('B', "+"), &format!("{}=", &key[..42])] {
+        for bad in [
+            "",
+            "short",
+            &key[..42],
+            &format!("{key}A"),
+            &key.replace('B', "+"),
+            &format!("{}=", &key[..42]),
+        ] {
             assert!(!session_key_value_ok(bad), "{bad}");
         }
         assert_eq!(session_key_name(1), "HERMET_SESSION_KEY_1");
-        assert_eq!((session_key_number("HERMET_SESSION_KEY_1"), session_key_number("HERMET_SESSION_KEY_9999")), (Some(1), Some(9999)));
-        for bad in ["HERMET_SESSION_KEY_", "HERMET_SESSION_KEY_0", "HERMET_SESSION_KEY_01", "HERMET_SESSION_KEY_10000", "HERMET_SESSION_KEY_+1", "HERMET_SESSION_KEY_1 ", "HERMET_SESSION_KEY_x", "hermet_session_key_1", "SESSION_KEY_1"] {
+        assert_eq!(
+            (
+                session_key_number("HERMET_SESSION_KEY_1"),
+                session_key_number("HERMET_SESSION_KEY_9999")
+            ),
+            (Some(1), Some(9999))
+        );
+        for bad in [
+            "HERMET_SESSION_KEY_",
+            "HERMET_SESSION_KEY_0",
+            "HERMET_SESSION_KEY_01",
+            "HERMET_SESSION_KEY_10000",
+            "HERMET_SESSION_KEY_+1",
+            "HERMET_SESSION_KEY_1 ",
+            "HERMET_SESSION_KEY_x",
+            "hermet_session_key_1",
+            "SESSION_KEY_1",
+        ] {
             assert_eq!(session_key_number(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn sha256_known_vectors() {
-        assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            hex(&sha256(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hex(&sha256(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
         let long = vec![b'a'; 1000];
-        assert_eq!(hex(&sha256(&long)), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
-        assert_eq!(base64(&sha256(b"abc")), "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+        assert_eq!(
+            hex(&sha256(&long)),
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+        );
+        assert_eq!(
+            base64(&sha256(b"abc")),
+            "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+        );
         assert_eq!(base64(b"a"), "YQ==");
         assert_eq!(base64(b"ab"), "YWI=");
     }
@@ -5634,8 +7909,12 @@ mod tests {
         canonical: Option<&str>,
     ) {
         let legacy = legacy_postprocess(html, registered, head, scripts, canonical);
-        let single = postprocess_rendered_html(html, registered, head, scripts, &[], canonical).map(|c| c.into_owned());
-        assert_eq!(single, legacy, "parity mismatch on html={html:?}, registered={registered:?}, canonical={canonical:?}");
+        let single = postprocess_rendered_html(html, registered, head, scripts, &[], canonical)
+            .map(|c| c.into_owned());
+        assert_eq!(
+            single, legacy,
+            "parity mismatch on html={html:?}, registered={registered:?}, canonical={canonical:?}"
+        );
     }
 
     fn build_representative_page(target_bytes: usize, head: &str) -> String {
@@ -5655,20 +7934,40 @@ mod tests {
 
     #[test]
     fn postprocess_matches_legacy_on_all_existing_cases() {
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
-        let menu = ElementScript { elements: &["x-menu", "x-menu-item"], src: "/assets/menu.2.js", integrity: "BBB=" };
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
+        let menu = ElementScript {
+            elements: &["x-menu", "x-menu-item"],
+            src: "/assets/menu.2.js",
+            integrity: "BBB=",
+        };
         let always = module_script("/assets/always.3.js", "CCC=");
-        let head = format!("<style>p{{}}</style>{always}{}{}", chart.head_tag(), menu.head_tag());
+        let head = format!(
+            "<style>p{{}}</style>{always}{}{}",
+            chart.head_tag(),
+            menu.head_tag()
+        );
         let scripts = [chart, menu];
 
         // JSON-LD data block test case
         let block = r#"<script type="application/ld+json">{"name":"\u003cx-chart\u003e \u003c/head\u003e \u003c/body\u003e \u003clink rel=\"canonical\"\u003e data-island=\"cart\""}</script>"#;
         let json_ld_head = format!("{}{}", always, chart.head_tag());
         let json_ld_page = format!("<!doctype html><html><head><title>t</title>{json_ld_head}{block}</head><body><p>a</p>{block}<p data-island=\"who\">b</p></body></html>");
-        assert_postprocess_parity(&json_ld_page, &["who"], &json_ld_head, &[chart], Some("https://example.com/a"));
+        assert_postprocess_parity(
+            &json_ld_page,
+            &["who"],
+            &json_ld_head,
+            &[chart],
+            Some("https://example.com/a"),
+        );
 
         // scripts_follow_the_elements_of_the_page cases
-        let page_with = |body: &str| format!("<!doctype html><html><head><title>x-chart</title>{head}</head><body>{body}");
+        let page_with = |body: &str| {
+            format!("<!doctype html><html><head><title>x-chart</title>{head}</head><body>{body}")
+        };
         for body in [
             "<p>plain</p>",
             "<x-chart data-x=\"1\"></x-chart>",
@@ -5687,56 +7986,145 @@ mod tests {
         assert_postprocess_parity(&page_with("<x-chart></x-chart>"), &[], &head, &[], None);
 
         // canonical_goes_last_in_head_once cases
-        assert_postprocess_parity("<!doctype html><html><head><title>a</title></head><body><p>x</p>", &[], "", &[], Some("https://example.com/a?b=1&c=\"2\""));
+        assert_postprocess_parity(
+            "<!doctype html><html><head><title>a</title></head><body><p>x</p>",
+            &[],
+            "",
+            &[],
+            Some("https://example.com/a?b=1&c=\"2\""),
+        );
         let tricky = "<html><HEAD><!-- </head> --><script>var a = '</head>';</script><meta content=\"</head>\"></HEAD><body><header></header>";
         assert_postprocess_parity(tricky, &[], "", &[], Some("https://example.com/"));
-        for own in ["<link rel=\"canonical\" href=\"/x\">", "<LINK REL=Canonical href=/x>", "<link rel=\"alternate canonical\" href=\"/x\">"] {
-            assert_postprocess_parity(&format!("<html><head>{own}</head><body>"), &[], "", &[], Some("https://example.com/"));
+        for own in [
+            "<link rel=\"canonical\" href=\"/x\">",
+            "<LINK REL=Canonical href=/x>",
+            "<link rel=\"alternate canonical\" href=\"/x\">",
+        ] {
+            assert_postprocess_parity(
+                &format!("<html><head>{own}</head><body>"),
+                &[],
+                "",
+                &[],
+                Some("https://example.com/"),
+            );
         }
-        for other in ["<link rel=\"stylesheet\" href=\"/canonical.css\">", "<!-- <link rel=\"canonical\" href=\"/x\"> -->"] {
-            assert_postprocess_parity(&format!("<html><head>{other}</head><body>"), &[], "", &[], Some("https://example.com/"));
+        for other in [
+            "<link rel=\"stylesheet\" href=\"/canonical.css\">",
+            "<!-- <link rel=\"canonical\" href=\"/x\"> -->",
+        ] {
+            assert_postprocess_parity(
+                &format!("<html><head>{other}</head><body>"),
+                &[],
+                "",
+                &[],
+                Some("https://example.com/"),
+            );
         }
-        assert_postprocess_parity("<html><head></head><body><link rel=\"canonical\" href=\"/x\">", &[], "", &[], Some("https://example.com/"));
-        assert_postprocess_parity("<p>a fragment</p>", &[], "", &[], Some("https://example.com/"));
+        assert_postprocess_parity(
+            "<html><head></head><body><link rel=\"canonical\" href=\"/x\">",
+            &[],
+            "",
+            &[],
+            Some("https://example.com/"),
+        );
+        assert_postprocess_parity(
+            "<p>a fragment</p>",
+            &[],
+            "",
+            &[],
+            Some("https://example.com/"),
+        );
         let inert = "<html><head><template><link rel='canonical' href='/sample'></head></template><title>a</title></head><body>";
         assert_postprocess_parity(inert, &[], "", &[], Some("https://example.com/"));
-        assert_postprocess_parity("<html><head><template><p>x</p></template><link rel=canonical href=/x></head><body>", &[], "", &[], Some("https://example.com/"));
+        assert_postprocess_parity(
+            "<html><head><template><p>x</p></template><link rel=canonical href=/x></head><body>",
+            &[],
+            "",
+            &[],
+            Some("https://example.com/"),
+        );
 
         // shared_renderer_html_checks cases
         let hp = "<script>HP</script>";
-        let doc = |head_part: &str, body: &str| format!("<!doctype html><html><head>{head_part}</head><body>{body}</body></html>");
+        let doc = |head_part: &str, body: &str| {
+            format!("<!doctype html><html><head>{head_part}</head><body>{body}</body></html>")
+        };
         assert_postprocess_parity(&doc(hp, "<p>x</p>"), &[], hp, &[], None);
         assert_postprocess_parity(&doc("", "<p>x</p>"), &[], hp, &[], None);
-        assert_postprocess_parity(&format!("<!doctype html><html><head></head><body><p>x</p></body>{hp}</html>"), &[], hp, &[], None);
+        assert_postprocess_parity(
+            &format!("<!doctype html><html><head></head><body><p>x</p></body>{hp}</html>"),
+            &[],
+            hp,
+            &[],
+            None,
+        );
         assert_postprocess_parity(&format!("<!doctype html><html><head>{hp}</head><body></body><div data-island=\"cart\"></div>"), &["cart"], hp, &[], None);
-        assert_postprocess_parity(&doc(hp, "<div data-island=\"cart\"></div>"), &["cart"], hp, &[], None);
-        assert_postprocess_parity(&doc(hp, "<div data-island=\"cart\"></div>"), &[], hp, &[], None);
+        assert_postprocess_parity(
+            &doc(hp, "<div data-island=\"cart\"></div>"),
+            &["cart"],
+            hp,
+            &[],
+            None,
+        );
+        assert_postprocess_parity(
+            &doc(hp, "<div data-island=\"cart\"></div>"),
+            &[],
+            hp,
+            &[],
+            None,
+        );
         assert_postprocess_parity(&doc("", "<p>x</p>"), &[], "", &[], None);
         let in_template = doc(hp, "<template><div data-island=\"cart\"></div></template>");
         assert_postprocess_parity(&in_template, &["cart"], hp, &[], None);
         assert_postprocess_parity(&in_template, &[], hp, &[], None);
         let in_shadow = doc(hp, "<x-box><template shadowrootmode=\"open\"><div data-island=\"cart\"></div></template></x-box>");
         assert_postprocess_parity(&in_shadow, &["cart"], hp, &[], None);
-        assert_postprocess_parity(&doc(hp, "<template><template></template></template><div data-island=\"cart\"></div>"), &["cart"], hp, &[], None);
-        let attr_body = format!("<html><head>{hp}</head><body><a title=\"</body>\" href=\"/x\">x</a>");
+        assert_postprocess_parity(
+            &doc(
+                hp,
+                "<template><template></template></template><div data-island=\"cart\"></div>",
+            ),
+            &["cart"],
+            hp,
+            &[],
+            None,
+        );
+        let attr_body =
+            format!("<html><head>{hp}</head><body><a title=\"</body>\" href=\"/x\">x</a>");
         assert_postprocess_parity(&attr_body, &[], hp, &[], None);
         let upper = format!("<html><head>{hp}</head><body><p>x</p></BODY ></html>");
         assert_postprocess_parity(&upper, &[], hp, &[], None);
-        let in_style = format!("<html><head>{hp}<style>p::after{{content:\"</body>\"}}</style></head><body><p>x</p>");
+        let in_style = format!(
+            "<html><head>{hp}<style>p::after{{content:\"</body>\"}}</style></head><body><p>x</p>"
+        );
         assert_postprocess_parity(&in_style, &[], hp, &[], None);
 
         // Representative 10 KB, 50 KB, and 200 KB pages parity
         for target in [10_000, 50_000, 200_000] {
             let page = build_representative_page(target, &head);
-            assert_postprocess_parity(&page, &["cart", "user"], &head, &scripts, Some("https://example.com/bench"));
+            assert_postprocess_parity(
+                &page,
+                &["cart", "user"],
+                &head,
+                &scripts,
+                Some("https://example.com/bench"),
+            );
             assert_postprocess_parity(&page, &["cart", "user"], &head, &scripts, None);
         }
     }
 
     #[test]
     fn postprocess_regression_edge_cases() {
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
-        let menu = ElementScript { elements: &["x-menu"], src: "/assets/menu.2.js", integrity: "BBB=" };
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
+        let menu = ElementScript {
+            elements: &["x-menu"],
+            src: "/assets/menu.2.js",
+            integrity: "BBB=",
+        };
         let head = format!("{}{}", chart.head_tag(), menu.head_tag());
         let scripts = [chart, menu];
 
@@ -5774,7 +8162,10 @@ mod tests {
         // Zero-edit fast path returns Cow::Borrowed directly without allocating
         let no_edit = format!("<!doctype html><html><head>{head}</head><body><x-chart></x-chart><x-menu></x-menu></body></html>");
         let res = postprocess_rendered_html(&no_edit, &[], &head, &scripts, &[], None).unwrap();
-        assert!(matches!(res, std::borrow::Cow::Borrowed(_)), "expected Cow::Borrowed when no edits apply");
+        assert!(
+            matches!(res, std::borrow::Cow::Borrowed(_)),
+            "expected Cow::Borrowed when no edits apply"
+        );
         assert_eq!(&*res, &no_edit[..no_edit.find("</body>").unwrap()]);
     }
 
@@ -5783,31 +8174,60 @@ mod tests {
     #[test]
     #[ignore]
     fn postprocess_rendered_html_bench() {
-        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
-        let menu = ElementScript { elements: &["x-menu", "x-menu-item"], src: "/assets/menu.2.js", integrity: "BBB=" };
-        let modal = ElementScript { elements: &["x-modal"], src: "/assets/modal.3.js", integrity: "CCC=" };
+        let chart = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.1.js",
+            integrity: "AAA=",
+        };
+        let menu = ElementScript {
+            elements: &["x-menu", "x-menu-item"],
+            src: "/assets/menu.2.js",
+            integrity: "BBB=",
+        };
+        let modal = ElementScript {
+            elements: &["x-modal"],
+            src: "/assets/modal.3.js",
+            integrity: "CCC=",
+        };
         let always = module_script("/assets/always.0.js", "000=");
-        let head = format!("<style>body{{margin:0}}</style>{always}{}{}{}", chart.head_tag(), menu.head_tag(), modal.head_tag());
+        let head = format!(
+            "<style>body{{margin:0}}</style>{always}{}{}{}",
+            chart.head_tag(),
+            menu.head_tag(),
+            modal.head_tag()
+        );
         let scripts = [chart, menu, modal];
         let registered = ["cart", "user"];
         let canonical = Some("https://example.com/articles/single-pass");
 
-        for (label, target, iters) in [("10 KB", 10_000, 1000), ("50 KB", 50_000, 400), ("200 KB", 200_000, 100)] {
+        for (label, target, iters) in [
+            ("10 KB", 10_000, 1000),
+            ("50 KB", 50_000, 400),
+            ("200 KB", 200_000, 100),
+        ] {
             let page = build_representative_page(target, &head);
             // Verify parity before timing
-            let expected = legacy_postprocess(&page, &registered, &head, &scripts, canonical).unwrap();
-            let actual = postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap();
+            let expected =
+                legacy_postprocess(&page, &registered, &head, &scripts, canonical).unwrap();
+            let actual =
+                postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical)
+                    .unwrap();
             assert_eq!(actual.as_ref(), expected.as_str());
 
             let t_legacy = std::time::Instant::now();
             for _ in 0..iters {
-                std::hint::black_box(legacy_postprocess(&page, &registered, &head, &scripts, canonical).unwrap());
+                std::hint::black_box(
+                    legacy_postprocess(&page, &registered, &head, &scripts, canonical).unwrap(),
+                );
             }
             let legacy_us = t_legacy.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
 
             let t_single = std::time::Instant::now();
             for _ in 0..iters {
-                std::hint::black_box(postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical).unwrap());
+                std::hint::black_box(
+                    postprocess_rendered_html(&page, &registered, &head, &scripts, &[], canonical)
+                        .unwrap(),
+                );
             }
             let single_us = t_single.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
 
@@ -5823,10 +8243,16 @@ mod tests {
         if scripts.is_empty() || head.is_empty() {
             return html.to_string();
         }
-        let Some(at) = html.find(head) else { return html.to_string() };
+        let Some(at) = html.find(head) else {
+            return html.to_string();
+        };
         let lower = mask_html(html, true, false).to_ascii_lowercase();
         let mut page_head = head.to_string();
-        for script in scripts.iter().filter(|s| !s.elements.iter().any(|name| find_tag(&lower, &format!("<{name}"), 0).is_some())) {
+        for script in scripts.iter().filter(|s| {
+            !s.elements
+                .iter()
+                .any(|name| find_tag(&lower, &format!("<{name}"), 0).is_some())
+        }) {
             page_head = page_head.replacen(&script.head_tag(), "", 1);
         }
         format!("{}{page_head}{}", &html[..at], &html[at + head.len()..])
@@ -5837,13 +8263,21 @@ mod tests {
         let mut page = None::<String>;
         for line in list.lines() {
             let mut fields = line.split('\t');
-            let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else { continue };
+            let (Some(src), Some(integrity), Some(elements)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
             let tag = module_script(src, integrity);
             if !page.as_deref().unwrap_or(html).contains(&tag) {
                 continue;
             }
-            let lower = lower.get_or_insert_with(|| mask_html(html, true, false).to_ascii_lowercase());
-            if !elements.split(' ').any(|name| !name.is_empty() && find_tag(lower, &format!("<{name}"), 0).is_some()) {
+            let lower =
+                lower.get_or_insert_with(|| mask_html(html, true, false).to_ascii_lowercase());
+            if !elements
+                .split(' ')
+                .any(|name| !name.is_empty() && find_tag(lower, &format!("<{name}"), 0).is_some())
+            {
                 page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
             }
         }
@@ -5857,7 +8291,11 @@ mod tests {
         let lower = mask_html(html, true, false).to_ascii_lowercase();
         scripts
             .iter()
-            .filter(|s| s.elements.iter().any(|name| find_tag(&lower, &format!("<{name}"), 0).is_some()))
+            .filter(|s| {
+                s.elements
+                    .iter()
+                    .any(|name| find_tag(&lower, &format!("<{name}"), 0).is_some())
+            })
             .map(ElementScript::late_tag)
             .collect()
     }
@@ -5900,11 +8338,18 @@ mod tests {
 
         for script_count in [10usize, 30usize] {
             let owned = make_scripts(script_count);
-            let elem_slices: Vec<Vec<&str>> = owned.iter().map(|(_, _, els)| els.iter().map(String::as_str).collect()).collect();
+            let elem_slices: Vec<Vec<&str>> = owned
+                .iter()
+                .map(|(_, _, els)| els.iter().map(String::as_str).collect())
+                .collect();
             let scripts: Vec<ElementScript<'_>> = owned
                 .iter()
                 .zip(&elem_slices)
-                .map(|((src, integrity, _), els)| ElementScript { elements: els, src, integrity })
+                .map(|((src, integrity, _), els)| ElementScript {
+                    elements: els,
+                    src,
+                    integrity,
+                })
                 .collect();
             let list = page_scripts_list(&scripts);
             let parsed_list = ScriptsList::read(&list);
@@ -5942,7 +8387,10 @@ mod tests {
             for (label, target, iters) in [("16 KB", 16_000, 400), ("64 KB", 64_000, 150)] {
                 let mut page = build_representative_page(target, &head);
                 // Include two custom elements so most listed scripts are dropped
-                page.insert_str(page.find("</body>").unwrap(), "<x-comp-0></x-comp-0><x-comp-5-item></x-comp-5-item>");
+                page.insert_str(
+                    page.find("</body>").unwrap(),
+                    "<x-comp-0></x-comp-0><x-comp-5-item></x-comp-5-item>",
+                );
 
                 let expected = legacy_drop_listed_scripts(&page, &list);
                 assert_eq!(drop_listed_scripts(&page, &list), expected);
@@ -5979,19 +8427,27 @@ mod tests {
     #[test]
     #[ignore]
     fn styles_pruning_bench() {
-        use super::{drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field, used_class_tokens, PageStyle, StylesList};
+        use super::{
+            drop_listed_styles, page_styles_list, stylesheet_link, unescape_list_field,
+            used_class_tokens, PageStyle, StylesList,
+        };
 
         let legacy_drop_listed_styles = |html: &str, list: &str| -> Option<String> {
             let mut used = None;
             let mut page = None::<String>;
             for line in list.lines() {
-                let Some((classes, escaped_tag)) = line.split_once('\t') else { continue };
+                let Some((classes, escaped_tag)) = line.split_once('\t') else {
+                    continue;
+                };
                 let tag = unescape_list_field(escaped_tag);
                 if tag.is_empty() || !page.as_deref().unwrap_or(html).contains(&tag) {
                     continue;
                 }
                 let used = used.get_or_insert_with(|| used_class_tokens(html));
-                if !classes.split(' ').any(|name| !name.is_empty() && used.contains(name)) {
+                if !classes
+                    .split(' ')
+                    .any(|name| !name.is_empty() && used.contains(name))
+                {
                     page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
                 }
             }
@@ -6010,7 +8466,10 @@ mod tests {
                     (classes, tag)
                 })
                 .collect();
-            let class_slices: Vec<Vec<&str>> = owned.iter().map(|(cls, _)| cls.iter().map(String::as_str).collect()).collect();
+            let class_slices: Vec<Vec<&str>> = owned
+                .iter()
+                .map(|(cls, _)| cls.iter().map(String::as_str).collect())
+                .collect();
             let styles: Vec<PageStyle<'_>> = owned
                 .iter()
                 .zip(&class_slices)
@@ -6027,7 +8486,10 @@ mod tests {
             for (label, target, iters) in [("16 KB", 16_000, 400), ("64 KB", 64_000, 150)] {
                 let mut page = build_representative_page(target, &head);
                 // Keep two stylesheets so most listed stylesheets are dropped
-                page.insert_str(page.find("</body>").unwrap(), "<div class=\"comp_0_a1b2c3\"><h2 class=\"comp_5_title_d4e5f6\">Hi</h2></div>");
+                page.insert_str(
+                    page.find("</body>").unwrap(),
+                    "<div class=\"comp_0_a1b2c3\"><h2 class=\"comp_5_title_d4e5f6\">Hi</h2></div>",
+                );
 
                 let expected = legacy_drop_listed_styles(&page, &list);
                 assert_eq!(drop_listed_styles(&page, &list), expected);
@@ -6067,7 +8529,9 @@ mod page_language_tests {
     use super::*;
 
     fn of(src: &str) -> Result<u8, String> {
-        parse_template(src).map(|parts| page_language(&parts)).map_err(|e| e.msg)
+        parse_template(src)
+            .map(|parts| page_language(&parts))
+            .map_err(|e| e.msg)
     }
 
     /// `{hermet:lang-field}` is written once in a `<form method="post">` of the same file, as element content, and
@@ -6075,7 +8539,13 @@ mod page_language_tests {
     #[test]
     fn the_language_field_is_written_once_in_a_post_form() {
         let parts = parse_template("<form method=\"post\" action=\"/contact\">{hermet:lang-field}<input name=\"email\"></form>").unwrap();
-        assert_eq!(parts.iter().filter(|part| **part == Part::LangField).count(), 1);
+        assert_eq!(
+            parts
+                .iter()
+                .filter(|part| **part == Part::LangField)
+                .count(),
+            1
+        );
         // The method in any case and with spaces, after other attributes, and one field in each of two forms
         assert!(parse_template("<form action=\"/a\" METHOD=\" Post \"><p>{hermet:lang-field}</p></form><form method=\"post\">{hermet:lang-field}</form>").is_ok());
         let refused = |src: &str, wanted: &str| {
@@ -6084,16 +8554,40 @@ mod page_language_tests {
             assert!(message.contains(LANG_FIELD_PLACE), "{src}: {message}");
         };
         refused("<p>{hermet:lang-field}</p>", "outside a <form>");
-        refused("<form method=\"post\"></form>{hermet:lang-field}", "outside a <form>");
-        refused("<form action=\"/search\">{hermet:lang-field}</form>", "does not send POST");
-        refused("<form method=\"get\">{hermet:lang-field}</form>", "does not send POST");
-        refused("<form method=\"{method}\">{hermet:lang-field}</form>", "does not send POST");
-        refused("<form method=\"post\">{hermet:lang-field}{hermet:lang-field}</form>", "twice in one form");
+        refused(
+            "<form method=\"post\"></form>{hermet:lang-field}",
+            "outside a <form>",
+        );
+        refused(
+            "<form action=\"/search\">{hermet:lang-field}</form>",
+            "does not send POST",
+        );
+        refused(
+            "<form method=\"get\">{hermet:lang-field}</form>",
+            "does not send POST",
+        );
+        refused(
+            "<form method=\"{method}\">{hermet:lang-field}</form>",
+            "does not send POST",
+        );
+        refused(
+            "<form method=\"post\">{hermet:lang-field}{hermet:lang-field}</form>",
+            "twice in one form",
+        );
         // A <form> inside a form is ignored by a browser: the field is still the outer form's, and twice is twice
         refused("<form method=\"post\">{hermet:lang-field}<form method=\"post\">{hermet:lang-field}</form>", "twice in one form");
-        refused("<form method=\"post\"><input value=\"{hermet:lang-field}\"></form>", "");
-        refused("<form method=\"post\"><a href=\"{hermet:lang-field}\">a</a></form>", "");
-        refused("<form method=\"post\"><textarea>{hermet:lang-field}</textarea></form>", "");
+        refused(
+            "<form method=\"post\"><input value=\"{hermet:lang-field}\"></form>",
+            "",
+        );
+        refused(
+            "<form method=\"post\"><a href=\"{hermet:lang-field}\">a</a></form>",
+            "",
+        );
+        refused(
+            "<form method=\"post\"><textarea>{hermet:lang-field}</textarea></form>",
+            "",
+        );
         // In a comment or a <script>, it is text, as any other placeholder there
         assert!(parse_template("<!-- {hermet:lang-field} --><p>a</p>").is_ok());
     }
@@ -6101,19 +8595,38 @@ mod page_language_tests {
     #[test]
     fn a_template_that_writes_the_language_field_says_so() {
         let of = |src: &str| template_language(&parse_template(src).unwrap());
-        assert_eq!(of("<form method=\"post\">{hermet:lang-field}</form>"), PAGE_LANG_FIELD);
+        assert_eq!(
+            of("<form method=\"post\">{hermet:lang-field}</form>"),
+            PAGE_LANG_FIELD
+        );
         assert_eq!(of("<html lang=\"{hermet:lang}\"><head></head><body><form method=\"post\">{hermet:lang-field}</form></body></html>"), PAGE_LANGUAGE_PLACEHOLDER | PAGE_LANG_FIELD);
         assert_eq!(of("<html lang=\"{hermet:lang}\"><head></head><body><form method=\"post\"></form></body></html>"), PAGE_LANGUAGE_PLACEHOLDER);
-        assert_eq!(of("<!-- {hermet:lang-field} --><p>a</p>"), 0, "text in a comment");
+        assert_eq!(
+            of("<!-- {hermet:lang-field} --><p>a</p>"),
+            0,
+            "text in a comment"
+        );
     }
 
     #[test]
     fn the_language_of_a_page_is_read_from_html() {
-        assert_eq!(of("<!doctype html><html><head>{hermet:head}</head><body></body></html>"), Ok(0));
-        assert_eq!(of("<html lang=\"en\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_WRITTEN));
-        assert_eq!(of("<html dir=\"rtl\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_WRITTEN));
+        assert_eq!(
+            of("<!doctype html><html><head>{hermet:head}</head><body></body></html>"),
+            Ok(0)
+        );
+        assert_eq!(
+            of("<html lang=\"en\"><head></head><body></body></html>"),
+            Ok(PAGE_LANGUAGE_WRITTEN)
+        );
+        assert_eq!(
+            of("<html dir=\"rtl\"><head></head><body></body></html>"),
+            Ok(PAGE_LANGUAGE_WRITTEN)
+        );
         assert_eq!(of("<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_PLACEHOLDER));
-        assert_eq!(of("<HTML LANG=\"{hermet:lang}\" dir=\"ltr\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_PLACEHOLDER | PAGE_LANGUAGE_WRITTEN));
+        assert_eq!(
+            of("<HTML LANG=\"{hermet:lang}\" dir=\"ltr\"><head></head><body></body></html>"),
+            Ok(PAGE_LANGUAGE_PLACEHOLDER | PAGE_LANGUAGE_WRITTEN)
+        );
         // A comment and <template> are not the page's <html>
         assert_eq!(of("<!-- <html lang=\"en\"> --><html><head></head><body><template><html lang=\"en\"></template></body></html>"), Ok(0));
         let parts = parse_template("<html lang=\"{hermet:lang}\"><head></head></html>").unwrap();
@@ -6134,22 +8647,37 @@ mod page_language_tests {
             "<html lang={hermet:lang}></html>",
         ] {
             let error = parse_template(src).expect_err(src);
-            assert!(error.msg.contains("is written only as the whole value of an attribute of <html>") || error.msg.contains("unquoted"), "{src}: {}", error.msg);
+            assert!(
+                error
+                    .msg
+                    .contains("is written only as the whole value of an attribute of <html>")
+                    || error.msg.contains("unquoted"),
+                "{src}: {}",
+                error.msg
+            );
         }
     }
 
     fn legacy_insert_canonical(html: &str, url: &str) -> Result<String, String> {
         let lower = mask_html(html, true, true).to_ascii_lowercase();
-        let head = find_tag(&lower, "<head", 0).and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
+        let head = find_tag(&lower, "<head", 0)
+            .and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
         let Some((open, close)) = head else {
-            return Err("the page has no <head>…</head> to write <link rel=\"canonical\"> in".into());
+            return Err(
+                "the page has no <head>…</head> to write <link rel=\"canonical\"> in".into(),
+            );
         };
-        let written = prerender::scan(&mask_html(html, false, true)[open..close]).into_iter().any(|e| {
-            e.name == "link"
-                && e.attrs
-                    .iter()
-                    .any(|(name, value)| name == "rel" && value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("canonical")))
-        });
+        let written = prerender::scan(&mask_html(html, false, true)[open..close])
+            .into_iter()
+            .any(|e| {
+                e.name == "link"
+                    && e.attrs.iter().any(|(name, value)| {
+                        name == "rel"
+                            && value
+                                .split_ascii_whitespace()
+                                .any(|token| token.eq_ignore_ascii_case("canonical"))
+                    })
+            });
         if written {
             return Err("the page already has <link rel=\"canonical\"> in its <head>, and the site declares its public origin, so Hermet writes one too. Take it out of the template; to name another URL for this page, use Page::canonical".into());
         }
@@ -6162,23 +8690,41 @@ mod page_language_tests {
         Ok(out)
     }
 
-    fn legacy_insert_alternates(html: &str, links: &[(&str, &str)]) -> Result<Option<String>, String> {
+    fn legacy_insert_alternates(
+        html: &str,
+        links: &[(&str, &str)],
+    ) -> Result<Option<String>, String> {
         let lower = mask_html(html, true, true).to_ascii_lowercase();
-        let head = find_tag(&lower, "<head", 0).and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
+        let head = find_tag(&lower, "<head", 0)
+            .and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
         let Some((open, close)) = head else {
-            return Err("the page has no <head>…</head> to write <link rel=\"alternate\" hreflang> in".into());
+            return Err(
+                "the page has no <head>…</head> to write <link rel=\"alternate\" hreflang> in"
+                    .into(),
+            );
         };
-        let written = prerender::scan(&mask_html(html, false, true)[open..close]).into_iter().any(|e| {
-            e.name == "link"
-                && e.attrs.iter().any(|(name, _)| name == "hreflang")
-                && e.attrs
-                    .iter()
-                    .any(|(name, value)| name == "rel" && value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("alternate")))
-        });
+        let written = prerender::scan(&mask_html(html, false, true)[open..close])
+            .into_iter()
+            .any(|e| {
+                e.name == "link"
+                    && e.attrs.iter().any(|(name, _)| name == "hreflang")
+                    && e.attrs.iter().any(|(name, value)| {
+                        name == "rel"
+                            && value
+                                .split_ascii_whitespace()
+                                .any(|token| token.eq_ignore_ascii_case("alternate"))
+                    })
+            });
         if written {
             return Ok(None);
         }
-        let mut out = String::with_capacity(html.len() + links.iter().map(|(language, url)| language.len() + url.len() + 48).sum::<usize>());
+        let mut out = String::with_capacity(
+            html.len()
+                + links
+                    .iter()
+                    .map(|(language, url)| language.len() + url.len() + 48)
+                    .sum::<usize>(),
+        );
         out.push_str(&html[..close]);
         for (language, url) in links {
             out.push_str("<link rel=\"alternate\" hreflang=\"");
@@ -6193,7 +8739,8 @@ mod page_language_tests {
 
     #[test]
     fn title_text_does_not_close_the_head_or_open_a_template() {
-        let head = "<script type=\"module\" src=\"/assets/app.js\" integrity=\"sha256-AAA=\"></script>";
+        let head =
+            "<script type=\"module\" src=\"/assets/app.js\" integrity=\"sha256-AAA=\"></script>";
         for text in ["literal </head>", "literal <template>", "literal <script>"] {
             let start = format!("<head><title>{text}</title>");
             let html = format!("{start}</head><body></body>");
@@ -6207,24 +8754,48 @@ mod page_language_tests {
             // (matching crates/hermet/src/prerender.rs).
             let rendered_start = format!("<head>{head}<title>{text}</title>");
             let rendered = format!("{rendered_start}</head><body></body>");
-            let body = postprocess_rendered_html_with_lazy(&rendered, &[], head, &[], &[], None, Some("/u"))
-                .unwrap()
-                .html;
-            let expected_canonical = format!("{rendered_start}<link rel=\"canonical\" href=\"/u\"></head><body>");
-            assert_eq!(body.as_ref(), expected_canonical, "canonical misplaced for {text:?}");
+            let body = postprocess_rendered_html_with_lazy(
+                &rendered,
+                &[],
+                head,
+                &[],
+                &[],
+                None,
+                Some("/u"),
+            )
+            .unwrap()
+            .html;
+            let expected_canonical =
+                format!("{rendered_start}<link rel=\"canonical\" href=\"/u\"></head><body>");
+            assert_eq!(
+                body.as_ref(),
+                expected_canonical,
+                "canonical misplaced for {text:?}"
+            );
 
             let with_alternates = insert_alternates(&body, &[("en", "/en")]).unwrap().unwrap();
             let expected_both = format!(
                 "{rendered_start}<link rel=\"canonical\" href=\"/u\"><link rel=\"alternate\" hreflang=\"en\" href=\"/en\"></head><body>"
             );
-            assert_eq!(with_alternates, expected_both, "alternates misplaced for {text:?}");
+            assert_eq!(
+                with_alternates, expected_both,
+                "alternates misplaced for {text:?}"
+            );
 
             // {hermet:head} placed after a <title> containing literal </head> / <template> / <script>
             let after_title_start = format!("<head><title>{text}</title>{head}");
             let after_title = format!("{after_title_start}</head><body></body>");
-            let body_after = postprocess_rendered_html_with_lazy(&after_title, &[], head, &[], &[], None, Some("/u"))
-                .unwrap()
-                .html;
+            let body_after = postprocess_rendered_html_with_lazy(
+                &after_title,
+                &[],
+                head,
+                &[],
+                &[],
+                None,
+                Some("/u"),
+            )
+            .unwrap()
+            .html;
             assert_eq!(
                 body_after.as_ref(),
                 format!("{after_title_start}<link rel=\"canonical\" href=\"/u\"></head><body>"),
@@ -6236,7 +8807,10 @@ mod page_language_tests {
     #[test]
     fn insert_canonical_and_alternates_match_legacy_parity() {
         let url = "https://example.com/a?b=1&c=\"2\"";
-        let links = [("en", "https://example.com/en?a=1&b=2"), ("ja", "https://example.com/ja")];
+        let links = [
+            ("en", "https://example.com/en?a=1&b=2"),
+            ("ja", "https://example.com/ja"),
+        ];
 
         let cases = [
             // Basic and missing/unclosed head

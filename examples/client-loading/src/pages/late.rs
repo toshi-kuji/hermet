@@ -10,5 +10,7 @@ hermet::template!(Late, "pages/late.html", islands { "late-chart": crate::compon
 
 /// `late.html` is a whole document, so this `load` goes to `Page::at` as it is; its Server Islands come with the template.
 pub async fn load() -> Result<Option<Late>> {
-    Ok(Some(Late { title: "A chart from a Server Island" }))
+    Ok(Some(Late {
+        title: "A chart from a Server Island",
+    }))
 }

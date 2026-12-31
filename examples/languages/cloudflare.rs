@@ -15,12 +15,17 @@ fn worker(name: &str) -> Worker {
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     // public_origin(): each generated page names its canonical URL, and static generation writes sitemap.xml. The host
     // is a name for the checks; the sample is not deployed
-    Ok(Config::new().build(Build::prerender()).public_origin("https://languages.example").worker(worker("hermet-languages")))
+    Ok(Config::new()
+        .build(Build::prerender())
+        .public_origin("https://languages.example")
+        .worker(worker("hermet-languages")))
 }
 
 /// For checks only (`hermet build --mode local-checks`): the same site with the routes for checks (feature
 /// local-checks), which the default build does not have: an API, a webhook and a WebSocket route, which answer at the
 /// same URLs as on a site without languages. No page is generated in this mode
 fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().build(Build::worker_build().release().features(["local-checks"])).worker(worker("hermet-languages-local-checks").websockets(WebSockets::Enabled)))
+    Ok(Config::new()
+        .build(Build::worker_build().release().features(["local-checks"]))
+        .worker(worker("hermet-languages-local-checks").websockets(WebSockets::Enabled)))
 }

@@ -67,8 +67,22 @@ pub(crate) fn start_tag(lower: &str, at: usize) -> Option<StartTag<'_>> {
             j += 1;
         }
         match b.get(j) {
-            None => return Some(StartTag { name, attrs, self_closing, end: b.len() }),
-            Some(b'>') => return Some(StartTag { name, attrs, self_closing, end: j + 1 }),
+            None => {
+                return Some(StartTag {
+                    name,
+                    attrs,
+                    self_closing,
+                    end: b.len(),
+                })
+            }
+            Some(b'>') => {
+                return Some(StartTag {
+                    name,
+                    attrs,
+                    self_closing,
+                    end: j + 1,
+                })
+            }
             Some(b'/') => {
                 self_closing = b.get(j + 1) == Some(&b'>');
                 j += 1;
@@ -88,7 +102,11 @@ pub(crate) fn start_tag(lower: &str, at: usize) -> Option<StartTag<'_>> {
             j += 1;
         }
         if b.get(j) != Some(&b'=') {
-            attrs.push(Attr { name: attr_name, value: None, quoted: false });
+            attrs.push(Attr {
+                name: attr_name,
+                value: None,
+                quoted: false,
+            });
             continue;
         }
         j += 1;
@@ -98,17 +116,31 @@ pub(crate) fn start_tag(lower: &str, at: usize) -> Option<StartTag<'_>> {
         match b.get(j) {
             Some(&q @ (b'"' | b'\'')) => {
                 let start = j + 1;
-                let end = lower[start..].find(q as char).map_or(b.len(), |e| start + e);
-                attrs.push(Attr { name: attr_name, value: Some((start, end)), quoted: true });
+                let end = lower[start..]
+                    .find(q as char)
+                    .map_or(b.len(), |e| start + e);
+                attrs.push(Attr {
+                    name: attr_name,
+                    value: Some((start, end)),
+                    quoted: true,
+                });
                 j = (end + 1).min(b.len());
             }
-            Some(b'>') | None => attrs.push(Attr { name: attr_name, value: Some((j, j)), quoted: false }),
+            Some(b'>') | None => attrs.push(Attr {
+                name: attr_name,
+                value: Some((j, j)),
+                quoted: false,
+            }),
             _ => {
                 let start = j;
                 while j < b.len() && !is_space(b[j]) && b[j] != b'>' {
                     j += 1;
                 }
-                attrs.push(Attr { name: attr_name, value: Some((start, j)), quoted: false });
+                attrs.push(Attr {
+                    name: attr_name,
+                    value: Some((start, j)),
+                    quoted: false,
+                });
             }
         }
     }
@@ -117,7 +149,9 @@ pub(crate) fn start_tag(lower: &str, at: usize) -> Option<StartTag<'_>> {
 /// Whether `at` is an end tag for `name` (`</name` followed by a name boundary).
 pub(crate) fn is_end_tag(lower: &str, at: usize, name: &str) -> bool {
     let b = lower.as_bytes();
-    b[at..].starts_with(b"</") && b[at + 2..].starts_with(name.as_bytes()) && tag_name_ends(b.get(at + 2 + name.len()))
+    b[at..].starts_with(b"</")
+        && b[at + 2..].starts_with(name.as_bytes())
+        && tag_name_ends(b.get(at + 2 + name.len()))
 }
 
 /// Position of the first end tag for `name` at or after `from`.
@@ -159,7 +193,10 @@ pub(crate) fn end_tag_end(lower: &str, at: usize) -> usize {
 /// Whether a `<template>` start tag is declarative Shadow DOM (`shadowrootmode` is `open` or `closed`).
 pub(crate) fn is_dsd(lower: &str, tag: &StartTag<'_>) -> bool {
     tag.name == "template"
-        && tag.attr("shadowrootmode").and_then(|a| a.value).is_some_and(|(s, e)| matches!(&lower[s..e], "open" | "closed"))
+        && tag
+            .attr("shadowrootmode")
+            .and_then(|a| a.value)
+            .is_some_and(|(s, e)| matches!(&lower[s..e], "open" | "closed"))
 }
 
 #[cfg(test)]
@@ -177,12 +214,19 @@ mod tests {
         let t = tag(src);
         assert_eq!(t.name, "img");
         assert_eq!(t.end, "<img alt=bob's>".len());
-        assert_eq!(t.attr("alt").map(|a| &src[a.value.unwrap().0..a.value.unwrap().1]), Some("bob's"));
+        assert_eq!(
+            t.attr("alt")
+                .map(|a| &src[a.value.unwrap().0..a.value.unwrap().1]),
+            Some("bob's")
+        );
         // A " in a name is also an ordinary character
         let src = "<p a\"b=1 c>x";
         let t = tag(src);
         assert_eq!(t.end, "<p a\"b=1 c>".len());
-        assert_eq!(t.attrs.iter().map(|a| a.name).collect::<Vec<_>>(), vec!["a\"b", "c"]);
+        assert_eq!(
+            t.attrs.iter().map(|a| a.name).collect::<Vec<_>>(),
+            vec!["a\"b", "c"]
+        );
         // A quote after = encloses the value. A > inside it does not end the tag
         let src = "<p title=\"a > b\" class = 'x'>";
         let t = tag(src);
@@ -195,14 +239,29 @@ mod tests {
         assert_eq!(tag("<script-loader>").name, "script-loader");
         assert_eq!(tag("<script>").name, "script");
         assert!(tag("<script/>").self_closing);
-        assert!(!tag("<a href=/x/>").self_closing, "a trailing / in an unquoted value is part of the value");
+        assert!(
+            !tag("<a href=/x/>").self_closing,
+            "a trailing / in an unquoted value is part of the value"
+        );
         assert!(start_tag("< p>", 0).is_none() && start_tag("<1>", 0).is_none());
-        assert_eq!(tag("<p title=\"x").end, "<p title=\"x".len(), "runs to the end if not closed");
-        assert!(is_end_tag("</script >", 0, "script") && !is_end_tag("</script-loader>", 0, "script"));
+        assert_eq!(
+            tag("<p title=\"x").end,
+            "<p title=\"x".len(),
+            "runs to the end if not closed"
+        );
+        assert!(
+            is_end_tag("</script >", 0, "script") && !is_end_tag("</script-loader>", 0, "script")
+        );
         assert_eq!(find_end_tag("a</styles></style>", "style", 0), Some(10));
         assert_eq!(plain_end_tag_end("</script>", 0, "script"), Some(9));
         assert_eq!(plain_end_tag_end("</title \n>x", 0, "title"), Some(10));
-        for (bad, name) in [("</script", "script"), ("</script ", "script"), ("</script\n<p>", "script"), ("</style x>", "style"), ("</style/>", "style")] {
+        for (bad, name) in [
+            ("</script", "script"),
+            ("</script ", "script"),
+            ("</script\n<p>", "script"),
+            ("</style x>", "style"),
+            ("</style/>", "style"),
+        ] {
             assert_eq!(plain_end_tag_end(bad, 0, name), None, "{bad:?}");
         }
         let dsd = "<template data-x=\"shadowrootmode\" shadowrootmode=open>";

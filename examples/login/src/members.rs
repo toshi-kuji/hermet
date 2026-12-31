@@ -1,6 +1,6 @@
 //! The member type, the email that carries a code, and who an address is.
 
-use hermet::{Member, LoginCode, LoginMessage};
+use hermet::{LoginCode, LoginMessage, Member};
 
 /// Someone who logged in. The site has one member type
 pub const MEMBER: Member = Member::new("member");
@@ -25,7 +25,7 @@ pub fn message(code: &LoginCode) -> LoginMessage {
 /// once make one member.
 #[cfg(target_arch = "wasm32")]
 pub async fn of(deps: hermet::Deps, address: String) -> Result<hermet::LoggedIn, hermet::Reject> {
-    use hermet::{Reject, LoggedIn, User};
+    use hermet::{LoggedIn, Reject, User};
     use worker::wasm_bindgen::JsValue;
 
     #[derive(serde::Deserialize)]
@@ -40,15 +40,31 @@ pub async fn of(deps: hermet::Deps, address: String) -> Result<hermet::LoggedIn,
         .bind(&[JsValue::from(address.as_str()), JsValue::from(now)])?
         .first(None)
         .await?;
-    let row = row.ok_or_else(|| Reject::Internal(worker::Error::RustError("the member row did not come back".to_string())))?;
-    Ok(LoggedIn::new(User { id: format!("member-{}", row.id) }, MEMBER).value(ADDRESS, &address))
+    let row = row.ok_or_else(|| {
+        Reject::Internal(worker::Error::RustError(
+            "the member row did not come back".to_string(),
+        ))
+    })?;
+    Ok(LoggedIn::new(
+        User {
+            id: format!("member-{}", row.id),
+        },
+        MEMBER,
+    )
+    .value(ADDRESS, &address))
 }
 
 /// `POST /logout`: ends the session and sends the browser to the top page.
 #[cfg(target_arch = "wasm32")]
-pub async fn logout(ctx: hermet::context::Form, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn logout(
+    ctx: hermet::context::Form,
+    _form: hermet::FormData,
+) -> Result<hermet::Redirect, hermet::Reject> {
     let cookie = ctx.sessions().end().await?;
-    Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?).set_cookie(cookie))
+    Ok(
+        hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?)
+            .set_cookie(cookie),
+    )
 }
 
 #[cfg(test)]
@@ -72,7 +88,10 @@ mod tests {
             include_str!("../db/migrations/DB/0004_hermet_logins_expires.sql"),
         ]
         .into_iter()
-        .flat_map(|sql| sql.lines().filter(|line| !line.trim_start().starts_with("--")))
+        .flat_map(|sql| {
+            sql.lines()
+                .filter(|line| !line.trim_start().starts_with("--"))
+        })
         .collect::<Vec<_>>()
         .join("\n");
         assert!(logins.contains(hermet::LOGIN_TABLES_SQL.trim()), "{logins}");

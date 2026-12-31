@@ -33,7 +33,16 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn new(code: &'static str, file: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { severity: Severity::Error, code, file: file.into(), line: None, env: None, key: None, message: message.into(), fix: None }
+        Self {
+            severity: Severity::Error,
+            code,
+            file: file.into(),
+            line: None,
+            env: None,
+            key: None,
+            message: message.into(),
+            fix: None,
+        }
     }
 
     pub fn key(mut self, key: impl Into<String>) -> Self {
@@ -77,12 +86,20 @@ impl Diagnostic {
             Some(line) => format!("{}:{line}", self.file),
             None => self.file.clone(),
         };
-        format!("{}: {}", hermet_syntax::display_text(&at), hermet_syntax::display_text(&self.config_text()))
+        format!(
+            "{}: {}",
+            hermet_syntax::display_text(&at),
+            hermet_syntax::display_text(&self.config_text())
+        )
     }
 
     /// One JSON object. The key order is fixed. Missing values are `null`.
     pub fn to_json(&self) -> String {
-        let opt = |v: &Option<String>| v.as_deref().map(json_string).unwrap_or_else(|| "null".to_string());
+        let opt = |v: &Option<String>| {
+            v.as_deref()
+                .map(json_string)
+                .unwrap_or_else(|| "null".to_string())
+        };
         format!(
             "{{\"severity\":{},\"code\":{},\"file\":{},\"line\":{},\"env\":{},\"key\":{},\"message\":{},\"fix\":{}}}",
             json_string(if self.severity == Severity::Error { "error" } else { "warning" }),
@@ -131,8 +148,14 @@ mod tests {
 
     #[test]
     fn json_escapes() {
-        assert_eq!(json_string("a\"b\\c\nd\u{1}é"), "\"a\\\"b\\\\c\\nd\\u0001é\"");
-        let d = Diagnostic::new("x.y", "wrangler.toml", "bad").env("staging").key("cache.enabled").line(3);
+        assert_eq!(
+            json_string("a\"b\\c\nd\u{1}é"),
+            "\"a\\\"b\\\\c\\nd\\u0001é\""
+        );
+        let d = Diagnostic::new("x.y", "wrangler.toml", "bad")
+            .env("staging")
+            .key("cache.enabled")
+            .line(3);
         assert_eq!(d.to_json(), "{\"severity\":\"error\",\"code\":\"x.y\",\"file\":\"wrangler.toml\",\"line\":3,\"env\":\"staging\",\"key\":\"cache.enabled\",\"message\":\"bad\",\"fix\":null}");
         assert_eq!(d.text(), "wrangler.toml:3: [env.staging] bad");
         assert_eq!(d.config_text(), "[env.staging] bad");

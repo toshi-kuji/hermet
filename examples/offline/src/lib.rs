@@ -25,11 +25,23 @@ pub mod manifest {
             .page(Page::at("/", pages::home::load).prerender())
             .page(Page::at("/docs/{name}", pages::doc::load).prerender_each(pages::doc::paths))
             // Two folders of Markdown, each with a style.css of its own
-            .markdown(hermet::markdown!("content/notes").at("/notes/"), hermet::markdown::page)
-            .markdown(hermet::markdown!("content/blog").at("/blog/"), hermet::markdown::page)
+            .markdown(
+                hermet::markdown!("content/notes").at("/notes/"),
+                hermet::markdown::page,
+            )
+            .markdown(
+                hermet::markdown!("content/blog").at("/blog/"),
+                hermet::markdown::page,
+            )
             // Two folders of Markdown, each with a layout.html that has a <script>
-            .markdown(hermet::markdown!("content/journal").at("/journal/"), hermet::markdown::page)
-            .markdown(hermet::markdown!("content/log").at("/log/"), hermet::markdown::page)
+            .markdown(
+                hermet::markdown!("content/journal").at("/journal/"),
+                hermet::markdown::page,
+            )
+            .markdown(
+                hermet::markdown!("content/log").at("/log/"),
+                hermet::markdown::page,
+            )
             // Rendered on request
             .page(Page::at("/now", pages::now::load).until_deploy())
     }

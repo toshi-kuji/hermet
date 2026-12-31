@@ -24,7 +24,13 @@ impl Image {
 
     /// Use a second image up to and including this viewport width (CSS pixels).
     /// Supply one root-relative path, without raw commas or whitespace.
-    pub fn small(mut self, max_width: u32, path: impl Into<String>, width: u32, height: u32) -> Self {
+    pub fn small(
+        mut self,
+        max_width: u32,
+        path: impl Into<String>,
+        width: u32,
+        height: u32,
+    ) -> Self {
         self.small = Some((max_width, path.into(), width, height));
         self
     }
@@ -86,14 +92,19 @@ impl Image {
 
 // Only the Markdown writer emits tags in this checked fragment. Text and attribute
 // values are escaped. Never run this on arbitrary HTML or the finished document.
-pub(crate) fn render(body: &crate::TrustedHtml, mut select: impl FnMut(&str) -> Option<Image>) -> Result<String, String> {
+pub(crate) fn render(
+    body: &crate::TrustedHtml,
+    mut select: impl FnMut(&str) -> Option<Image>,
+) -> Result<String, String> {
     let html = body.as_str();
     let mut out = String::with_capacity(html.len());
     let mut cursor = 0;
     const START: &str = "<p><img src=\"";
     for (at, tail) in html.match_indices(START) {
         let attrs = &html[at + tail.len()..];
-        let Some((src, _)) = attrs.split_once('"') else { continue };
+        let Some((src, _)) = attrs.split_once('"') else {
+            continue;
+        };
         let Some(end) = attrs.find('>') else { continue };
         let end = at + START.len() + end;
         if !html[end..].starts_with("></p>") {
@@ -148,7 +159,10 @@ mod tests {
             "/\\host",
             "/a\nb",
         ] {
-            assert!(render(&body, |_| Some(Image::new(1, 1).small(300, bad, 1, 1))).is_err(), "{bad}");
+            assert!(
+                render(&body, |_| Some(Image::new(1, 1).small(300, bad, 1, 1))).is_err(),
+                "{bad}"
+            );
         }
         for bad in [
             Image::new(0, 1),

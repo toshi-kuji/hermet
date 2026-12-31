@@ -44,7 +44,10 @@ struct Row {
 /// `Ok(())` accepts it, or, after `set_reject`, rejects it for good. An `Err` (each `?` here) is a temporary failure:
 /// the sender's server may send the message again.
 #[cfg(target_arch = "wasm32")]
-pub async fn receive(ctx: hermet::context::IncomingEmail, message: worker::ForwardableEmailMessage) -> Result<(), hermet::Retry> {
+pub async fn receive(
+    ctx: hermet::context::IncomingEmail,
+    message: worker::ForwardableEmailMessage,
+) -> Result<(), hermet::Retry> {
     use crate::bindings::{ARRIVED, BRAKE, DB, MAIL};
     use worker::wasm_bindgen::JsValue;
     if !message.to().eq_ignore_ascii_case(ADDRESS) {
@@ -56,7 +59,9 @@ pub async fn receive(ctx: hermet::context::IncomingEmail, message: worker::Forwa
 
     let db = ctx.bindings().d1(DB)?;
     // A message without a Message-ID cannot be told from another one: it is a new row each time it arrives
-    let message_id = worker::Headers(message.headers()).get("message-id")?.map_or(JsValue::NULL, JsValue::from);
+    let message_id = worker::Headers(message.headers())
+        .get("message-id")?
+        .map_or(JsValue::NULL, JsValue::from);
     // The size can differ from one delivery to the next (servers on the way add headers): it is the one of the bytes that
     // go to R2 below, so a message that is stored keeps its own
     let row: Row = db
@@ -66,7 +71,12 @@ pub async fn receive(ctx: hermet::context::IncomingEmail, message: worker::Forwa
              DO UPDATE SET size = CASE state WHEN 'arriving' THEN excluded.size ELSE size END
              RETURNING id, state",
         )
-        .bind(&[ADDRESS.into(), message.from().into(), message_id, message.raw_size().into()])?
+        .bind(&[
+            ADDRESS.into(),
+            message.from().into(),
+            message_id,
+            message.raw_size().into(),
+        ])?
         .first(None)
         .await?
         .ok_or_else(|| hermet::Retry::because("the row of the message did not come back"))?;
@@ -76,11 +86,18 @@ pub async fn receive(ctx: hermet::context::IncomingEmail, message: worker::Forwa
     }
     // The stream goes to R2 as it arrives, so the Worker never holds the whole message. R2 has to know its length
     let raw = worker::FixedLengthStream::wrap(message.raw_byte_stream(), message.raw_size() as u64);
-    ctx.bindings().r2(MAIL)?.put(key(row.id), raw).execute().await?;
+    ctx.bindings()
+        .r2(MAIL)?
+        .put(key(row.id), raw)
+        .execute()
+        .await?;
     ctx.queue(ARRIVED)?.send(&Stored { id: row.id }).await?;
     // Last: a message that failed before this line is stored and sent to the queue once more when it comes again.
     // The consumer may have been faster
-    db.prepare("UPDATE messages SET state = 'stored' WHERE id = ?1 AND state = 'arriving'").bind(&[row.id.into()])?.run().await?;
+    db.prepare("UPDATE messages SET state = 'stored' WHERE id = ?1 AND state = 'arriving'")
+        .bind(&[row.id.into()])?
+        .run()
+        .await?;
     Ok(())
 }
 
@@ -89,10 +106,24 @@ pub async fn receive(ctx: hermet::context::IncomingEmail, message: worker::Forwa
 #[cfg(target_arch = "wasm32")]
 pub async fn read(ctx: hermet::context::Queue, stored: Stored) -> Result<(), hermet::Retry> {
     use crate::bindings::{DB, MAIL};
-    if ctx.bindings().r2(MAIL)?.head(key(stored.id)).await?.is_none() {
-        return Err(hermet::Retry::because(format!("{} is not in R2", key(stored.id))));
+    if ctx
+        .bindings()
+        .r2(MAIL)?
+        .head(key(stored.id))
+        .await?
+        .is_none()
+    {
+        return Err(hermet::Retry::because(format!(
+            "{} is not in R2",
+            key(stored.id)
+        )));
     }
-    ctx.bindings().d1(DB)?.prepare("UPDATE messages SET state = 'read' WHERE id = ?1").bind(&[stored.id.into()])?.run().await?;
+    ctx.bindings()
+        .d1(DB)?
+        .prepare("UPDATE messages SET state = 'read' WHERE id = ?1")
+        .bind(&[stored.id.into()])?
+        .run()
+        .await?;
     Ok(())
 }
 
@@ -102,7 +133,14 @@ mod tests {
 
     #[test]
     fn every_state_of_the_table_has_its_label() {
-        assert_eq!((state_label("arriving"), state_label("stored"), state_label("read")), ("Arriving", "Stored", "Read"));
+        assert_eq!(
+            (
+                state_label("arriving"),
+                state_label("stored"),
+                state_label("read")
+            ),
+            ("Arriving", "Stored", "Read")
+        );
         assert_eq!(state_label("other"), "Unknown");
     }
 }

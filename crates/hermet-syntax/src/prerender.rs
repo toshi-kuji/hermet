@@ -21,7 +21,9 @@ pub fn output_file(path: &str) -> Result<String, String> {
     if path == "/" {
         return Ok("index.html".to_string());
     }
-    let Some(rest) = path.strip_prefix('/') else { return Err(format!("{path:?} does not start with /")) };
+    let Some(rest) = path.strip_prefix('/') else {
+        return Err(format!("{path:?} does not start with /"));
+    };
     let (body, dir) = match rest.strip_suffix('/') {
         Some(b) => (b, true),
         None => (rest, false),
@@ -33,13 +35,18 @@ pub fn output_file(path: &str) -> Result<String, String> {
         if seg.starts_with('.') {
             return Err(format!("{path:?} has a segment starting with ."));
         }
-        if !seg.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c)) {
+        if !seg
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c))
+        {
             return Err(format!("{path:?} contains a character that is not allowed (only alphanumerics, -._~, and /)"));
         }
     }
     let first = body.split('/').next().unwrap_or("");
     if ["assets", "static", "__hermet"].contains(&first) {
-        return Err(format!("{path:?} is under a path reserved by Hermet (/assets/, /static/, /__hermet/)"));
+        return Err(format!(
+            "{path:?} is under a path reserved by Hermet (/assets/, /static/, /__hermet/)"
+        ));
     }
     if !dir && body.ends_with(".html") {
         return Err(format!("{path:?} ends with .html (Static Assets redirects to the URL without .html, so write that URL)"));
@@ -51,7 +58,11 @@ pub fn output_file(path: &str) -> Result<String, String> {
         let folder = body.strip_suffix("index").unwrap_or_default();
         return Err(format!("{path:?} ends with index (Static Assets serves that file as its folder, so write /{folder})"));
     }
-    Ok(if dir { format!("{body}/index.html") } else { format!("{body}.html") })
+    Ok(if dir {
+        format!("{body}/index.html")
+    } else {
+        format!("{body}.html")
+    })
 }
 
 /// Maps an HTML file in `.hermet/public` to the URL Static Assets serves it at (the inverse of `output_file`). `None` if it is not HTML.
@@ -79,7 +90,13 @@ pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbo
 
 /// The SVG rule (in `_headers` syntax). Hermet adds this same rule for SVG in `static/` and for SVG placed by static generation.
 pub fn svg_rule() -> String {
-    format_rule(SVG_RULE_URL, &[("Content-Security-Policy".into(), SVG_CSP.into()), ("X-Content-Type-Options".into(), "nosniff".into())])
+    format_rule(
+        SVG_RULE_URL,
+        &[
+            ("Content-Security-Policy".into(), SVG_CSP.into()),
+            ("X-Content-Type-Options".into(), "nosniff".into()),
+        ],
+    )
 }
 
 /// URL pattern of the rule for serving XML (`.xml` at any depth, in one rule).
@@ -91,7 +108,13 @@ pub const XML_CSP: &str = "default-src 'none'; sandbox";
 
 /// The XML rule (in `_headers` syntax). Hermet adds it for XML in `public/` and for XML placed by static generation.
 pub fn xml_rule() -> String {
-    format_rule(XML_RULE_URL, &[("Content-Security-Policy".into(), XML_CSP.into()), ("X-Content-Type-Options".into(), "nosniff".into())])
+    format_rule(
+        XML_RULE_URL,
+        &[
+            ("Content-Security-Policy".into(), XML_CSP.into()),
+            ("X-Content-Type-Options".into(), "nosniff".into()),
+        ],
+    )
 }
 
 /// Matches a normalized path or segment against a pattern (`*` matches any characters, `:name` matches one non-empty segment without `/`).
@@ -102,7 +125,10 @@ fn wildcard_matches(pattern: &str, path: &str) -> bool {
                 None => s.is_empty(),
                 Some(b'*') => (0..=s.len()).rev().any(|i| go_ascii(&p[1..], &s[i..])),
                 Some(b':') if p.get(1).is_some_and(|c| c.is_ascii_alphabetic()) => {
-                    let name = 1 + p[2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+                    let name = 1 + p[2..]
+                        .iter()
+                        .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+                        .count();
                     let seg = s.iter().take_while(|c| **c != b'/').count();
                     (1..=seg).rev().any(|i| go_ascii(&p[1 + name..], &s[i..]))
                 }
@@ -116,14 +142,20 @@ fn wildcard_matches(pattern: &str, path: &str) -> bool {
             None => s.is_empty(),
             Some('*') => (0..=s.len()).rev().any(|i| go(&p[1..], &s[i..])),
             Some(':') if p.get(1).is_some_and(|c| c.is_ascii_alphabetic()) => {
-                let name = 1 + p[2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count();
+                let name = 1 + p[2..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+                    .count();
                 let seg = s.iter().take_while(|c| **c != '/').count();
                 (1..=seg).rev().any(|i| go(&p[1 + name..], &s[i..]))
             }
             Some(c) => s.first() == Some(c) && go(&p[1..], &s[1..]),
         }
     }
-    go(&pattern.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
+    go(
+        &pattern.chars().collect::<Vec<_>>(),
+        &path.chars().collect::<Vec<_>>(),
+    )
 }
 
 /// Whether a `_headers` rule URL pattern matches the path (same rules as Cloudflare serving: `*` matches any number of characters,
@@ -134,7 +166,11 @@ pub fn rule_matches(pattern: &str, path: &str) -> bool {
 
 /// Whether a normalized rule path contains a `*` wildcard or `:name` parameter segment.
 fn is_pattern_path(path: &str) -> bool {
-    path.contains('*') || path.as_bytes().windows(2).any(|w| w[0] == b':' && w[1].is_ascii_alphabetic())
+    path.contains('*')
+        || path
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0] == b':' && w[1].is_ascii_alphabetic())
 }
 
 /// The path part of a rule with a host (normalized `https://host/path`). `None` if it has no host.
@@ -146,8 +182,15 @@ fn host_rule_path(key: &str) -> Option<&str> {
 /// The normalization Wrangler applies to the path of a rule URL (same as `new URL("//" + path, "relative://").pathname`. 2026-11-23. Checked with Node 26).
 /// Drops tabs and newlines, drops everything from `?` and `#`, collapses `.` and `..` segments, and percent-encodes whitespace, `"`, `<`, `>`, `^`, `` ` ``, `{`, `}`, control characters, and non-ASCII.
 fn normalize_path(path: &str) -> String {
-    let path: String = path.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-    let path = if path.starts_with('/') { path } else { format!("/{path}") };
+    let path: String = path
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let path = if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    };
     let end = path.find(['?', '#']).unwrap_or(path.len());
     let segs: Vec<&str> = path[1..end].split('/').collect();
     let mut out: Vec<String> = Vec::new();
@@ -186,7 +229,15 @@ fn normalize_path(path: &str) -> String {
 /// Other spellings (`/favicon.%73vg` etc.) are redirected to this path with 307, so rules only need to be matched against this path (2026-11-23. Checked with wrangler dev).
 pub fn served_pathname(file: &str) -> String {
     let encode = |seg: &str| -> String {
-        seg.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+        seg.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
     };
     file.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
@@ -198,7 +249,9 @@ fn rule_key(line: &str) -> Option<String> {
         let rest = rest.trim_start_matches('/');
         let i = rest.find('/').unwrap_or(rest.len());
         let (host, path) = (&rest[..i], rest.get(i + 1..).unwrap_or(""));
-        let port = host.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        let port = host
+            .rsplit_once(':')
+            .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
         if host.is_empty() || port {
             return None;
         }
@@ -213,7 +266,12 @@ fn rule_key(line: &str) -> Option<String> {
     let chars: Vec<char> = key.chars().collect();
     for (i, c) in chars.iter().enumerate() {
         if *c == ':' && chars.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
-            names.push(chars[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').collect());
+            names.push(
+                chars[i + 1..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+                    .collect(),
+            );
         }
     }
     if stars > 1 || (stars == 1 && names.iter().any(|n| n == "splat")) {
@@ -261,7 +319,11 @@ pub fn rule_url(raw: &str) -> Option<&str> {
     if line.is_empty() || line.starts_with('#') || line.encode_utf16().count() > HEADERS_MAX_LINE {
         return None;
     }
-    (line.starts_with('/') || line.split_once("://").is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains(char::is_whitespace))).then_some(line)
+    (line.starts_with('/')
+        || line
+            .split_once("://")
+            .is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains(char::is_whitespace)))
+    .then_some(line)
 }
 
 /// The body of [`header_blocks`]. URLs after reaching `limit` rules are not used (Wrangler's rule). When folding rules, the rules
@@ -273,7 +335,10 @@ fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
     let lines: Vec<&str> = text.lines().collect();
     for (i, raw) in lines.iter().enumerate() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.encode_utf16().count() > HEADERS_MAX_LINE {
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.encode_utf16().count() > HEADERS_MAX_LINE
+        {
             continue;
         }
         if rule_url(raw).is_some() {
@@ -283,11 +348,21 @@ fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
             if used >= limit {
                 stopped = true;
             }
-            if blocks.last().is_some_and(|b| b.key.is_some() && (!b.set.is_empty() || !b.unset.is_empty())) {
+            if blocks
+                .last()
+                .is_some_and(|b| b.key.is_some() && (!b.set.is_empty() || !b.unset.is_empty()))
+            {
                 used += 1;
             }
             let key = if stopped { None } else { rule_key(line) };
-            blocks.push(HeaderBlock { url: line.to_string(), lines: i..lines.len(), key, set: Vec::new(), unset: Vec::new(), detach_any: Vec::new() });
+            blocks.push(HeaderBlock {
+                url: line.to_string(),
+                lines: i..lines.len(),
+                key,
+                set: Vec::new(),
+                unset: Vec::new(),
+                detach_any: Vec::new(),
+            });
             continue;
         }
         let Some(b) = blocks.last_mut() else { continue };
@@ -295,7 +370,13 @@ fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
             continue;
         }
         if let Some(name) = line.strip_prefix('!') {
-            b.detach_any.push(name.split(':').next().unwrap_or("").trim().to_ascii_lowercase());
+            b.detach_any.push(
+                name.split(':')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase(),
+            );
         }
         match line.split_once(':') {
             None => {
@@ -336,11 +417,15 @@ fn classify_segment(seg: &str) -> SegmentKind {
     let b = seg.as_bytes();
     if b.first() == Some(&b':')
         && b.get(1).is_some_and(u8::is_ascii_alphabetic)
-        && b[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && b[2..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_')
     {
         return SegmentKind::PureParam;
     }
-    if b.windows(2).any(|w| w[0] == b':' && w[1].is_ascii_alphabetic()) {
+    if b.windows(2)
+        .any(|w| w[0] == b':' && w[1].is_ascii_alphabetic())
+    {
         SegmentKind::PartialParam
     } else {
         SegmentKind::Literal
@@ -368,7 +453,9 @@ impl<'a> ParamTrie<'a> {
     }
 
     fn insert(&mut self, path: &'a str, rule_idx: usize) {
-        let Some(rest) = path.strip_prefix('/') else { return };
+        let Some(rest) = path.strip_prefix('/') else {
+            return;
+        };
         if self.nodes.is_empty() {
             self.nodes.push(ParamTrieNode::default());
         }
@@ -396,7 +483,9 @@ impl<'a> ParamTrie<'a> {
                     }
                 }
                 SegmentKind::PartialParam => {
-                    if let Some(&(_, child)) = self.nodes[node].partial.iter().find(|(p, _)| *p == seg) {
+                    if let Some(&(_, child)) =
+                        self.nodes[node].partial.iter().find(|(p, _)| *p == seg)
+                    {
                         child
                     } else {
                         let child = self.nodes.len();
@@ -411,7 +500,13 @@ impl<'a> ParamTrie<'a> {
         self.nodes[node].rules.push(rule_idx);
     }
 
-    fn collect_matches(&self, rest: &str, rules: &[IndexedRule<'a>], scope: &HostScope, matched: &mut Vec<usize>) {
+    fn collect_matches(
+        &self,
+        rest: &str,
+        rules: &[IndexedRule<'a>],
+        scope: &HostScope,
+        matched: &mut Vec<usize>,
+    ) {
         if self.nodes.is_empty() {
             return;
         }
@@ -478,7 +573,9 @@ impl<'a> ConfiguredRules<'a> {
         let mut param_trie = ParamTrie::default();
         let mut wildcards: Vec<usize> = Vec::new();
         for b in first.iter().chain(second.iter()) {
-            let Some(key) = b.key.as_deref() else { continue };
+            let Some(key) = b.key.as_deref() else {
+                continue;
+            };
             if b.set.is_empty() && b.unset.is_empty() {
                 continue;
             }
@@ -489,7 +586,11 @@ impl<'a> ConfiguredRules<'a> {
                 let host = rule_host(key);
                 let path = host_rule_path(key).unwrap_or(key);
                 by_key.insert(key, idx);
-                rules.push(IndexedRule { host, path, block: b });
+                rules.push(IndexedRule {
+                    host,
+                    path,
+                    block: b,
+                });
                 if !is_pattern_path(path) {
                     exact.entry(path).or_default().push(idx);
                 } else if path.contains('*') {
@@ -499,7 +600,12 @@ impl<'a> ConfiguredRules<'a> {
                 }
             }
         }
-        Self { rules, exact, param_trie, wildcards }
+        Self {
+            rules,
+            exact,
+            param_trie,
+            wildcards,
+        }
     }
 
     /// All cases to check: no host's rules match, for each host only that host's rules match, and all match.
@@ -537,7 +643,8 @@ impl<'a> ConfiguredRules<'a> {
         }
         if !self.param_trie.is_empty() {
             if let Some(rest) = req.strip_prefix('/') {
-                self.param_trie.collect_matches(rest, &self.rules, scope, &mut matched);
+                self.param_trie
+                    .collect_matches(rest, &self.rules, scope, &mut matched);
             }
         }
         for &idx in &self.wildcards {
@@ -554,7 +661,9 @@ impl<'a> ConfiguredRules<'a> {
 }
 
 /// Applies matched `_headers` blocks in order, implementing Cloudflare's removal and replace-then-append semantics.
-fn apply_matched_blocks<'a>(blocks: impl Iterator<Item = &'a HeaderBlock>) -> Vec<(String, String)> {
+fn apply_matched_blocks<'a>(
+    blocks: impl Iterator<Item = &'a HeaderBlock>,
+) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for b in blocks {
@@ -644,9 +753,20 @@ fn served_headers(blocks: &[HeaderBlock], path: &str, scope: &HostScope) -> Vec<
 /// (2026-11-23, checked in production: when both /x/a/ and /x/* add it, production puts the wildcard's value first), so to work whichever value comes first,
 /// this passes only when all of them are `nosniff`.
 fn document_headers_ok(headers: &[(String, String)], csp: &str) -> bool {
-    let values = |name: &str| headers.iter().filter(|(k, _)| k == name).flat_map(|(_, v)| v.split(',')).map(|v| v.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    let values = |name: &str| {
+        headers
+            .iter()
+            .filter(|(k, _)| k == name)
+            .flat_map(|(_, v)| v.split(','))
+            .map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+    };
     let nosniff = values("x-content-type-options");
-    values("content-security-policy").iter().any(|p| p.eq_ignore_ascii_case(csp)) && !nosniff.is_empty() && nosniff.iter().all(|v| v.eq_ignore_ascii_case("nosniff"))
+    values("content-security-policy")
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(csp))
+        && !nosniff.is_empty()
+        && nosniff.iter().all(|v| v.eq_ignore_ascii_case("nosniff"))
 }
 
 /// If any rule in pre-parsed `blocks` that may match the page (`url` is the unencoded served URL) removes its CSP (`! Content-Security-Policy`), the reason.
@@ -695,7 +815,9 @@ impl HeaderValidator {
         let mut doc_detach_patterns: Vec<(usize, &'static str)> = Vec::new();
 
         for (block_idx, b) in blocks.iter().enumerate() {
-            let Some(key) = b.key.as_deref() else { continue };
+            let Some(key) = b.key.as_deref() else {
+                continue;
+            };
             let path = host_rule_path(key).unwrap_or(key);
             let is_pattern = is_pattern_path(path);
 
@@ -703,7 +825,9 @@ impl HeaderValidator {
                 if is_pattern {
                     csp_detach_patterns.push(block_idx);
                 } else {
-                    csp_detach_exact.entry(path.to_string()).or_insert(block_idx);
+                    csp_detach_exact
+                        .entry(path.to_string())
+                        .or_insert(block_idx);
                 }
             }
             if let Some(name) = b.detach_any.iter().find_map(|n| match n.as_str() {
@@ -714,7 +838,9 @@ impl HeaderValidator {
                 if is_pattern {
                     doc_detach_patterns.push((block_idx, name));
                 } else {
-                    doc_detach_exact.entry(path.to_string()).or_insert((block_idx, name));
+                    doc_detach_exact
+                        .entry(path.to_string())
+                        .or_insert((block_idx, name));
                 }
             }
 
@@ -783,7 +909,11 @@ impl HeaderValidator {
         if exact_len > 0 && matched.len() > exact_len {
             matched.sort_unstable();
         }
-        apply_matched_blocks(matched.into_iter().map(|rule_idx| &self.blocks[self.rules[rule_idx]]))
+        apply_matched_blocks(
+            matched
+                .into_iter()
+                .map(|rule_idx| &self.blocks[self.rules[rule_idx]]),
+        )
     }
 
     /// Computes [`served_rules`] from the pre-parsed index without re-parsing `_headers` or rebuilding `ConfiguredRules`.
@@ -840,7 +970,13 @@ impl HeaderValidator {
     }
 
     fn document_problem(&self, path: &str, kind: &Restricted) -> Option<String> {
-        let Restricted { what, ext, url, csp, rule } = kind;
+        let Restricted {
+            what,
+            ext,
+            url,
+            csp,
+            rule,
+        } = kind;
         // Rule URLs are case-sensitive, so the rule (/*.svg) does not match .SVG
         if !path.ends_with(ext) {
             return Some(format!("{path}: use a lowercase {ext} extension (otherwise the {what} rule {url} does not match)"));
@@ -862,7 +998,11 @@ impl HeaderValidator {
                 return Some(format!("{path}: the _headers rule {} removes {name} (an {what} opened directly is a document in which scripts can run, so it must not be removed)", self.blocks[idx].url));
             }
         }
-        if self.host_scopes.iter().any(|scope| !document_headers_ok(&self.served_headers_at(&req, scope), csp)) {
+        if self
+            .host_scopes
+            .iter()
+            .any(|scope| !document_headers_ok(&self.served_headers_at(&req, scope), csp))
+        {
             return Some(format!(
                 "{path}: the required restriction is not applied to this {what} (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
                 rule()
@@ -879,8 +1019,20 @@ pub fn csp_detach_problem(url: &str, headers_text: &str) -> Option<String> {
     csp_detach_problem_in(url, &header_blocks(headers_text))
 }
 
-const SVG_RESTRICTED: Restricted = Restricted { what: "SVG", ext: ".svg", url: SVG_RULE_URL, csp: SVG_CSP, rule: svg_rule };
-const XML_RESTRICTED: Restricted = Restricted { what: "XML", ext: ".xml", url: XML_RULE_URL, csp: XML_CSP, rule: xml_rule };
+const SVG_RESTRICTED: Restricted = Restricted {
+    what: "SVG",
+    ext: ".svg",
+    url: SVG_RULE_URL,
+    csp: SVG_CSP,
+    rule: svg_rule,
+};
+const XML_RESTRICTED: Restricted = Restricted {
+    what: "XML",
+    ext: ".xml",
+    url: XML_RULE_URL,
+    csp: XML_CSP,
+    rule: xml_rule,
+};
 
 /// Checks that the required restrictions apply to a published SVG (`path` is the path from the public directory with a leading `/`, not encoded). If not, the reason.
 /// Required: with the headers actually attached under Wrangler and Cloudflare rules, [`SVG_CSP`] and `nosniff` take effect (for rules with a host,
@@ -906,7 +1058,10 @@ struct Restricted {
 
 fn document_problem(path: &str, headers_text: &str, kind: &Restricted) -> Option<String> {
     if !path.ends_with(kind.ext) {
-        return Some(format!("{path}: use a lowercase {} extension (otherwise the {} rule {} does not match)", kind.ext, kind.what, kind.url));
+        return Some(format!(
+            "{path}: use a lowercase {} extension (otherwise the {} rule {} does not match)",
+            kind.ext, kind.what, kind.url
+        ));
     }
     HeaderValidator::new(headers_text).document_problem(path, kind)
 }
@@ -916,13 +1071,25 @@ fn document_problem(path: &str, headers_text: &str, kind: &Restricted) -> Option
 /// other forms that can occur, repeated `/`). For other files, only `/<rel>`. Redirects from other `%` spellings (`/x/%61/`) are not included
 /// ([`fold_page_rules`] allows exactly that difference).
 fn answered_urls(rel: &str) -> (Vec<String>, Option<String>) {
-    let Some(url) = served_url(rel) else { return (vec![format!("/{rel}")], None) };
+    let Some(url) = served_url(rel) else {
+        return (vec![format!("/{rel}")], None);
+    };
     let mut v = vec![url.clone()];
     if url == "/" {
-        v.extend(["/index.html".to_string(), "/index".to_string(), "//".to_string()]);
+        v.extend([
+            "/index.html".to_string(),
+            "/index".to_string(),
+            "//".to_string(),
+        ]);
     } else if let Some(base) = url.strip_suffix('/') {
         let last = base.rfind('/').unwrap_or(0);
-        v.extend([base.to_string(), format!("{url}index.html"), format!("{url}index"), format!("{url}/"), format!("{}/{}", &base[..=last], &url[last + 1..])]);
+        v.extend([
+            base.to_string(),
+            format!("{url}index.html"),
+            format!("{url}index"),
+            format!("{url}/"),
+            format!("{}/{}", &base[..=last], &url[last + 1..]),
+        ]);
     } else {
         v.extend([format!("{url}.html"), format!("{url}/")]);
     }
@@ -932,7 +1099,13 @@ fn answered_urls(rel: &str) -> (Vec<String>, Option<String>) {
 /// Headers allowed in folded rules: only the ones Hermet adds to page responses (the 4 of the Gate and `write_prerendered`, and the version of
 /// the site's Service Worker that static generation writes into the rules of the pages it stores). Rules with headers the site
 /// added in middleware (`permissions-policy` etc.) are not folded (to limit headers that can be attached to redirects to these).
-pub const FOLDABLE_HEADERS: [&str; 5] = ["content-security-policy", "x-content-type-options", "referrer-policy", "cache-control", "hermet-sw-version"];
+pub const FOLDABLE_HEADERS: [&str; 5] = [
+    "content-security-policy",
+    "x-content-type-options",
+    "referrer-policy",
+    "cache-control",
+    "hermet-sw-version",
+];
 
 /// Redirect sources in `_redirects` (fixed URLs only; in the form matched against rules when serving = the normalized, still-encoded path). As in Wrangler 4.162.0's parseRedirects, a trailing ` # …`
 /// is dropped, `/` is prepended if missing, and the same normalization as `_headers` URLs is applied (drop from `?` and `#`, collapse `.` and `..`)
@@ -946,8 +1119,13 @@ pub(crate) fn redirect_sources(text: &str) -> Result<Vec<String>, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.find(" #").or_else(|| line.find("\t#")).map_or(line, |i| &line[..i]);
-        let Some(from) = line.split_whitespace().next() else { continue };
+        let line = line
+            .find(" #")
+            .or_else(|| line.find("\t#"))
+            .map_or(line, |i| &line[..i]);
+        let Some(from) = line.split_whitespace().next() else {
+            continue;
+        };
         if from.contains("://") {
             return Err(from.to_string());
         }
@@ -989,14 +1167,24 @@ const UNFOLDED_NAMED: usize = 3;
 /// [`fold_page_rules`], with what stood in the way where page rules were left as they were: one sentence for each folder that has two or
 /// more page rules and was not folded, the folder with the most rules first (and one sentence alone when `_redirects` stops all folding).
 /// The caller shows them when `_headers` still has more rules than it may: the count alone does not say which page to change.
-pub fn fold_page_rules_why(current: &str, staged: &str, files: &[String], redirects: &str) -> (String, Vec<String>) {
+pub fn fold_page_rules_why(
+    current: &str,
+    staged: &str,
+    files: &[String],
+    redirects: &str,
+) -> (String, Vec<String>) {
     fold_rules(current, staged, files, redirects, false)
 }
 
 /// Static generation tries a second pass across sibling folders only if the first
 /// pass still leaves more rules than Cloudflare accepts. Both passes compare
 /// the served headers with the same original, including any site rules.
-pub fn fold_page_rules_for_build(current: &str, staged: &str, files: &[String], redirects: &str) -> (String, Vec<String>) {
+pub fn fold_page_rules_for_build(
+    current: &str,
+    staged: &str,
+    files: &[String],
+    redirects: &str,
+) -> (String, Vec<String>) {
     fold_rules(current, staged, files, redirects, true)
 }
 
@@ -1025,7 +1213,9 @@ fn folded_block(pattern: &str, headers: &[(String, String)]) -> HeaderBlock {
     let set = if key.is_some() {
         headers
             .iter()
-            .filter(|(k, v)| k.encode_utf16().count() + 2 + v.encode_utf16().count() <= HEADERS_MAX_LINE)
+            .filter(|(k, v)| {
+                k.encode_utf16().count() + 2 + v.encode_utf16().count() <= HEADERS_MAX_LINE
+            })
             .cloned()
             .collect()
     } else {
@@ -1046,7 +1236,10 @@ fn apply_accepted_folds_to_text(result: &mut String, accepted: &[&Fold<'_>]) {
     if accepted.is_empty() {
         return;
     }
-    let remove: HashSet<&str> = accepted.iter().flat_map(|f| f.remove.iter().map(String::as_str)).collect();
+    let remove: HashSet<&str> = accepted
+        .iter()
+        .flat_map(|f| f.remove.iter().map(String::as_str))
+        .collect();
     *result = remove_blocks(result, &remove);
     if !result.is_empty() && !result.ends_with('\n') {
         result.push('\n');
@@ -1069,8 +1262,12 @@ fn apply_folds<'a>(
     if batch.is_empty() {
         return;
     }
-    let remove: HashSet<&str> = batch.iter().flat_map(|f| f.remove.iter().map(String::as_str)).collect();
-    let mut trial: Vec<HeaderBlock> = Vec::with_capacity(staged_blocks.len().saturating_sub(remove.len()) + batch.len());
+    let remove: HashSet<&str> = batch
+        .iter()
+        .flat_map(|f| f.remove.iter().map(String::as_str))
+        .collect();
+    let mut trial: Vec<HeaderBlock> =
+        Vec::with_capacity(staged_blocks.len().saturating_sub(remove.len()) + batch.len());
     for b in staged_blocks.iter() {
         if !remove.contains(b.url.as_str()) {
             trial.push(b.clone());
@@ -1103,14 +1300,27 @@ fn one_level_parent(req: &str) -> Option<&str> {
     Some(&body[..=slash])
 }
 
-fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, siblings: bool) -> (String, Vec<String>) {
+fn fold_rules(
+    current: &str,
+    staged: &str,
+    files: &[String],
+    redirects: &str,
+    siblings: bool,
+) -> (String, Vec<String>) {
     let sources = match redirect_sources(redirects) {
         Ok(sources) => sources,
         Err(from) => return (staged.to_string(), vec![format!("No page rules were folded: _redirects has the source {from}, a pattern or a URL with a host, so the URLs that redirect cannot be listed.")]),
     };
-    let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
+    let join = |a: &str, b: &str| {
+        if a.is_empty() || a.ends_with('\n') {
+            format!("{a}{b}")
+        } else {
+            format!("{a}\n{b}")
+        }
+    };
     // URLs Static Assets answers (in the form matched against rules when serving = the encoded path), and which page URL each one belongs to
-    let mut requests: Vec<(String, Option<String>)> = sources.into_iter().map(|s| (s, None)).collect();
+    let mut requests: Vec<(String, Option<String>)> =
+        sources.into_iter().map(|s| (s, None)).collect();
     let mut pages: HashSet<String> = HashSet::with_capacity(files.len());
     let mut requests_by_page: HashMap<String, Vec<String>> = HashMap::with_capacity(files.len());
     for rel in files {
@@ -1121,7 +1331,10 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         for u in urls {
             let req = served_pathname(&u);
             if let Some(p) = &page {
-                requests_by_page.entry(p.clone()).or_default().push(req.clone());
+                requests_by_page
+                    .entry(p.clone())
+                    .or_default()
+                    .push(req.clone());
             }
             requests.push((req, page.clone()));
         }
@@ -1145,7 +1358,9 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     let mut before_exact: HashMap<&str, Vec<(usize, &str)>> = HashMap::with_capacity(before.len());
     let mut before_patterns: Vec<(usize, &str, &str)> = Vec::new();
     for (idx, o) in before.iter().enumerate() {
-        let Some(key) = o.key.as_deref() else { continue };
+        let Some(key) = o.key.as_deref() else {
+            continue;
+        };
         let path = host_rule_path(key).unwrap_or(key);
         if is_pattern_path(path) {
             before_patterns.push((idx, key, path));
@@ -1165,16 +1380,33 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     let mut folders: Vec<(String, Folder)> = Vec::new();
     let mut folder_idx: HashMap<String, usize> = HashMap::new();
     let mut noted_urls: HashSet<String> = HashSet::new();
-    fn folder<'a>(folders: &'a mut Vec<(String, Folder)>, folder_idx: &mut HashMap<String, usize>, parent: &str) -> &'a mut Folder {
+    fn folder<'a>(
+        folders: &'a mut Vec<(String, Folder)>,
+        folder_idx: &mut HashMap<String, usize>,
+        parent: &str,
+    ) -> &'a mut Folder {
         if let Some(&i) = folder_idx.get(parent) {
             return &mut folders[i].1;
         }
         let i = folders.len();
         folder_idx.insert(parent.to_string(), i);
-        folders.push((parent.to_string(), Folder { rules: 0, notes: Vec::new() }));
+        folders.push((
+            parent.to_string(),
+            Folder {
+                rules: 0,
+                notes: Vec::new(),
+            },
+        ));
         &mut folders[i].1
     }
-    fn note(folders: &mut Vec<(String, Folder)>, folder_idx: &mut HashMap<String, usize>, noted_urls: &mut HashSet<String>, parent: &str, what: String, url: &str) {
+    fn note(
+        folders: &mut Vec<(String, Folder)>,
+        folder_idx: &mut HashMap<String, usize>,
+        noted_urls: &mut HashSet<String>,
+        parent: &str,
+        what: String,
+        url: &str,
+    ) {
         let f = folder(folders, folder_idx, parent);
         match f.notes.iter_mut().find(|(w, _)| *w == what) {
             Some((_, urls)) => {
@@ -1200,27 +1432,58 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     let mut matching: Vec<(usize, &str)> = Vec::new();
     for b in &active_staged {
         let url = &b.url;
-        let plain = b.key.as_deref() == Some(url.as_str()) && !url.contains(['*', ':']) && url.ends_with('/') && url != "/" && pages.contains(url);
+        let plain = b.key.as_deref() == Some(url.as_str())
+            && !url.contains(['*', ':'])
+            && url.ends_with('/')
+            && url != "/"
+            && pages.contains(url);
         if !plain {
             continue;
         }
         let parent = parent_of(url);
         folder(&mut folders, &mut folder_idx, &parent).rules += 1;
-        let foldable = !b.set.is_empty() && b.set.iter().all(|(k, _)| FOLDABLE_HEADERS.contains(&k.as_str())) && b.unset.is_empty() && b.detach_any.is_empty();
+        let foldable = !b.set.is_empty()
+            && b.set
+                .iter()
+                .all(|(k, _)| FOLDABLE_HEADERS.contains(&k.as_str()))
+            && b.unset.is_empty()
+            && b.detach_any.is_empty();
         if !foldable {
-            let other: Vec<&str> = b.set.iter().map(|(k, _)| k.as_str()).filter(|k| !FOLDABLE_HEADERS.contains(k)).collect();
+            let other: Vec<&str> = b
+                .set
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .filter(|k| !FOLDABLE_HEADERS.contains(k))
+                .collect();
             let what = if !other.is_empty() {
-                format!("a header Hermet does not add to pages ({})", other.join(", "))
+                format!(
+                    "a header Hermet does not add to pages ({})",
+                    other.join(", ")
+                )
             } else if !b.unset.is_empty() || !b.detach_any.is_empty() {
                 "a line that removes a header (! name)".to_string()
             } else {
                 "no header".to_string()
             };
-            note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, format!("has {what}"), url);
+            note(
+                &mut folders,
+                &mut folder_idx,
+                &mut noted_urls,
+                &parent,
+                format!("has {what}"),
+                url,
+            );
             continue;
         }
         if staged_url_counts.get(url.as_str()).copied().unwrap_or(0) > 1 {
-            note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, "has more than one rule".to_string(), url);
+            note(
+                &mut folders,
+                &mut folder_idx,
+                &mut noted_urls,
+                &parent,
+                "has more than one rule".to_string(),
+                url,
+            );
             continue;
         }
         let variants = requests_by_page.get(url).map(Vec::as_slice).unwrap_or(&[]);
@@ -1241,8 +1504,24 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         }
         if matching.len() != 1 {
             match matching.iter().find(|(_, k)| *k != url.as_str()) {
-                Some((_, k)) => note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, format!("is also matched by the rule {k} (the page or a URL that redirects to it)"), url),
-                None => note(&mut folders, &mut folder_idx, &mut noted_urls, &parent, "is matched by no rule or by its own rule twice".to_string(), url),
+                Some((_, k)) => note(
+                    &mut folders,
+                    &mut folder_idx,
+                    &mut noted_urls,
+                    &parent,
+                    format!(
+                        "is also matched by the rule {k} (the page or a URL that redirects to it)"
+                    ),
+                    url,
+                ),
+                None => note(
+                    &mut folders,
+                    &mut folder_idx,
+                    &mut noted_urls,
+                    &parent,
+                    "is matched by no rule or by its own rule twice".to_string(),
+                    url,
+                ),
             }
             continue;
         }
@@ -1256,11 +1535,23 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     }
     // The header names in which two sets differ (a name one of them lacks included)
     fn differ(a: &Headers, b: &Headers) -> String {
-        let mut names: Vec<&str> = a.iter().chain(b.iter()).map(|(k, _)| k.as_str()).filter(|k| a.iter().find(|(n, _)| n == k).map(|(_, v)| v) != b.iter().find(|(n, _)| n == k).map(|(_, v)| v)).collect();
+        let mut names: Vec<&str> = a
+            .iter()
+            .chain(b.iter())
+            .map(|(k, _)| k.as_str())
+            .filter(|k| {
+                a.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+                    != b.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+            })
+            .collect();
         names.sort_unstable();
         names.dedup();
         // Sets are compared as written, so the same headers in another order are another group
-        if names.is_empty() { "the order of the header lines".to_string() } else { names.join(", ") }
+        if names.is_empty() {
+            "the order of the header lines".to_string()
+        } else {
+            names.join(", ")
+        }
     }
     // In each folder, the group with the most pages (the first of equals): the other pages are said to differ from it, not it from them
     let mut best_for_folder: HashMap<&str, (usize, usize)> = HashMap::with_capacity(folders.len());
@@ -1276,7 +1567,11 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             })
             .or_insert((us.len(), i));
     }
-    let largest: Vec<bool> = buckets.iter().enumerate().map(|(i, (d, _, _))| best_for_folder[d.as_str()].1 == i).collect();
+    let largest: Vec<bool> = buckets
+        .iter()
+        .enumerate()
+        .map(|(i, (d, _, _))| best_for_folder[d.as_str()].1 == i)
+        .collect();
     // Compare response headers for every URL Static Assets answers, before and after folding
     let before_index = ConfiguredRules::from_blocks(&before);
     let scopes = before_index.host_scopes();
@@ -1290,7 +1585,9 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
     fn placeholder_conflict(pattern: &str, set: &Headers) -> Option<String> {
         for token in pattern.split('/').filter(|s| s.starts_with(':')) {
             if let Some((name, _)) = set.iter().find(|(_, value)| value.contains(token)) {
-                return Some(format!("Cloudflare would replace {token} in the {name} header"));
+                return Some(format!(
+                    "Cloudflare would replace {token} in the {name} header"
+                ));
             }
         }
         None
@@ -1314,8 +1611,21 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         if urls.len() < 2 {
             // A page alone with its headers: said where the folder's largest group names it, or here when every page of the folder is alone
             if largest[i] {
-                if let Some(other_idx) = buckets_by_parent.get(parent.as_str()).and_then(|bs| bs.iter().copied().find(|&j| &buckets[j].1 != set)) {
-                    note(&mut folders, &mut folder_idx, &mut noted_urls, parent, format!("No two of the pages carry the same headers ({} differs)", differ(set, &buckets[other_idx].1)), "");
+                if let Some(other_idx) = buckets_by_parent
+                    .get(parent.as_str())
+                    .and_then(|bs| bs.iter().copied().find(|&j| &buckets[j].1 != set))
+                {
+                    note(
+                        &mut folders,
+                        &mut folder_idx,
+                        &mut noted_urls,
+                        parent,
+                        format!(
+                            "No two of the pages carry the same headers ({} differs)",
+                            differ(set, &buckets[other_idx].1)
+                        ),
+                        "",
+                    );
                 }
             }
             continue;
@@ -1351,27 +1661,53 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             continue;
         }
         if let Some(reason) = placeholder_conflict(&pattern, set) {
-            note(&mut folders, &mut folder_idx, &mut noted_urls, parent, reason, "");
+            note(
+                &mut folders,
+                &mut folder_idx,
+                &mut noted_urls,
+                parent,
+                reason,
+                "",
+            );
             continue;
         }
-        candidates.push(Fold { pattern, headers: set, parents: vec![parent], remove: urls.clone() });
+        candidates.push(Fold {
+            pattern,
+            headers: set,
+            parents: vec![parent],
+            remove: urls.clone(),
+        });
     }
     let mut accepted_pass1: Vec<&Fold<'_>> = Vec::new();
-    apply_folds(&mut active_staged, &candidates, &equivalent, &mut |f, accepted| {
-        let parent = f.parents[0];
-        if accepted {
-            folded.insert(parent.to_string());
-            accepted_pass1.push(f);
-        } else {
-            note(&mut folders, &mut folder_idx, &mut noted_urls, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &f.pattern);
-        }
-    });
+    apply_folds(
+        &mut active_staged,
+        &candidates,
+        &equivalent,
+        &mut |f, accepted| {
+            let parent = f.parents[0];
+            if accepted {
+                folded.insert(parent.to_string());
+                accepted_pass1.push(f);
+            } else {
+                note(&mut folders, &mut folder_idx, &mut noted_urls, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &f.pattern);
+            }
+        },
+    );
     apply_accepted_folds_to_text(&mut result, &accepted_pass1);
-    let sibling_notes = if siblings && current_blocks.len() + active_staged.len() > HEADERS_MAX_RULES {
-        fold_siblings(&mut result, &mut active_staged, &buckets, &mut folded, &requests, &requests_by_grandparent, &equivalent)
-    } else {
-        Vec::new()
-    };
+    let sibling_notes =
+        if siblings && current_blocks.len() + active_staged.len() > HEADERS_MAX_RULES {
+            fold_siblings(
+                &mut result,
+                &mut active_staged,
+                &buckets,
+                &mut folded,
+                &requests,
+                &requests_by_grandparent,
+                &equivalent,
+            )
+        } else {
+            Vec::new()
+        };
     fn fold_siblings(
         result: &mut String,
         active_staged: &mut Vec<HeaderBlock>,
@@ -1389,7 +1725,10 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         let mut groups = std::collections::BTreeMap::new();
         for (parent, set, urls) in buckets {
             if parent != "/" {
-                groups.entry(parent_of(parent)).or_insert_with(Vec::new).push((parent, set, urls));
+                groups
+                    .entry(parent_of(parent))
+                    .or_insert_with(Vec::new)
+                    .push((parent, set, urls));
             }
         }
         let mut candidates = Vec::new();
@@ -1406,21 +1745,40 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             }
             let &(_, common, example) = group.iter().max_by_key(|(_, set, _)| counts[set]).unwrap();
             if let Some(&(_, other, urls)) = group.iter().find(|(_, set, _)| *set != common) {
-                sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: {} differs from {} in {}.", urls[0], example[0], differ(common, other)));
+                sibling_notes.insert(
+                    prefix,
+                    format!(
+                        "Cannot fold into {pattern}: {} differs from {} in {}.",
+                        urls[0],
+                        example[0],
+                        differ(common, other)
+                    ),
+                );
                 continue;
             }
             if let Some(reason) = placeholder_conflict(&pattern, common) {
-                sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: {reason} for {}.", example[0]));
+                sibling_notes.insert(
+                    prefix,
+                    format!("Cannot fold into {pattern}: {reason} for {}.", example[0]),
+                );
                 continue;
             }
-            let pages: HashSet<&str> = group.iter().flat_map(|(_, _, urls)| urls.iter().map(String::as_str)).collect();
+            let pages: HashSet<&str> = group
+                .iter()
+                .flat_map(|(_, _, urls)| urls.iter().map(String::as_str))
+                .collect();
             if let Some((path, _)) = requests_by_grandparent
                 .get(prefix.as_str())
                 .into_iter()
                 .flat_map(|idxs| idxs.iter().map(|&idx| &requests[idx]))
                 .find(|(_, p)| !p.as_ref().is_some_and(|page| pages.contains(page.as_str())))
             {
-                sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: it also matches {path} outside this group."));
+                sibling_notes.insert(
+                    prefix,
+                    format!(
+                        "Cannot fold into {pattern}: it also matches {path} outside this group."
+                    ),
+                );
                 continue;
             }
             // Replace the exact rules that remain and the one-segment rules
@@ -1435,22 +1793,41 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
                     remove.extend_from_slice(urls);
                 }
             }
-            candidates.push(Fold { pattern, headers: common, parents, remove });
+            candidates.push(Fold {
+                pattern,
+                headers: common,
+                parents,
+                remove,
+            });
         }
         let mut accepted_pass2: Vec<&Fold<'_>> = Vec::new();
-        apply_folds(active_staged, &candidates, equivalent, &mut |f, accepted| {
-            if accepted {
-                // A conflict with :p alone no longer matters after a successful second pass.
-                folded.extend(f.parents.iter().map(|p| p.to_string()));
-                accepted_pass2.push(f);
-            } else {
-                sibling_notes.insert(parent_of(f.parents[0]), format!("Cannot fold into {}: the served headers would change.", f.pattern));
-            }
-        });
+        apply_folds(
+            active_staged,
+            &candidates,
+            equivalent,
+            &mut |f, accepted| {
+                if accepted {
+                    // A conflict with :p alone no longer matters after a successful second pass.
+                    folded.extend(f.parents.iter().map(|p| p.to_string()));
+                    accepted_pass2.push(f);
+                } else {
+                    sibling_notes.insert(
+                        parent_of(f.parents[0]),
+                        format!(
+                            "Cannot fold into {}: the served headers would change.",
+                            f.pattern
+                        ),
+                    );
+                }
+            },
+        );
         apply_accepted_folds_to_text(result, &accepted_pass2);
         sibling_notes.into_values().collect()
     }
-    let mut left: Vec<(String, Folder)> = folders.into_iter().filter(|(d, f)| f.rules >= 2 && !f.notes.is_empty() && !folded.contains(d)).collect();
+    let mut left: Vec<(String, Folder)> = folders
+        .into_iter()
+        .filter(|(d, f)| f.rules >= 2 && !f.notes.is_empty() && !folded.contains(d))
+        .collect();
     left.sort_by(|a, b| b.1.rules.cmp(&a.1.rules).then_with(|| a.0.cmp(&b.0)));
     let mut why: Vec<_> = left
         .into_iter()
@@ -1459,7 +1836,12 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
                 .notes
                 .iter()
                 .map(|(what, urls)| {
-                    let named = urls.iter().take(UNFOLDED_NAMED).cloned().collect::<Vec<_>>().join(", ");
+                    let named = urls
+                        .iter()
+                        .take(UNFOLDED_NAMED)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let more = urls.len().saturating_sub(UNFOLDED_NAMED);
                     match (urls.len(), more) {
                         // Said of the folder, not of a page
@@ -1470,7 +1852,11 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
                     }
                 })
                 .collect();
-            format!("The {} page rules under {parent} were not folded into {parent}:p/. {}.", f.rules, notes.join("; "))
+            format!(
+                "The {} page rules under {parent} were not folded into {parent}:p/. {}.",
+                f.rules,
+                notes.join("; ")
+            )
         })
         .collect();
     why.extend(sibling_notes);
@@ -1481,20 +1867,31 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
 fn remove_blocks(text: &str, urls: &HashSet<&str>) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut drop = vec![false; lines.len()];
-    for b in header_blocks(text).into_iter().filter(|b| urls.contains(b.url.as_str())) {
+    for b in header_blocks(text)
+        .into_iter()
+        .filter(|b| urls.contains(b.url.as_str()))
+    {
         for i in b.lines {
             if !lines[i].trim_start().starts_with('#') {
                 drop[i] = true;
             }
         }
     }
-    lines.iter().zip(&drop).filter(|(_, d)| !**d).map(|(l, _)| *l).collect()
+    lines
+        .iter()
+        .zip(&drop)
+        .filter(|(_, d)| !**d)
+        .map(|(l, _)| *l)
+        .collect()
 }
 
 /// Splits `_headers` into rules (URL line and list of headers to add). Split by [`header_blocks`] (same as Wrangler).
 /// URLs are kept as written (not normalized). For the headers actually attached, see [`served_rules`].
 pub fn parse_headers(text: &str) -> Vec<Rule> {
-    header_blocks(text).into_iter().map(|b| (b.url, b.set)).collect()
+    header_blocks(text)
+        .into_iter()
+        .map(|b| (b.url, b.set))
+        .collect()
 }
 
 /// Writes rules in `_headers` syntax.
@@ -1512,15 +1909,24 @@ pub fn headers_problems(text: &str) -> Vec<String> {
     for (i, line) in text.lines().enumerate() {
         // Accept LF and CRLF. Reject separators whose interpretation differs between parsers.
         if line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{feff}']) {
-            out.push(format!("line {} of _headers contains ambiguous whitespace or a line separator", i + 1));
+            out.push(format!(
+                "line {} of _headers contains ambiguous whitespace or a line separator",
+                i + 1
+            ));
         }
         if line.chars().count() > HEADERS_MAX_LINE {
-            out.push(format!("line {} of _headers is {} characters long (the limit is {HEADERS_MAX_LINE})", i + 1, line.chars().count()));
+            out.push(format!(
+                "line {} of _headers is {} characters long (the limit is {HEADERS_MAX_LINE})",
+                i + 1,
+                line.chars().count()
+            ));
         }
     }
     let n = parse_headers(text).len();
     if n > HEADERS_MAX_RULES {
-        out.push(format!("_headers has {n} rules (the limit is {HEADERS_MAX_RULES})"));
+        out.push(format!(
+            "_headers has {n} rules (the limit is {HEADERS_MAX_RULES})"
+        ));
     }
     out
 }
@@ -1535,10 +1941,24 @@ pub fn headers_problems(text: &str) -> Vec<String> {
 ///
 /// Handles the HTML forms listed here, such as tag and attribute name case and quoting (names are case-insensitive, quotes are `"`, `'`, or none, comments are not read,
 /// the content of `<script>`, `<style>`, `<textarea>`, `<title>` is not read as tags, character references in attribute values are decoded, the first of duplicate attributes wins).
-pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn check_page(
+    url: &str,
+    html: &str,
+    rules: &[Rule],
+    exists: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     let served: Vec<&Rule> = rules.iter().filter(|(u, _)| u == url).collect();
-    let policies: Vec<Vec<String>> = served.iter().map(|(_, h)| h.iter().filter(|(k, _)| k == "content-security-policy").flat_map(|(_, v)| v.split(',').map(|p| p.trim().to_string())).filter(|p| !p.is_empty()).collect()).collect();
+    let policies: Vec<Vec<String>> = served
+        .iter()
+        .map(|(_, h)| {
+            h.iter()
+                .filter(|(k, _)| k == "content-security-policy")
+                .flat_map(|(_, v)| v.split(',').map(|p| p.trim().to_string()))
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .collect();
     if served.is_empty() || policies.iter().any(|p| p.is_empty()) {
         out.push(format!("{url}: no content-security-policy is applied to this URL by _headers (there is no rule for it, or another rule removes it)"));
         return out;
@@ -1546,15 +1966,33 @@ pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -
     // For each policy, the directive that actually applies to the element (for `<script>`, the first of script-src-elem → script-src → default-src; for `<style>`,
     // style-src-elem → style-src → default-src). A policy with none of them does not restrict that element (e.g. only frame-ancestors)
     let directive = |csp: &str, names: [&str; 3]| -> Option<Vec<String>> {
-        let ds: Vec<Vec<&str>> = csp.split(';').map(|d| d.split_whitespace().collect::<Vec<_>>()).collect();
-        names.iter().find_map(|name| ds.iter().find(|d| d.first().is_some_and(|n| n.eq_ignore_ascii_case(name)))).map(|d| d[1..].iter().map(|s| s.to_string()).collect())
+        let ds: Vec<Vec<&str>> = csp
+            .split(';')
+            .map(|d| d.split_whitespace().collect::<Vec<_>>())
+            .collect();
+        names
+            .iter()
+            .find_map(|name| {
+                ds.iter()
+                    .find(|d| d.first().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            })
+            .map(|d| d[1..].iter().map(|s| s.to_string()).collect())
     };
     // For each response (host case), per policy (allowlist applying to <script>, allowlist applying to <style>). None means the element is not restricted.
     // Responses are checked separately (policies from different hosts' responses are not mixed. 2026-11-23. Review of 2b775c4)
     type Allowed = Option<Vec<String>>;
     let responses: Vec<Vec<(Allowed, Allowed)>> = policies
         .iter()
-        .map(|ps| ps.iter().map(|p| (directive(p, ["script-src-elem", "script-src", "default-src"]), directive(p, ["style-src-elem", "style-src", "default-src"]))).collect())
+        .map(|ps| {
+            ps.iter()
+                .map(|p| {
+                    (
+                        directive(p, ["script-src-elem", "script-src", "default-src"]),
+                        directive(p, ["style-src-elem", "style-src", "default-src"]),
+                    )
+                })
+                .collect()
+        })
         .collect();
     let _ = scan_filtered(html, &["script", "style", "img", "source", "link"], |el| {
         let tag = if el.name.eq_ignore_ascii_case("script") {
@@ -1568,18 +2006,36 @@ pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -
         } else {
             "link"
         };
-        let src = if matches!(tag, "script" | "img" | "source") { el.attr("src") } else { None };
+        let src = if matches!(tag, "script" | "img" | "source") {
+            el.attr("src")
+        } else {
+            None
+        };
         let inline = match tag {
-            "script" if src.is_none() && executable_script(el.attr("type").as_deref()) => Some(("script-src", true)),
+            "script" if src.is_none() && executable_script(el.attr("type").as_deref()) => {
+                Some(("script-src", true))
+            }
             "style" => Some(("style-src", false)),
             _ => None,
         };
         if let (Some((dir, script)), Some(content)) = (inline, el.content) {
-            let hash = format!("'sha256-{}'", crate::base64(&crate::sha256(content.as_bytes())));
+            let hash = format!(
+                "'sha256-{}'",
+                crate::base64(&crate::sha256(content.as_bytes()))
+            );
             // For every response: at least one policy restricts it, and every such policy allows the hash
             // (inline content that no policy restricts is also rejected. Hermet's CSP allows by hash)
             let refused = responses.iter().any(|lists| {
-                let applied: Vec<&Vec<String>> = lists.iter().filter_map(|(scripts, styles)| if script { scripts.as_ref() } else { styles.as_ref() }).collect();
+                let applied: Vec<&Vec<String>> = lists
+                    .iter()
+                    .filter_map(|(scripts, styles)| {
+                        if script {
+                            scripts.as_ref()
+                        } else {
+                            styles.as_ref()
+                        }
+                    })
+                    .collect();
                 applied.is_empty() || applied.iter().any(|allowed| !allowed.contains(&hash))
             });
             if refused {
@@ -1650,9 +2106,30 @@ pub fn srcset_urls(mut remaining: &str) -> impl Iterator<Item = &str> {
 
 /// Whether a `<script>` is executed (no `type`, or a JavaScript MIME type, or `module`). Anything else (`application/json` etc.) is data and not subject to CSP.
 fn executable_script(ty: Option<&str>) -> bool {
-    let Some(t) = ty.map(|t| t.trim().to_ascii_lowercase()) else { return true };
+    let Some(t) = ty.map(|t| t.trim().to_ascii_lowercase()) else {
+        return true;
+    };
     let essence = t.split(';').next().unwrap_or("").trim().to_string();
-    t.is_empty() || t == "module" || ["text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript", "application/x-javascript", "text/jscript", "text/livescript", "text/x-javascript", "text/x-ecmascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5"].contains(&essence.as_str())
+    t.is_empty()
+        || t == "module"
+        || [
+            "text/javascript",
+            "application/javascript",
+            "application/ecmascript",
+            "text/ecmascript",
+            "application/x-javascript",
+            "text/jscript",
+            "text/livescript",
+            "text/x-javascript",
+            "text/x-ecmascript",
+            "text/javascript1.0",
+            "text/javascript1.1",
+            "text/javascript1.2",
+            "text/javascript1.3",
+            "text/javascript1.4",
+            "text/javascript1.5",
+        ]
+        .contains(&essence.as_str())
 }
 
 /// Whether Static Assets can serve something for `rel` in the public directory (the file itself, the URL without `.html`, or a folder with `index.html`).
@@ -1667,16 +2144,34 @@ fn servable(rel: &str, exists: &dyn Fn(&str) -> bool) -> bool {
 /// `None` for anything that is not a same-site file (a URL with a scheme, a URL starting with `//`, or only `#` or `?`).
 pub fn resolve(page: &str, value: &str) -> Option<String> {
     // Trim surrounding whitespace, remove tabs and newlines inside, and read \ as / (how browsers read http and https)
-    let v: String = value.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()).chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).map(|c| if c == '\\' { '/' } else { c }).collect();
+    let v: String = value
+        .trim_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control())
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
     let path = v.split(['#', '?']).next().unwrap_or("");
     if path.is_empty() || path.starts_with("//") {
         return None;
     }
-    let scheme = path.find(':').is_some_and(|i| i > 0 && path[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) && path.as_bytes()[0].is_ascii_alphabetic());
+    let scheme = path.find(':').is_some_and(|i| {
+        i > 0
+            && path[..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+            && path.as_bytes()[0].is_ascii_alphabetic()
+    });
     if scheme {
         return None;
     }
-    let joined = if path.starts_with('/') { path.to_string() } else { format!("{}{path}", &page[..page.rfind('/').map(|i| i + 1).unwrap_or(0)]) };
+    let joined = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!(
+            "{}{path}",
+            &page[..page.rfind('/').map(|i| i + 1).unwrap_or(0)]
+        )
+    };
     // Collapse . and .. segments (never going above /)
     let mut segs: Vec<&str> = Vec::new();
     let parts: Vec<&str> = joined.split('/').skip(1).collect();
@@ -1688,7 +2183,8 @@ pub fn resolve(page: &str, value: &str) -> Option<String> {
                     segs.push("");
                 }
             }
-            ".." | ".%2e" | ".%2E" | "%2e." | "%2E." | "%2e%2e" | "%2E%2E" | "%2e%2E" | "%2E%2e" => {
+            ".." | ".%2e" | ".%2E" | "%2e." | "%2E." | "%2e%2e" | "%2E%2E" | "%2e%2E"
+            | "%2E%2e" => {
                 segs.pop();
                 if last {
                     segs.push("");
@@ -1767,7 +2263,10 @@ impl<'a> Iterator for RawAttrs<'a> {
 impl<'a> ScannedElement<'a> {
     /// Iterates raw `(name, value)` attribute slices in source order.
     pub fn raw_attrs(&self) -> RawAttrs<'a> {
-        RawAttrs { raw: self.raw_attrs, pos: 0 }
+        RawAttrs {
+            raw: self.raw_attrs,
+            pos: 0,
+        }
     }
 
     /// Returns the decoded value of the first attribute whose name matches `name` ASCII
@@ -1785,10 +2284,15 @@ impl<'a> ScannedElement<'a> {
 }
 
 /// Elements whose content is not read as tags. Content runs up to the end tag.
-const RAW_TEXT: [&str; 8] = ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"];
+const RAW_TEXT: [&str; 8] = [
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+];
 
 fn raw_text_name(raw_name: &str) -> Option<&'static [u8]> {
-    RAW_TEXT.iter().find(|&&t| raw_name.eq_ignore_ascii_case(t)).map(|t| t.as_bytes())
+    RAW_TEXT
+        .iter()
+        .find(|&&t| raw_name.eq_ignore_ascii_case(t))
+        .map(|t| t.as_bytes())
 }
 
 /// Finds the first `</{lower_name}` (ASCII case-insensitive) at or after `i` where the name ends
@@ -1804,7 +2308,8 @@ fn find_end_tag_ci_or_eof(html: &str, lower_name: &[u8], mut i: usize) -> Option
         }
         if b[pos + 1] == b'/'
             && b[pos + 2..pos + pat_len].eq_ignore_ascii_case(lower_name)
-            && b.get(pos + pat_len).is_none_or(|x| matches!(x, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>'))
+            && b.get(pos + pat_len)
+                .is_none_or(|x| matches!(x, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>'))
         {
             return Some(pos);
         }
@@ -1824,7 +2329,12 @@ fn next_attr<'a>(html: &'a str, j: &mut usize) -> Option<(&'a str, &'a str)> {
     }
     let ns = *j;
     *j += 1; // the first character of an attribute name may be =
-    while *j < b.len() && !matches!(b[*j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>' | b'=') {
+    while *j < b.len()
+        && !matches!(
+            b[*j],
+            b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>' | b'='
+        )
+    {
         *j += 1;
     }
     let aname = &html[ns..*j];
@@ -1839,7 +2349,10 @@ fn next_attr<'a>(html: &'a str, j: &mut usize) -> Option<(&'a str, &'a str)> {
         if *j < b.len() && (b[*j] == b'"' || b[*j] == b'\'') {
             let q = b[*j];
             let vs = *j + 1;
-            let ve = html[vs..].find(q as char).map(|e| vs + e).unwrap_or(html.len());
+            let ve = html[vs..]
+                .find(q as char)
+                .map(|e| vs + e)
+                .unwrap_or(html.len());
             *j = (ve + 1).min(html.len());
             &html[vs..ve]
         } else {
@@ -1891,7 +2404,10 @@ pub(crate) fn scan_tags<'a, B>(
             } else if rest.starts_with("<!--->") {
                 at + 6
             } else {
-                rest[4..].find("-->").map(|e| at + 4 + e + 3).unwrap_or(html.len())
+                rest[4..]
+                    .find("-->")
+                    .map(|e| at + 4 + e + 3)
+                    .unwrap_or(html.len())
             };
             continue;
         }
@@ -1899,7 +2415,10 @@ pub(crate) fn scan_tags<'a, B>(
             // Doctype, processing instruction (browsers read it as a comment), end tag: skip to >
             i = rest.find('>').map(|e| at + e + 1).unwrap_or(html.len());
             if b.get(at + 1) == Some(&b'/') {
-                let name = html[at + 2..i].split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r' | '/' | '>')).next().unwrap_or("");
+                let name = html[at + 2..i]
+                    .split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r' | '/' | '>'))
+                    .next()
+                    .unwrap_or("");
                 if let ControlFlow::Break(val) = visit(Tag::End(name)) {
                     return ControlFlow::Break(val);
                 }
@@ -1972,7 +2491,11 @@ pub fn scan(html: &str) -> Vec<Element> {
             }
         }
         let content = el.content.map(str::to_string);
-        out.push(Element { name, attrs, content });
+        out.push(Element {
+            name,
+            attrs,
+            content,
+        });
         ControlFlow::<()>::Continue(())
     });
     out
@@ -1991,9 +2514,15 @@ pub(crate) fn decode_refs_cow(v: &str) -> Cow<'_, str> {
 pub(crate) fn has_unread_ref(v: &str) -> bool {
     v.match_indices('&').any(|(at, _)| {
         let tail = &v[at + 1..];
-        let len = tail.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'#').count();
+        let len = tail
+            .bytes()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'#')
+            .count();
         let next = tail.as_bytes().get(len);
-        len > 0 && next != Some(&b'=') && (next != Some(&b';') || decode_refs(&v[at..at + len + 2]).starts_with('&') && &tail[..len] != "amp")
+        len > 0
+            && next != Some(&b'=')
+            && (next != Some(&b';')
+                || decode_refs(&v[at..at + len + 2]).starts_with('&') && &tail[..len] != "amp")
     })
 }
 
@@ -2053,10 +2582,22 @@ mod tests {
     /// The SVG rule (2026-11-23): /*.svg matches .svg at any depth and no other kind
     #[test]
     fn svg_rule_matches_every_svg_and_nothing_else() {
-        for (path, hit) in [("/favicon.svg", true), ("/deep/dir/logo.svg", true), ("/static/a.1f2e.svg", true), ("/note.txt", false), ("/deep/dir/svg.txt", false), ("/page/", false), ("/a.svgz", false)] {
+        for (path, hit) in [
+            ("/favicon.svg", true),
+            ("/deep/dir/logo.svg", true),
+            ("/static/a.1f2e.svg", true),
+            ("/note.txt", false),
+            ("/deep/dir/svg.txt", false),
+            ("/page/", false),
+            ("/a.svgz", false),
+        ] {
             assert_eq!(rule_matches(SVG_RULE_URL, path), hit, "{path}");
         }
-        assert!(rule_matches("/static/*", "/static/img/a.png") && rule_matches("/guide/:part/", "/guide/x/") && !rule_matches("/guide/:part/", "/guide/x/y/"));
+        assert!(
+            rule_matches("/static/*", "/static/img/a.png")
+                && rule_matches("/guide/:part/", "/guide/x/")
+                && !rule_matches("/guide/:part/", "/guide/x/y/")
+        );
         assert!(!rule_matches("https://example.com/*.svg", "/a.svg"));
     }
 
@@ -2069,12 +2610,23 @@ mod tests {
         assert_eq!(svg_problem("/favicon.svg", &more), None);
         // No rule, a different CSP, no nosniff, or removed
         assert!(svg_problem("/favicon.svg", "").unwrap().contains("/*.svg"));
-        assert!(svg_problem("/icons/A.SVG", &ok).unwrap().contains("lowercase"));
+        assert!(svg_problem("/icons/A.SVG", &ok)
+            .unwrap()
+            .contains("lowercase"));
         assert!(svg_problem("/favicon.svg", "/*.svg\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n").is_some());
-        assert!(svg_problem("/favicon.svg", &format!("/*.svg\n  Content-Security-Policy: {SVG_CSP}\n")).is_some());
+        assert!(svg_problem(
+            "/favicon.svg",
+            &format!("/*.svg\n  Content-Security-Policy: {SVG_CSP}\n")
+        )
+        .is_some());
         for name in ["Content-Security-Policy", "x-content-type-options"] {
             let detached = format!("{ok}/favicon.svg\n  ! {name}\n");
-            assert!(svg_problem("/favicon.svg", &detached).unwrap().contains("removes"), "{name}");
+            assert!(
+                svg_problem("/favicon.svg", &detached)
+                    .unwrap()
+                    .contains("removes"),
+                "{name}"
+            );
             assert_eq!(svg_problem("/other.svg", &detached), None);
         }
     }
@@ -2083,13 +2635,26 @@ mod tests {
     #[test]
     fn svg_detach_is_found_with_or_without_indent() {
         let ok = svg_rule();
-        for line in ["  ! Content-Security-Policy", "! Content-Security-Policy", "\t!Content-Security-Policy", "!   X-Content-Type-Options  ", "! content-security-policy:"] {
+        for line in [
+            "  ! Content-Security-Policy",
+            "! Content-Security-Policy",
+            "\t!Content-Security-Policy",
+            "!   X-Content-Type-Options  ",
+            "! content-security-policy:",
+        ] {
             let detached = format!("{ok}/favicon.svg\n{line}\n");
-            assert!(svg_problem("/favicon.svg", &detached).unwrap().contains("removes"), "{line:?}");
+            assert!(
+                svg_problem("/favicon.svg", &detached)
+                    .unwrap()
+                    .contains("removes"),
+                "{line:?}"
+            );
             assert_eq!(svg_problem("/other.svg", &detached), None, "{line:?}");
         }
         // A rule written entirely without indentation is also read as adding headers
-        let flat = format!("/*.svg\nContent-Security-Policy: {SVG_CSP}\nX-Content-Type-Options: nosniff\n");
+        let flat = format!(
+            "/*.svg\nContent-Security-Policy: {SVG_CSP}\nX-Content-Type-Options: nosniff\n"
+        );
         assert_eq!(svg_problem("/deep/a.svg", &flat), None);
         assert_eq!(parse_headers(&flat).len(), 1);
         // An indented URL line is also read as a URL
@@ -2100,13 +2665,35 @@ mod tests {
     #[test]
     fn svg_detach_by_host_rule_is_found() {
         let ok = svg_rule();
-        for url in ["https://example.workers.dev/favicon.svg", "https://:sub.example.com/*", "https://example.com/*.svg", "https://example.com/x/../favicon.svg?v=1"] {
+        for url in [
+            "https://example.workers.dev/favicon.svg",
+            "https://:sub.example.com/*",
+            "https://example.com/*.svg",
+            "https://example.com/x/../favicon.svg?v=1",
+        ] {
             let detached = format!("{ok}{url}\n  ! Content-Security-Policy\n");
-            assert!(svg_problem("/favicon.svg", &detached).unwrap().contains("removes"), "{url}");
+            assert!(
+                svg_problem("/favicon.svg", &detached)
+                    .unwrap()
+                    .contains("removes"),
+                "{url}"
+            );
         }
-        assert_eq!(svg_problem("/icons/a.svg", &format!("{ok}https://example.com/favicon.svg\n  ! Content-Security-Policy\n")), None);
+        assert_eq!(
+            svg_problem(
+                "/icons/a.svg",
+                &format!("{ok}https://example.com/favicon.svg\n  ! Content-Security-Policy\n")
+            ),
+            None
+        );
         // A host-only rule matches only when the path is / (Wrangler makes it /)
-        assert_eq!(svg_problem("/favicon.svg", &format!("{ok}https://example.com\n  ! Content-Security-Policy\n")), None);
+        assert_eq!(
+            svg_problem(
+                "/favicon.svg",
+                &format!("{ok}https://example.com\n  ! Content-Security-Policy\n")
+            ),
+            None
+        );
         // Adding only in a rule with a host does not count as adding (the page may be opened on another host)
         let host_only = format!("https://example.com/*.svg\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
         assert!(svg_problem("/favicon.svg", &host_only).is_some());
@@ -2118,7 +2705,11 @@ mod tests {
     #[test]
     fn svg_check_follows_what_wrangler_serves() {
         let ok = svg_rule();
-        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        let own = |url: &str| {
+            format!(
+                "{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n"
+            )
+        };
         let cases: Vec<(&str, String, &str, bool)> = vec![
             ("two wildcards (the whole rule is dropped)", own("/**.svg"), "/a.svg", false),
             ("two :name with the same name (dropped when serving)", own("/:a/:a.svg"), "/x/x.svg", false),
@@ -2158,15 +2749,39 @@ mod tests {
     #[test]
     fn rule_urls_are_normalized_like_wrangler() {
         for (input, want) in [
-            ("/a^b", "/a%5Eb"), ("/a b", "/a%20b"), ("/a\"b", "/a%22b"), ("/a<b>", "/a%3Cb%3E"), ("/a`b", "/a%60b"), ("/a{b}", "/a%7Bb%7D"),
-            ("/a|b", "/a|b"), ("/a\\b", "/a\\b"), ("/日本.svg", "/%E6%97%A5%E6%9C%AC.svg"), ("/a/../b", "/b"), ("/a/./b", "/a/b"),
-            ("/a/%2e%2e/b", "/b"), ("/a/.%2E/b", "/b"), ("/a/..", "/"), ("/a/.", "/a/"), ("//x", "//x"), ("/a?q#h", "/a"), ("/a#h?q", "/a"),
-            ("/a%41", "/a%41"), ("/a\tb", "/ab"), ("/..", "/"), ("/", "/"),
+            ("/a^b", "/a%5Eb"),
+            ("/a b", "/a%20b"),
+            ("/a\"b", "/a%22b"),
+            ("/a<b>", "/a%3Cb%3E"),
+            ("/a`b", "/a%60b"),
+            ("/a{b}", "/a%7Bb%7D"),
+            ("/a|b", "/a|b"),
+            ("/a\\b", "/a\\b"),
+            ("/日本.svg", "/%E6%97%A5%E6%9C%AC.svg"),
+            ("/a/../b", "/b"),
+            ("/a/./b", "/a/b"),
+            ("/a/%2e%2e/b", "/b"),
+            ("/a/.%2E/b", "/b"),
+            ("/a/..", "/"),
+            ("/a/.", "/a/"),
+            ("//x", "//x"),
+            ("/a?q#h", "/a"),
+            ("/a#h?q", "/a"),
+            ("/a%41", "/a%41"),
+            ("/a\tb", "/ab"),
+            ("/..", "/"),
+            ("/", "/"),
         ] {
             assert_eq!(normalize_path(input), want, "{input:?}");
         }
-        assert_eq!(rule_key("https:///example.com/a/../b?x").as_deref(), Some("https://example.com/b"));
-        assert_eq!(rule_key("https://example.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(
+            rule_key("https:///example.com/a/../b?x").as_deref(),
+            Some("https://example.com/b")
+        );
+        assert_eq!(
+            rule_key("https://example.com").as_deref(),
+            Some("https://example.com/")
+        );
         assert_eq!(rule_key("https://example.com:8443/a"), None);
         assert_eq!(rule_key("http://example.com/a"), None);
         assert_eq!(rule_key("/a/*/b/*"), None);
@@ -2174,13 +2789,22 @@ mod tests {
 
     #[test]
     fn responsive_images_check_local_candidates_including_the_small_source() {
-        let rules = served_rules("/a/\n  Content-Security-Policy: default-src 'none'\n", &["/a/".to_string()]);
+        let rules = served_rules(
+            "/a/\n  Content-Security-Policy: default-src 'none'\n",
+            &["/a/".to_string()],
+        );
         let page = r#"<!doctype html><picture><source media="(max-width: 420px)" srcset="/images/nope.svg"><img src="/wide.svg" alt=""></picture>"#;
         let problems = check_page("/a/", page, &rules, &|file| file == "wide.svg");
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("srcset") && problems[0].contains("images/nope.svg"), "{problems:?}");
+        assert!(
+            problems[0].contains("srcset") && problems[0].contains("images/nope.svg"),
+            "{problems:?}"
+        );
         assert!(check_page("/a/", page, &rules, &|_| true).is_empty());
-        assert_eq!(srcset_urls(" /foo,bar.png, /b.png 2x, /c.png 3x").collect::<Vec<_>>(), ["/foo,bar.png", "/b.png", "/c.png"]);
+        assert_eq!(
+            srcset_urls(" /foo,bar.png, /b.png 2x, /c.png 3x").collect::<Vec<_>>(),
+            ["/foo,bar.png", "/b.png", "/c.png"]
+        );
         let mixed = r#"<!doctype html><img src="/wide.svg" srcset="data:image/png;base64,AAAA 1x, ../medium.png?v=2 2x, https://example.com/a.png 3x, /large.png 4x" alt="">"#;
         let problems = check_page("/a/", mixed, &rules, &|file| file == "wide.svg");
         assert_eq!(problems.len(), 2, "{problems:?}");
@@ -2193,11 +2817,29 @@ mod tests {
         let exists = |_: &str| true;
         let page = "<!doctype html><title>a</title><p>a</p>";
         let rule = "/a/\n  Content-Security-Policy: default-src 'none'\n";
-        assert!(check_page("/a/", page, &served_rules(rule, &["/a/".to_string()]), &exists).is_empty());
+        assert!(check_page(
+            "/a/",
+            page,
+            &served_rules(rule, &["/a/".to_string()]),
+            &exists
+        )
+        .is_empty());
         let replaced = format!("{rule}/a/?v=1\n  Cache-Control: no-store\n");
-        assert!(check_page("/a/", page, &served_rules(&replaced, &["/a/".to_string()]), &exists)[0].contains("content-security-policy"));
+        assert!(check_page(
+            "/a/",
+            page,
+            &served_rules(&replaced, &["/a/".to_string()]),
+            &exists
+        )[0]
+        .contains("content-security-policy"));
         let queried = "/a/?v=1\n  Content-Security-Policy: default-src 'none'\n";
-        assert!(check_page("/a/", page, &served_rules(queried, &["/a/".to_string()]), &exists).is_empty());
+        assert!(check_page(
+            "/a/",
+            page,
+            &served_rules(queried, &["/a/".to_string()]),
+            &exists
+        )
+        .is_empty());
     }
 
     /// Rules are matched against the path at which Static Assets returns the file with 200 (encodeURIComponent per segment).
@@ -2205,14 +2847,27 @@ mod tests {
     #[test]
     fn files_are_matched_by_the_path_they_are_served_at() {
         for (file, want) in [
-            ("/hash.svg#mark.svg", "/hash.svg%23mark.svg"), ("/a b.svg", "/a%20b.svg"), ("/日本.svg", "/%E6%97%A5%E6%9C%AC.svg"),
-            ("/a:b@c,d?.svg", "/a%3Ab%40c%2Cd%3F.svg"), ("/x(1)!~*'.svg", "/x(1)!~*'.svg"), ("/guide/a/", "/guide/a/"), ("/", "/"), ("/a%41.svg", "/a%2541.svg"),
+            ("/hash.svg#mark.svg", "/hash.svg%23mark.svg"),
+            ("/a b.svg", "/a%20b.svg"),
+            ("/日本.svg", "/%E6%97%A5%E6%9C%AC.svg"),
+            ("/a:b@c,d?.svg", "/a%3Ab%40c%2Cd%3F.svg"),
+            ("/x(1)!~*'.svg", "/x(1)!~*'.svg"),
+            ("/guide/a/", "/guide/a/"),
+            ("/", "/"),
+            ("/a%41.svg", "/a%2541.svg"),
         ] {
             assert_eq!(served_pathname(file), want, "{file}");
         }
-        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        let own = |url: &str| {
+            format!(
+                "{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n"
+            )
+        };
         assert!(svg_problem("/hash.svg#mark.svg", &own("/hash.svg")).is_some());
-        assert_eq!(svg_problem("/hash.svg#mark.svg", &own("/hash.svg%23mark.svg")), None);
+        assert_eq!(
+            svg_problem("/hash.svg#mark.svg", &own("/hash.svg%23mark.svg")),
+            None
+        );
         assert_eq!(svg_problem("/hash.svg#mark.svg", &svg_rule()), None);
         assert!(svg_problem("/a b.svg", &own("/a b.svg")).is_none());
     }
@@ -2222,7 +2877,11 @@ mod tests {
     #[test]
     fn the_101st_rule_is_still_used_like_wrangler() {
         let fill: String = (1..=100).map(|i| format!("/f{i}/\n  X-N: {i}\n")).collect();
-        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        let own = |url: &str| {
+            format!(
+                "{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n"
+            )
+        };
         let text = format!("{fill}{}{}", own("/a.svg"), own("/b.svg"));
         assert_eq!(svg_problem("/a.svg", &text), None);
         assert!(svg_problem("/b.svg", &text).is_some());
@@ -2238,26 +2897,59 @@ mod tests {
         let urls = ["/docs/".to_string()];
         let rule = "/docs/\n  Content-Security-Policy: default-src 'none'\n";
         assert!(check_page("/docs/", page, &served_rules(rule, &urls), &exists).is_empty());
-        for detach in ["/docs/*\n  ! Content-Security-Policy\n", "/*\n! Content-Security-Policy\n", "https://example.com/docs/*\n  ! Content-Security-Policy\n"] {
+        for detach in [
+            "/docs/*\n  ! Content-Security-Policy\n",
+            "/*\n! Content-Security-Policy\n",
+            "https://example.com/docs/*\n  ! Content-Security-Policy\n",
+        ] {
             let text = format!("{rule}{detach}");
-            assert!(check_page("/docs/", page, &served_rules(&text, &urls), &exists)[0].contains("removes"), "{detach}");
+            assert!(
+                check_page("/docs/", page, &served_rules(&text, &urls), &exists)[0]
+                    .contains("removes"),
+                "{detach}"
+            );
         }
         // Rejected even if added back after removal (production does not necessarily apply rules in the order written. 2026-11-23). The diagnostic shows the URL and rule
         let again = format!("/*\n  ! Content-Security-Policy\n{rule}");
         let why = csp_detach_problem("/docs/", &again).expect("a removing rule must be rejected");
-        assert!(why.starts_with("/docs/: ") && why.contains("rule /*") && why.contains("removes"), "{why}");
-        for detach in ["/docs/*\n  ! Content-Security-Policy\n", "https://example.com/docs/*\n! Content-Security-Policy\n"] {
-            assert!(csp_detach_problem("/docs/", &format!("{rule}{detach}")).is_some(), "{detach}");
+        assert!(
+            why.starts_with("/docs/: ") && why.contains("rule /*") && why.contains("removes"),
+            "{why}"
+        );
+        for detach in [
+            "/docs/*\n  ! Content-Security-Policy\n",
+            "https://example.com/docs/*\n! Content-Security-Policy\n",
+        ] {
+            assert!(
+                csp_detach_problem("/docs/", &format!("{rule}{detach}")).is_some(),
+                "{detach}"
+            );
         }
         assert_eq!(csp_detach_problem("/docs/", rule), None);
-        assert_eq!(csp_detach_problem("/other/", &again.replace("/*\n", "/x/*\n")), None, "rules that do not match are not counted");
+        assert_eq!(
+            csp_detach_problem("/other/", &again.replace("/*\n", "/x/*\n")),
+            None,
+            "rules that do not match are not counted"
+        );
         // With two CSPs, the page's <script> must be allowed by both policies
         let js = "console.log(1)";
-        let hashed = format!("/docs/\n  Content-Security-Policy: default-src 'none'; script-src 'sha256-{}'\n", crate::base64(&crate::sha256(js.as_bytes())));
+        let hashed = format!(
+            "/docs/\n  Content-Security-Policy: default-src 'none'; script-src 'sha256-{}'\n",
+            crate::base64(&crate::sha256(js.as_bytes()))
+        );
         let with_script = format!("{page}<script>{js}</script>");
-        assert!(check_page("/docs/", &with_script, &served_rules(&hashed, &urls), &exists).is_empty());
+        assert!(check_page(
+            "/docs/",
+            &with_script,
+            &served_rules(&hashed, &urls),
+            &exists
+        )
+        .is_empty());
         let both = format!("/*\n  Content-Security-Policy: script-src 'none'\n{hashed}");
-        assert_eq!(check_page("/docs/", &with_script, &served_rules(&both, &urls), &exists).len(), 1);
+        assert_eq!(
+            check_page("/docs/", &with_script, &served_rules(&both, &urls), &exists).len(),
+            1
+        );
     }
 
     /// Checked per host: a CSP removed by a one.example rule is not treated as undone by a two.example rule adding it
@@ -2272,10 +2964,20 @@ mod tests {
         assert!(!check_page("/docs/", page, &served_rules(&text, &urls), &exists).is_empty());
         // Rejected even if removed and added back on the same host (production does not necessarily apply rules in the order written. 2026-11-23)
         let again = format!("{base}https://one.example/docs/*\n  ! Content-Security-Policy\nhttps://one.example/docs/\n  Content-Security-Policy: default-src 'none'\n");
-        assert!(csp_detach_problem("/docs/", &again).unwrap().contains("https://one.example/docs/*"));
+        assert!(csp_detach_problem("/docs/", &again)
+            .unwrap()
+            .contains("https://one.example/docs/*"));
         // SVG is checked per host too
-        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
-        let svg = format!("{}https://two.example/*\n  X-Content-Type-Options: foo\n{}", own("https://one.example/*.svg"), own("/*.svg"));
+        let own = |url: &str| {
+            format!(
+                "{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n"
+            )
+        };
+        let svg = format!(
+            "{}https://two.example/*\n  X-Content-Type-Options: foo\n{}",
+            own("https://one.example/*.svg"),
+            own("/*.svg")
+        );
         assert!(svg_problem("/a.svg", &svg).is_some());
     }
 
@@ -2288,10 +2990,14 @@ mod tests {
         let h = format!("'sha256-{}'", crate::base64(&crate::sha256(css.as_bytes())));
         let html = format!("<!doctype html><title>t</title><style>{css}</style><p>x</p>");
         let urls = ["/docs/".to_string()];
-        let base = format!("/docs/\n  Content-Security-Policy: default-src 'none'; style-src {h}\n");
+        let base =
+            format!("/docs/\n  Content-Security-Policy: default-src 'none'; style-src {h}\n");
         assert!(check_page("/docs/", &html, &served_rules(&base, &urls), &exists).is_empty());
         let replaced = format!("{base}https://one.example/docs/*\n  ! Content-Security-Policy\nhttps://one.example/docs/\n  Content-Security-Policy: frame-ancestors 'none'\n");
-        assert_eq!(check_page("/docs/", &html, &served_rules(&replaced, &urls), &exists).len(), 1);
+        assert_eq!(
+            check_page("/docs/", &html, &served_rules(&replaced, &urls), &exists).len(),
+            1
+        );
         // Passes if one.example also replaces it with a policy that allows the hash
         let both = format!("{base}https://one.example/docs/*\n  ! Content-Security-Policy\nhttps://one.example/docs/\n  Content-Security-Policy: frame-ancestors 'none'; style-src {h}\n");
         assert!(check_page("/docs/", &html, &served_rules(&both, &urls), &exists).is_empty());
@@ -2305,21 +3011,97 @@ mod tests {
         let (css, js) = ("p{color:rgb(1,2,3)}", "document.title='ran'");
         let h = |s: &str| format!("'sha256-{}'", crate::base64(&crate::sha256(s.as_bytes())));
         let cases: Vec<(&str, Vec<String>, bool, bool)> = vec![
-            ("style hash + frame-ancestors only", vec![format!("default-src 'none'; style-src {}", h(css)), "frame-ancestors 'none'".into()], true, true),
-            ("style hash + default-src 'none'", vec![format!("default-src 'none'; style-src {}", h(css)), "default-src 'none'".into()], true, false),
-            ("style-src-elem 'none' takes precedence over the style-src hash", vec![format!("style-src-elem 'none'; style-src {}", h(css))], true, false),
-            ("falls back to the default-src hash", vec![format!("default-src {}", h(css))], true, true),
-            ("script hash + frame-ancestors only", vec![format!("default-src 'none'; script-src {}", h(js)), "frame-ancestors 'none'".into()], false, true),
-            ("the script-src-elem hash takes precedence over script-src 'none'", vec![format!("script-src-elem {}; script-src 'none'", h(js))], false, true),
-            ("script hash + a separate policy with script-src 'none'", vec![format!("script-src {}", h(js)), "script-src 'none'".into()], false, false),
-            ("inline content no policy restricts is rejected (only Hermet is this strict)", vec!["frame-ancestors 'none'".into()], true, false),
+            (
+                "style hash + frame-ancestors only",
+                vec![
+                    format!("default-src 'none'; style-src {}", h(css)),
+                    "frame-ancestors 'none'".into(),
+                ],
+                true,
+                true,
+            ),
+            (
+                "style hash + default-src 'none'",
+                vec![
+                    format!("default-src 'none'; style-src {}", h(css)),
+                    "default-src 'none'".into(),
+                ],
+                true,
+                false,
+            ),
+            (
+                "style-src-elem 'none' takes precedence over the style-src hash",
+                vec![format!("style-src-elem 'none'; style-src {}", h(css))],
+                true,
+                false,
+            ),
+            (
+                "falls back to the default-src hash",
+                vec![format!("default-src {}", h(css))],
+                true,
+                true,
+            ),
+            (
+                "script hash + frame-ancestors only",
+                vec![
+                    format!("default-src 'none'; script-src {}", h(js)),
+                    "frame-ancestors 'none'".into(),
+                ],
+                false,
+                true,
+            ),
+            (
+                "the script-src-elem hash takes precedence over script-src 'none'",
+                vec![format!("script-src-elem {}; script-src 'none'", h(js))],
+                false,
+                true,
+            ),
+            (
+                "script hash + a separate policy with script-src 'none'",
+                vec![format!("script-src {}", h(js)), "script-src 'none'".into()],
+                false,
+                false,
+            ),
+            (
+                "inline content no policy restricts is rejected (only Hermet is this strict)",
+                vec!["frame-ancestors 'none'".into()],
+                true,
+                false,
+            ),
         ];
         for (name, policies, style, works) in cases {
-            let text: String = policies.iter().map(|p| format!("/docs/*\n  Content-Security-Policy: {p}\n")).enumerate().map(|(i, r)| if i == 0 { r.replace("/docs/*", "/docs/") } else { r }).collect();
+            let text: String = policies
+                .iter()
+                .map(|p| format!("/docs/*\n  Content-Security-Policy: {p}\n"))
+                .enumerate()
+                .map(|(i, r)| {
+                    if i == 0 {
+                        r.replace("/docs/*", "/docs/")
+                    } else {
+                        r
+                    }
+                })
+                .collect();
             let rules = served_rules(&text, &["/docs/".to_string()]);
-            assert_eq!(rules[0].1.iter().filter(|(k, _)| k == "content-security-policy").count(), policies.len(), "{name}");
-            let html = if style { format!("<!doctype html><title>t</title><style>{css}</style><p>x</p>") } else { format!("<!doctype html><title>t</title><p>x</p><script>{js}</script>") };
-            assert_eq!(check_page("/docs/", &html, &rules, &exists).is_empty(), works, "{name}");
+            assert_eq!(
+                rules[0]
+                    .1
+                    .iter()
+                    .filter(|(k, _)| k == "content-security-policy")
+                    .count(),
+                policies.len(),
+                "{name}"
+            );
+            let html = if style {
+                format!("<!doctype html><title>t</title><style>{css}</style><p>x</p>")
+            } else {
+                format!("<!doctype html><title>t</title><p>x</p><script>{js}</script>")
+            };
+            assert_eq!(
+                check_page("/docs/", &html, &rules, &exists).is_empty(),
+                works,
+                "{name}"
+            );
         }
     }
 
@@ -2327,14 +3109,23 @@ mod tests {
     /// other files, _redirects sources) stay the same as before folding (2026-11-23. lw2 step 5)
     #[test]
     fn unfolded_page_rules_say_what_stood_in_the_way() {
-        let h = "  Content-Security-Policy: default-src 'none'\n  Cache-Control: private, no-store\n";
+        let h =
+            "  Content-Security-Policy: default-src 'none'\n  Cache-Control: private, no-store\n";
         let page = |u: &str| format!("{u}\n{h}");
-        let files = |names: &[&str]| names.iter().map(|n| format!("{n}/index.html")).collect::<Vec<String>>();
+        let files = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| format!("{n}/index.html"))
+                .collect::<Vec<String>>()
+        };
         let why = |cur: &str, st: &str, f: &[String], r: &str| fold_page_rules_why(cur, st, f, r).1;
         let abc = files(&["a", "b", "c", "search"]);
         let same = format!("{}{}{}", page("/a/"), page("/b/"), page("/c/"));
         // Nothing to say where the rules were folded, and where a folder has one page rule
-        assert_eq!(why("", &format!("{same}{}", page("/search/")), &abc, ""), [] as [String; 0]);
+        assert_eq!(
+            why("", &format!("{same}{}", page("/search/")), &abc, ""),
+            [] as [String; 0]
+        );
         assert_eq!(why("", &page("/a/"), &files(&["a"]), ""), [] as [String; 0]);
         // One page with another policy: it is named, with the header that differs
         let other = format!("{same}/search/\n  Content-Security-Policy: default-src 'self'\n  Cache-Control: private, no-store\n");
@@ -2354,7 +3145,14 @@ mod tests {
         let names: Vec<String> = (0..6).map(|i| format!("docs/p{i}")).collect();
         let mut f = files(&names.iter().map(String::as_str).collect::<Vec<_>>());
         f.extend(files(&["a", "b"]));
-        let st: String = names.iter().map(|n| format!("/{n}/\n{h}  Permissions-Policy: camera=()\n")).chain([format!("/a/\n{h}  ! X-Robots-Tag\n"), format!("/b/\n{h}  ! X-Robots-Tag\n")]).collect();
+        let st: String = names
+            .iter()
+            .map(|n| format!("/{n}/\n{h}  Permissions-Policy: camera=()\n"))
+            .chain([
+                format!("/a/\n{h}  ! X-Robots-Tag\n"),
+                format!("/b/\n{h}  ! X-Robots-Tag\n"),
+            ])
+            .collect();
         assert_eq!(why("", &st, &f, ""), [
             "The 6 page rules under /docs/ were not folded into /docs/:p/. /docs/p0/, /docs/p1/, /docs/p2/ and 3 more: each has a header Hermet does not add to pages (permissions-policy).",
             "The 2 page rules under / were not folded into /:p/. /a/, /b/: each has a line that removes a header (! name).",
@@ -2373,7 +3171,10 @@ mod tests {
 
     #[test]
     fn page_rules_keep_literal_placeholder_text_in_header_values() {
-        let files = ["docs/a/index.html".to_string(), "docs/b/index.html".to_string()];
+        let files = [
+            "docs/a/index.html".to_string(),
+            "docs/b/index.html".to_string(),
+        ];
         for text in [":p", ":path", ":prod", ":page"] {
             let staged: String = ["/docs/a/", "/docs/b/"].iter().map(|url| {
                 format!("{url}\n  Cache-Control: no-cache\n  Content-Security-Policy: default-src 'none'; connect-src https://example.org/items{text}/\n")
@@ -2381,17 +3182,26 @@ mod tests {
             let (result, why) = fold_page_rules_why("", &staged, &files, "");
             assert_eq!(result, staged);
             assert_eq!(why, ["The 2 page rules under /docs/ were not folded into /docs/:p/. Cloudflare would replace :p in the content-security-policy header."]);
-            assert_eq!((result, why), ref_fold_page_rules_why("", &staged, &files, ""));
+            assert_eq!(
+                (result, why),
+                ref_fold_page_rules_why("", &staged, &files, "")
+            );
         }
     }
 
     #[test]
     fn sibling_rules_check_only_the_names_in_the_proposed_pattern() {
         // Keep the combined count over 100 even after the first pass.
-        let current: String = (0..99).map(|i| format!("/asset-{i}\n  X-Test: ok\n")).collect();
+        let current: String = (0..99)
+            .map(|i| format!("/asset-{i}\n  X-Test: ok\n"))
+            .collect();
         let urls = ["/docs/a/one/", "/docs/a/two/", "/docs/b/one/"];
         let files: Vec<_> = urls.iter().map(|u| output_file(u).unwrap()).collect();
-        let rules = |text: &str| urls.iter().map(|u| format!("{u}\n  Cache-Control: no-cache, tag=\"item{text}\"\n")).collect::<String>();
+        let rules = |text: &str| {
+            urls.iter()
+                .map(|u| format!("{u}\n  Cache-Control: no-cache, tag=\"item{text}\"\n"))
+                .collect::<String>()
+        };
         for (text, name) in [(":folderSuffix", ":folder"), (":pages", ":page")] {
             let staged = rules(text);
             let (one, _) = fold_page_rules_why(&current, &staged, &files, "");
@@ -2399,11 +3209,18 @@ mod tests {
             assert_eq!(one.contains("/docs/a/:p/"), name == ":folder");
             let (result, why) = fold_page_rules_for_build(&current, &staged, &files, "");
             assert_eq!(result, one);
-            assert!(why.iter().any(|m| m.contains("/docs/:folder/:page/") && m.contains(&format!("replace {name} in the cache-control header"))), "{why:?}");
+            assert!(
+                why.iter().any(|m| m.contains("/docs/:folder/:page/")
+                    && m.contains(&format!("replace {name} in the cache-control header"))),
+                "{why:?}"
+            );
         }
         // The second pass can still combine the pages if only :p conflicts.
         let (result, why) = fold_page_rules_for_build(&current, &rules(":prod"), &files, "");
-        assert_eq!(result, "/docs/:folder/:page/\n  cache-control: no-cache, tag=\"item:prod\"\n");
+        assert_eq!(
+            result,
+            "/docs/:folder/:page/\n  cache-control: no-cache, tag=\"item:prod\"\n"
+        );
         assert!(why.is_empty(), "{why:?}");
     }
 
@@ -2417,18 +3234,28 @@ mod tests {
             for path in &remove {
                 result.push_str(&format_rule(path, &headers));
             }
-            batch.push(Fold { pattern: format!("/{i}/:folder/:page/"), headers: &headers, parents: vec![], remove });
+            batch.push(Fold {
+                pattern: format!("/{i}/:folder/:page/"),
+                headers: &headers,
+                parents: vec![],
+                remove,
+            });
         }
         let checks = std::cell::Cell::new(0);
         let mut staged_blocks = read_blocks(&result, usize::MAX);
         let mut accepted = Vec::new();
-        apply_folds(&mut staged_blocks, &batch, &|trial| {
-            checks.set(checks.get() + 1);
-            trial.len() == 400
-        }, &mut |f, ok| {
-            assert!(ok);
-            accepted.push(f);
-        });
+        apply_folds(
+            &mut staged_blocks,
+            &batch,
+            &|trial| {
+                checks.set(checks.get() + 1);
+                trial.len() == 400
+            },
+            &mut |f, ok| {
+                assert!(ok);
+                accepted.push(f);
+            },
+        );
         apply_accepted_folds_to_text(&mut result, &accepted);
         assert_eq!(checks.get(), 1);
         assert_eq!(result.matches("/:folder/:page/\n").count(), 400);
@@ -2447,18 +3274,28 @@ mod tests {
                     let path = format!("/{prefix}/{folder}/{page}/");
                     files.push(output_file(&path).unwrap());
                     staged.push_str(&format!("{path}\n"));
-                    staged.push_str(if prefix == "middle" { &long } else { "  Cache-Control: no-cache\n" });
+                    staged.push_str(if prefix == "middle" {
+                        &long
+                    } else {
+                        "  Cache-Control: no-cache\n"
+                    });
                 }
             }
         }
-        let current = (0..100).map(|i| format!("/other/{i}\n  X-Test: unchanged\n")).collect::<String>();
+        let current = (0..100)
+            .map(|i| format!("/other/{i}\n  X-Test: unchanged\n"))
+            .collect::<String>();
         let (one, reasons) = fold_page_rules_why(&current, &staged, &files, "");
         assert_eq!(one.matches("/:p/\n").count(), 4);
         assert_eq!(reasons.len(), 2);
         let (both, reasons) = fold_page_rules_for_build(&current, &staged, &files, "");
         let original = &staged[staged.find("/middle/").unwrap()..staged.find("/last/").unwrap()];
         assert_eq!(both, format!("{original}/first/:folder/:page/\n  cache-control: no-cache\n/last/:folder/:page/\n  cache-control: no-cache\n"));
-        assert!(reasons.iter().any(|r| r.contains("/middle/:folder/:page/") && r.contains("served headers would change")), "{reasons:?}");
+        assert!(
+            reasons.iter().any(|r| r.contains("/middle/:folder/:page/")
+                && r.contains("served headers would change")),
+            "{reasons:?}"
+        );
     }
 
     #[test]
@@ -2471,7 +3308,9 @@ mod tests {
                 for page in 0..if chapter < 2 { 2 } else { 1 } {
                     let url = format!("{root}/{chapter}/{page}/");
                     files.push(output_file(&url).unwrap());
-                    staged.push_str(&format!("{url}\n  Content-Security-Policy: default-src 'none'\n"));
+                    staged.push_str(&format!(
+                        "{url}\n  Content-Security-Policy: default-src 'none'\n"
+                    ));
                 }
             }
         }
@@ -2480,14 +3319,25 @@ mod tests {
         let (both, why) = fold_page_rules_for_build("", &staged, &files, "");
         assert!(why.is_empty(), "{why:?}");
         assert_eq!(parse_headers(&both).len(), 2);
-        assert!(both.contains("/docs/v1/:folder/:page/\n") && both.contains("/ja/docs/v1/:folder/:page/\n"));
+        assert!(
+            both.contains("/docs/v1/:folder/:page/\n")
+                && both.contains("/ja/docs/v1/:folder/:page/\n")
+        );
         // One differing policy blocks this whole prefix, even if it occurs first.
         let changed = staged.replacen("default-src 'none'", "default-src 'self'", 1);
         let (partial, why) = fold_page_rules_for_build("", &changed, &files, "");
         assert!(partial.contains("/docs/v1/0/0/\n") && partial.contains("/docs/v1/1/:p/\n"));
-        assert!(partial.contains("/ja/docs/v1/:folder/:page/\n") && !partial.lines().any(|u| u == "/docs/v1/:folder/:page/"));
+        assert!(
+            partial.contains("/ja/docs/v1/:folder/:page/\n")
+                && !partial.lines().any(|u| u == "/docs/v1/:folder/:page/")
+        );
         assert_eq!(parse_headers(&partial).len(), 53);
-        assert!(why.iter().any(|m| m.contains("/docs/v1/:folder/:page/") && m.contains("/docs/v1/0/0/") && m.contains("content-security-policy")), "{why:?}");
+        assert!(
+            why.iter().any(|m| m.contains("/docs/v1/:folder/:page/")
+                && m.contains("/docs/v1/0/0/")
+                && m.contains("content-security-policy")),
+            "{why:?}"
+        );
 
         // A static file, redirects (including the slash spelling of a .html
         // page), overlapping host rules and patterns must retain their headers.
@@ -2495,16 +3345,27 @@ mod tests {
         let (with_file, _) = fold_page_rules_for_build("", &staged, &files, "");
         assert_eq!(with_file, both);
         for (headers, redirects, file) in [
-            ("https://example.org/docs/v1/0/0/\n  X-Test: yes\n", "", "x.txt"),
+            (
+                "https://example.org/docs/v1/0/0/\n  X-Test: yes\n",
+                "",
+                "x.txt",
+            ),
             ("", "/docs/v1/extra/old/ /elsewhere 301\n", "x.txt"),
             ("", "", "docs/v1/extra/indexed.html"),
         ] {
             files.push(file.to_string());
             let (result, _) = fold_page_rules_for_build(headers, &staged, &files, redirects);
-            assert!(result.contains("/docs/v1/1/:p/\n") && result.contains("/ja/docs/v1/:folder/:page/\n"), "{result}");
+            assert!(
+                result.contains("/docs/v1/1/:p/\n")
+                    && result.contains("/ja/docs/v1/:folder/:page/\n"),
+                "{result}"
+            );
             files.pop();
         }
-        assert_eq!(fold_page_rules_for_build("", &staged, &files, "/old/* /new/:splat 301\n").0, staged);
+        assert_eq!(
+            fold_page_rules_for_build("", &staged, &files, "/old/* /new/:splat 301\n").0,
+            staged
+        );
     }
 
     #[test]
@@ -2517,7 +3378,10 @@ mod tests {
         }
         assert_eq!(fold_page_rules_for_build("", &staged, &files, "").0, staged);
         let current = "/assets/*\n  X-Test: a\n";
-        assert_eq!(fold_page_rules_for_build(current, &staged, &files, "").0, "/topics/:folder/:page/\n  cache-control: no-cache\n");
+        assert_eq!(
+            fold_page_rules_for_build(current, &staged, &files, "").0,
+            "/topics/:folder/:page/\n  cache-control: no-cache\n"
+        );
         // The first pass alone gets to exactly 100, including the site rule.
         files[0] = "topics/1/start/index.html".into();
         let staged = staged.replace("/0/intro/", "/1/start/");
@@ -2528,59 +3392,195 @@ mod tests {
 
     #[test]
     fn page_rules_fold_into_a_folder_rule() {
-        let h = "  Content-Security-Policy: default-src 'none'\n  Cache-Control: private, no-store\n";
+        let h =
+            "  Content-Security-Policy: default-src 'none'\n  Cache-Control: private, no-store\n";
         let page = |u: &str| format!("{u}\n{h}");
-        let current = format!("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{}", svg_rule());
-        let files: Vec<String> = ["assets/x.js", "favicon.svg", "sw.js", "index.html", "guide/p/a/index.html", "guide/p/b/index.html", "guide/q/c/index.html"].map(String::from).to_vec();
-        let staged = format!("{}{}{}{}/sw.js\n  Cache-Control: no-cache\n", page("/"), page("/guide/p/a/"), page("/guide/p/b/"), page("/guide/q/c/"));
-        let urls = |cur: &str, st: &str, f: &[String], r: &str| parse_headers(&fold_page_rules(cur, st, f, r)).into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+        let current = format!(
+            "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{}",
+            svg_rule()
+        );
+        let files: Vec<String> = [
+            "assets/x.js",
+            "favicon.svg",
+            "sw.js",
+            "index.html",
+            "guide/p/a/index.html",
+            "guide/p/b/index.html",
+            "guide/q/c/index.html",
+        ]
+        .map(String::from)
+        .to_vec();
+        let staged = format!(
+            "{}{}{}{}/sw.js\n  Cache-Control: no-cache\n",
+            page("/"),
+            page("/guide/p/a/"),
+            page("/guide/p/b/"),
+            page("/guide/q/c/")
+        );
+        let urls = |cur: &str, st: &str, f: &[String], r: &str| {
+            parse_headers(&fold_page_rules(cur, st, f, r))
+                .into_iter()
+                .map(|(u, _)| u)
+                .collect::<Vec<_>>()
+        };
         let folded = fold_page_rules(&current, &staged, &files, "");
-        assert_eq!(urls(&current, &staged, &files, ""), ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"], "{folded}");
+        assert_eq!(
+            urls(&current, &staged, &files, ""),
+            ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"],
+            "{folded}"
+        );
         // Served responses stay the same: page 200, redirects (no trailing slash, index.html, repeated /), other files
         let join = |s: &str| format!("{current}{s}");
-        for path in ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/guide/p/a", "/guide/p/a/index.html", "/guide/p/a/index", "/guide/p/a//", "/guide/p//a/", "/sw.js", "/assets/x.js", "/favicon.svg"] {
+        for path in [
+            "/",
+            "/guide/p/a/",
+            "/guide/p/b/",
+            "/guide/q/c/",
+            "/guide/p/a",
+            "/guide/p/a/index.html",
+            "/guide/p/a/index",
+            "/guide/p/a//",
+            "/guide/p//a/",
+            "/sw.js",
+            "/assets/x.js",
+            "/favicon.svg",
+        ] {
             let (b, a) = (header_blocks(&join(&staged)), header_blocks(&join(&folded)));
-            assert_eq!(served_headers(&b, path, &HostScope::None), served_headers(&a, path, &HostScope::None), "{path}");
+            assert_eq!(
+                served_headers(&b, path, &HostScope::None),
+                served_headers(&a, path, &HostScope::None),
+                "{path}"
+            );
         }
         // The only allowed difference is that redirects from URLs pointing at a page with another % spelling get the headers
-        assert!(!served_headers(&header_blocks(&join(&folded)), "/guide/p/%61/", &HostScope::None).is_empty());
+        assert!(!served_headers(
+            &header_blocks(&join(&folded)),
+            "/guide/p/%61/",
+            &HostScope::None
+        )
+        .is_empty());
 
         // Non-page files in the same folder do not end with /, so they do not match
         let mut with_png = files.clone();
         with_png.push("guide/p/x.png".into());
-        assert_eq!(urls(&current, &staged, &with_png, ""), ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"]);
+        assert_eq!(
+            urls(&current, &staged, &with_png, ""),
+            ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"]
+        );
         // If a page without a rule is in the same folder, nothing is folded
         let mut with_other = files.clone();
         with_other.push("guide/p/other/index.html".into());
-        assert_eq!(urls(&current, &staged, &with_other, ""), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
+        assert_eq!(
+            urls(&current, &staged, &with_other, ""),
+            ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]
+        );
         // Pages with different headers form different groups (a group of one page is not folded)
-        let mixed = format!("{}/guide/p/b/\n  Content-Security-Policy: default-src 'self'\n", page("/guide/p/a/"));
-        assert_eq!(urls(&current, &mixed, &files, ""), ["/guide/p/a/", "/guide/p/b/"]);
+        let mixed = format!(
+            "{}/guide/p/b/\n  Content-Security-Policy: default-src 'self'\n",
+            page("/guide/p/a/")
+        );
+        assert_eq!(
+            urls(&current, &mixed, &files, ""),
+            ["/guide/p/a/", "/guide/p/b/"]
+        );
         // Rules with headers other than the 4 Hermet adds (e.g. permissions-policy from site middleware) are not folded
-        let extra = format!("{}/guide/p/b/\n{h}  Permissions-Policy: camera=()\n", page("/guide/p/a/").replace("/guide/p/a/\n", "/guide/p/a/\n  Permissions-Policy: camera=()\n"));
-        assert_eq!(urls(&current, &extra, &files, ""), ["/guide/p/a/", "/guide/p/b/"]);
+        let extra = format!(
+            "{}/guide/p/b/\n{h}  Permissions-Policy: camera=()\n",
+            page("/guide/p/a/").replace(
+                "/guide/p/a/\n",
+                "/guide/p/a/\n  Permissions-Policy: camera=()\n"
+            )
+        );
+        assert_eq!(
+            urls(&current, &extra, &files, ""),
+            ["/guide/p/a/", "/guide/p/b/"]
+        );
         // Pages matched by other rules are not folded (the order in which Cloudflare applies rules is not fixed, so overlaps could change the order)
         let overlap = format!("{current}/guide/p/*\n  X-Extra: 1\n");
-        assert_eq!(urls(&overlap, &staged, &files, ""), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
+        assert_eq!(
+            urls(&overlap, &staged, &files, ""),
+            ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]
+        );
         // Rules with removal lines and pages not ending in / (about.html) are not folded
         let detach = format!("{}/guide/p/b/\n{h}  ! X-Robots-Tag\n", page("/guide/p/a/"));
-        assert_eq!(urls(&current, &detach, &files, ""), ["/guide/p/a/", "/guide/p/b/"]);
-        let flat = ["about.html", "news.html", "assets/x.js"].map(String::from).to_vec();
-        assert_eq!(urls(&current, &format!("{}{}", page("/about"), page("/news")), &flat, ""), ["/about", "/news"]);
+        assert_eq!(
+            urls(&current, &detach, &files, ""),
+            ["/guide/p/a/", "/guide/p/b/"]
+        );
+        let flat = ["about.html", "news.html", "assets/x.js"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            urls(
+                &current,
+                &format!("{}{}", page("/about"), page("/news")),
+                &flat,
+                ""
+            ),
+            ["/about", "/news"]
+        );
         // _redirects: fixed-URL sources are compared (not folded if in the same folder; folded if elsewhere).
         // If there is a wildcard or :name source, nothing is folded
-        assert_eq!(urls(&current, &staged, &files, "/guide/p/old/ /guide/p/a/ 302\n"), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
-        assert_eq!(urls(&current, &staged, &files, "# old URL\n/legacy/ /guide/p/a/ 302\n"), ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"]);
+        assert_eq!(
+            urls(&current, &staged, &files, "/guide/p/old/ /guide/p/a/ 302\n"),
+            ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]
+        );
+        assert_eq!(
+            urls(
+                &current,
+                &staged,
+                &files,
+                "# old URL\n/legacy/ /guide/p/a/ 302\n"
+            ),
+            ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"]
+        );
         // Sources are normalized before comparing, as in Wrangler (collapse .., drop from ?, prepend /, drop a trailing #)
-        for r in ["/guide/extra/../p/old/ /guide/p/a/ 302\n", "/guide/p/old/?from=x /guide/p/a/ 302\n", "guide/p/old/ /guide/p/a/ 302\n", "/guide/p/./old/ /guide/p/a/ 302 # old\n"] {
-            assert_eq!(urls(&current, &staged, &files, r), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"], "{r}");
+        for r in [
+            "/guide/extra/../p/old/ /guide/p/a/ 302\n",
+            "/guide/p/old/?from=x /guide/p/a/ 302\n",
+            "guide/p/old/ /guide/p/a/ 302\n",
+            "/guide/p/./old/ /guide/p/a/ 302 # old\n",
+        ] {
+            assert_eq!(
+                urls(&current, &staged, &files, r),
+                ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"],
+                "{r}"
+            );
         }
-        assert_eq!(redirect_sources("/a/../b%20c/ /x 302 # n\n").unwrap(), ["/b%20c/"]);
+        assert_eq!(
+            redirect_sources("/a/../b%20c/ /x 302 # n\n").unwrap(),
+            ["/b%20c/"]
+        );
         // %2F is not decoded: when serving, /guide/p/old%2F/ is one segment and matches /guide/p/:p/, so nothing is folded (2026-11-23, fixed after review)
-        assert_eq!(urls(&current, &staged, &files, "/guide/p/old%2F/ /guide/p/a/ 302\n"), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
-        assert_eq!(urls(&current, &staged, &files, "/guide/p/a%2Fx/ /guide/p/a/ 302\n"), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
-        for r in ["/old/* /guide/p/:splat 301\n", "/old/:x/ /guide/p/:x/ 301\n", "https://old.example/* /guide/p/ 301\n", "/a/..%2f:x/ /b 301\n"] {
-            assert_eq!(urls(&current, &staged, &files, r), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"], "{r}");
+        assert_eq!(
+            urls(
+                &current,
+                &staged,
+                &files,
+                "/guide/p/old%2F/ /guide/p/a/ 302\n"
+            ),
+            ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]
+        );
+        assert_eq!(
+            urls(
+                &current,
+                &staged,
+                &files,
+                "/guide/p/a%2Fx/ /guide/p/a/ 302\n"
+            ),
+            ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]
+        );
+        for r in [
+            "/old/* /guide/p/:splat 301\n",
+            "/old/:x/ /guide/p/:x/ 301\n",
+            "https://old.example/* /guide/p/ 301\n",
+            "/a/..%2f:x/ /b 301\n",
+        ] {
+            assert_eq!(
+                urls(&current, &staged, &files, r),
+                ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"],
+                "{r}"
+            );
         }
     }
 
@@ -2588,20 +3588,42 @@ mod tests {
     #[test]
     fn xml_rule_and_check() {
         let ok = xml_rule();
-        assert_eq!(ok, format!("/*.xml\n  Content-Security-Policy: {XML_CSP}\n  X-Content-Type-Options: nosniff\n"));
+        assert_eq!(
+            ok,
+            format!(
+                "/*.xml\n  Content-Security-Policy: {XML_CSP}\n  X-Content-Type-Options: nosniff\n"
+            )
+        );
         assert_eq!(xml_problem("/sitemap.xml", &ok), None);
         assert_eq!(xml_problem("/feeds/all.xml", &ok), None);
         // The files a sitemap index names are under the same rule (#383)
         assert_eq!(xml_problem("/sitemap-1.xml", &ok), None);
-        assert!(xml_problem("/sitemap-12.xml", "").unwrap().contains("/*.xml"));
+        assert!(xml_problem("/sitemap-12.xml", "")
+            .unwrap()
+            .contains("/*.xml"));
         assert!(xml_problem("/sitemap.xml", "").unwrap().contains("/*.xml"));
-        assert!(xml_problem("/sitemap.XML", &ok).unwrap().contains("lowercase"));
+        assert!(xml_problem("/sitemap.XML", &ok)
+            .unwrap()
+            .contains("lowercase"));
         // The SVG rule is not the XML rule, and the reverse
         assert!(xml_problem("/sitemap.xml", &svg_rule()).is_some());
         assert!(svg_problem("/favicon.svg", &ok).is_some());
-        assert!(xml_problem("/sitemap.xml", &format!("{ok}/sitemap.xml\n  ! Content-Security-Policy\n")).unwrap().contains("removes"));
-        assert!(xml_problem("/sitemap.xml", &format!("{ok}/sitemap.xml\n  X-Content-Type-Options: sniff\n")).is_some());
-        assert!(rule_matches(XML_RULE_URL, "/a/b.xml") && !rule_matches(XML_RULE_URL, "/a.xml.txt") && !rule_matches(XML_RULE_URL, "/a.svg"));
+        assert!(xml_problem(
+            "/sitemap.xml",
+            &format!("{ok}/sitemap.xml\n  ! Content-Security-Policy\n")
+        )
+        .unwrap()
+        .contains("removes"));
+        assert!(xml_problem(
+            "/sitemap.xml",
+            &format!("{ok}/sitemap.xml\n  X-Content-Type-Options: sniff\n")
+        )
+        .is_some());
+        assert!(
+            rule_matches(XML_RULE_URL, "/a/b.xml")
+                && !rule_matches(XML_RULE_URL, "/a.xml.txt")
+                && !rule_matches(XML_RULE_URL, "/a.svg")
+        );
     }
 
     /// With two rules for the same URL, Cloudflare uses only the later one. Adding in the earlier one does not pass if the later one removes it
@@ -2617,20 +3639,50 @@ mod tests {
     #[test]
     fn output_files() {
         assert_eq!(output_file("/").unwrap(), "index.html");
-        assert_eq!(output_file("/guide/part3/3-6/").unwrap(), "guide/part3/3-6/index.html");
+        assert_eq!(
+            output_file("/guide/part3/3-6/").unwrap(),
+            "guide/part3/3-6/index.html"
+        );
         assert_eq!(output_file("/about").unwrap(), "about.html");
         // A last segment "index" is the file of its folder: refused, and the message names the URL to write
-        for (bad, write) in [("/index", "write /)"), ("/docs/index", "write /docs/)"), ("/a/b/index", "write /a/b/)")] {
+        for (bad, write) in [
+            ("/index", "write /)"),
+            ("/docs/index", "write /docs/)"),
+            ("/a/b/index", "write /a/b/)"),
+        ] {
             let why = output_file(bad).unwrap_err();
-            assert!(why.contains("ends with index") && why.contains(write), "{bad}: {why}");
+            assert!(
+                why.contains("ends with index") && why.contains(write),
+                "{bad}: {why}"
+            );
         }
-        assert_eq!(output_file("/docs/index/").unwrap(), "docs/index/index.html");
+        assert_eq!(
+            output_file("/docs/index/").unwrap(),
+            "docs/index/index.html"
+        );
         assert_eq!(output_file("/docs/indexes").unwrap(), "docs/indexes.html");
-        for bad in ["guide/", "/a//b/", "/a/../b/", "/.well-known/x", "/a b/", "/a?x/", "/assets/x/", "/static/x", "/__hermet/x", "/%2e%2e/", "/a.html", "/日本/"] {
+        for bad in [
+            "guide/",
+            "/a//b/",
+            "/a/../b/",
+            "/.well-known/x",
+            "/a b/",
+            "/a?x/",
+            "/assets/x/",
+            "/static/x",
+            "/__hermet/x",
+            "/%2e%2e/",
+            "/a.html",
+            "/日本/",
+        ] {
             assert!(output_file(bad).is_err(), "{bad}");
         }
         for p in ["/", "/guide/a/b/", "/about"] {
-            assert_eq!(served_url(&output_file(p).unwrap()).as_deref(), Some(p), "{p}");
+            assert_eq!(
+                served_url(&output_file(p).unwrap()).as_deref(),
+                Some(p),
+                "{p}"
+            );
         }
         assert_eq!(served_url("assets/x.js"), None);
     }
@@ -2639,10 +3691,23 @@ mod tests {
     fn headers_limits() {
         let rules = parse_headers("/a/\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n\n/static/*\n  Cache-Control: x\n");
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].1[0], ("content-security-policy".into(), "default-src 'none'".into()));
-        assert!(headers_problems(&format_rule("/a/", &[("x".into(), "y".repeat(1990))])).is_empty());
-        assert_eq!(headers_problems(&format_rule("/a/", &[("x".into(), "y".repeat(1997))])).len(), 1);
-        let many: String = (0..101).map(|i| format_rule(&format!("/p{i}"), &[("a".into(), "b".into())])).collect();
+        assert_eq!(
+            rules[0].1[0],
+            (
+                "content-security-policy".into(),
+                "default-src 'none'".into()
+            )
+        );
+        assert!(
+            headers_problems(&format_rule("/a/", &[("x".into(), "y".repeat(1990))])).is_empty()
+        );
+        assert_eq!(
+            headers_problems(&format_rule("/a/", &[("x".into(), "y".repeat(1997))])).len(),
+            1
+        );
+        let many: String = (0..101)
+            .map(|i| format_rule(&format!("/p{i}"), &[("a".into(), "b".into())]))
+            .collect();
         assert_eq!(headers_problems(&many).len(), 1);
     }
 
@@ -2651,23 +3716,70 @@ mod tests {
         let css = "body{margin:0}";
         let js = "console.log(1)";
         let hash = |s: &str| format!("'sha256-{}'", crate::base64(&crate::sha256(s.as_bytes())));
-        let rules = vec![("/a/".to_string(), vec![("content-security-policy".to_string(), format!("default-src 'none'; script-src {}; style-src {}", hash(js), hash(css)))])];
+        let rules = vec![(
+            "/a/".to_string(),
+            vec![(
+                "content-security-policy".to_string(),
+                format!(
+                    "default-src 'none'; script-src {}; style-src {}",
+                    hash(js),
+                    hash(css)
+                ),
+            )],
+        )];
         let exists = |p: &str| p == "assets/x.js";
         let ok = format!("<style>{css}</style><script>{js}</script><script type=\"module\" src=\"/assets/x.js\"></script><a href=\"/nope\">x</a><pre>&lt;script&gt;</pre>");
-        assert!(check_page("/a/", &ok, &rules, &exists).is_empty(), "{:?}", check_page("/a/", &ok, &rules, &exists));
+        assert!(
+            check_page("/a/", &ok, &rules, &exists).is_empty(),
+            "{:?}",
+            check_page("/a/", &ok, &rules, &exists)
+        );
         // <script> and <style> added in the body, a missing file, a URL without a rule
-        assert_eq!(check_page("/a/", &format!("{ok}<script>alert(1)</script>"), &rules, &exists).len(), 1);
-        assert_eq!(check_page("/a/", &format!("{ok}<style>p{{}}</style>"), &rules, &exists).len(), 1);
-        assert_eq!(check_page("/a/", &format!("{ok}<img src=\"/static/none.png\">"), &rules, &exists).len(), 1);
+        assert_eq!(
+            check_page(
+                "/a/",
+                &format!("{ok}<script>alert(1)</script>"),
+                &rules,
+                &exists
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            check_page("/a/", &format!("{ok}<style>p{{}}</style>"), &rules, &exists).len(),
+            1
+        );
+        assert_eq!(
+            check_page(
+                "/a/",
+                &format!("{ok}<img src=\"/static/none.png\">"),
+                &rules,
+                &exists
+            )
+            .len(),
+            1
+        );
         assert_eq!(check_page("/b/", &ok, &rules, &exists).len(), 1);
         // External files and // (another site) are not counted
-        assert!(check_page("/a/", &format!("{ok}<img src=\"https://x.example/a.png\"><img src=\"//x.example/a.png\">"), &rules, &exists).is_empty());
+        assert!(check_page(
+            "/a/",
+            &format!("{ok}<img src=\"https://x.example/a.png\"><img src=\"//x.example/a.png\">"),
+            &rules,
+            &exists
+        )
+        .is_empty());
     }
 
     /// Review (2026-11-21) item 2: uppercase tags and attributes, single quotes, and unquoted forms are handled
     #[test]
     fn reads_listed_html_forms() {
-        let rules = vec![("/a/".to_string(), vec![("content-security-policy".to_string(), "default-src 'none'; script-src 'none'; style-src 'none'".to_string())])];
+        let rules = vec![(
+            "/a/".to_string(),
+            vec![(
+                "content-security-policy".to_string(),
+                "default-src 'none'; script-src 'none'; style-src 'none'".to_string(),
+            )],
+        )];
         let exists = |p: &str| p == "static/ok.png";
         let n = |html: &str| check_page("/a/", html, &rules, &exists).len();
         for bad in [
@@ -2703,32 +3815,84 @@ mod tests {
     /// Review item 4a: references are resolved against the page URL and mapped to what the public directory serves. .. is allowed but never goes above /
     #[test]
     fn resolves_references_from_the_page_url() {
-        assert_eq!(resolve("/guide/a/", "img.png").as_deref(), Some("guide/a/img.png"));
-        assert_eq!(resolve("/guide/a/", "../b/img.png").as_deref(), Some("guide/b/img.png"));
+        assert_eq!(
+            resolve("/guide/a/", "img.png").as_deref(),
+            Some("guide/a/img.png")
+        );
+        assert_eq!(
+            resolve("/guide/a/", "../b/img.png").as_deref(),
+            Some("guide/b/img.png")
+        );
         assert_eq!(resolve("/about", "img.png").as_deref(), Some("img.png"));
-        assert_eq!(resolve("/guide/a/", "/../../Cargo.toml").as_deref(), Some("Cargo.toml"));
-        assert_eq!(resolve("/guide/a/", "../../../../x.png").as_deref(), Some("x.png"));
-        assert_eq!(resolve("/guide/a/", "./x/./y/../z.png?v=1#top").as_deref(), Some("guide/a/x/z.png"));
+        assert_eq!(
+            resolve("/guide/a/", "/../../Cargo.toml").as_deref(),
+            Some("Cargo.toml")
+        );
+        assert_eq!(
+            resolve("/guide/a/", "../../../../x.png").as_deref(),
+            Some("x.png")
+        );
+        assert_eq!(
+            resolve("/guide/a/", "./x/./y/../z.png?v=1#top").as_deref(),
+            Some("guide/a/x/z.png")
+        );
         assert_eq!(resolve("/", "%E6%97%A5.png").as_deref(), Some("日.png"));
-        assert_eq!(resolve("/a/", " \\static\\x.png ").as_deref(), Some("static/x.png"));
-        for none in ["https://x.example/a", "//x.example/a", "#top", "?q=1", "", "mailto:a@example.com", "data:,x"] {
+        assert_eq!(
+            resolve("/a/", " \\static\\x.png ").as_deref(),
+            Some("static/x.png")
+        );
+        for none in [
+            "https://x.example/a",
+            "//x.example/a",
+            "#top",
+            "?q=1",
+            "",
+            "mailto:a@example.com",
+            "data:,x",
+        ] {
             assert_eq!(resolve("/a/", none), None, "{none}");
         }
-        let rules = vec![("/guide/a/".to_string(), vec![("content-security-policy".to_string(), "default-src 'none'".to_string())])];
+        let rules = vec![(
+            "/guide/a/".to_string(),
+            vec![(
+                "content-security-policy".to_string(),
+                "default-src 'none'".to_string(),
+            )],
+        )];
         let files = ["guide/b/img.png", "guide/c/index.html", "about.html"];
         let exists = |p: &str| files.contains(&p);
         let n = |html: &str| check_page("/guide/a/", html, &rules, &exists).len();
-        assert_eq!(n("<img src=\"../b/img.png\">"), 0, "a correct relative reference");
+        assert_eq!(
+            n("<img src=\"../b/img.png\">"),
+            0,
+            "a correct relative reference"
+        );
         // An encoded separator is part of one URL segment, not a directory boundary or an external URL.
         for separator in ["%2F", "%2f", "%5C", "%5c"] {
             let path = format!("guide/b{separator}img.png");
             assert_eq!(resolve("/", &format!("/{path}")), Some(path.clone()));
             assert_eq!(n(&format!(r#"<img src="/{path}">"#)), 1);
         }
-        assert_eq!(n("<link rel=canonical href=\"../c/\"><link rel=alternate href=\"/about\">"), 0, "references to pages (index.html and .html)");
-        assert_eq!(n("<img src=\"/../../guide/b/img.png\">"), 0, "cannot go above /, so /guide/b/img.png");
-        assert_eq!(n("<img src=\"/../../Cargo.toml\">"), 1, "/Cargo.toml is not served");
-        assert_eq!(n("<img src=\"img.png\">"), 1, "/guide/a/img.png does not exist");
+        assert_eq!(
+            n("<link rel=canonical href=\"../c/\"><link rel=alternate href=\"/about\">"),
+            0,
+            "references to pages (index.html and .html)"
+        );
+        assert_eq!(
+            n("<img src=\"/../../guide/b/img.png\">"),
+            0,
+            "cannot go above /, so /guide/b/img.png"
+        );
+        assert_eq!(
+            n("<img src=\"/../../Cargo.toml\">"),
+            1,
+            "/Cargo.toml is not served"
+        );
+        assert_eq!(
+            n("<img src=\"img.png\">"),
+            1,
+            "/guide/a/img.png does not exist"
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -2738,7 +3902,9 @@ mod tests {
     fn ref_configured(blocks: &[HeaderBlock]) -> Vec<(&str, &HeaderBlock)> {
         let mut out: Vec<(&str, &HeaderBlock)> = Vec::new();
         for b in blocks {
-            let Some(key) = b.key.as_deref() else { continue };
+            let Some(key) = b.key.as_deref() else {
+                continue;
+            };
             if b.set.is_empty() && b.unset.is_empty() {
                 continue;
             }
@@ -2766,7 +3932,11 @@ mod tests {
         out
     }
 
-    fn ref_served_headers_at(blocks: &[HeaderBlock], req: &str, scope: &HostScope) -> Vec<(String, String)> {
+    fn ref_served_headers_at(
+        blocks: &[HeaderBlock],
+        req: &str,
+        scope: &HostScope,
+    ) -> Vec<(String, String)> {
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         for (key, b) in ref_configured(blocks) {
@@ -2797,7 +3967,10 @@ mod tests {
         let mut out: Vec<Rule> = Vec::new();
         for url in urls {
             for scope in &scopes {
-                let rule = (url.clone(), ref_served_headers_at(&blocks, &served_pathname(url), scope));
+                let rule = (
+                    url.clone(),
+                    ref_served_headers_at(&blocks, &served_pathname(url), scope),
+                );
                 if !out.contains(&rule) {
                     out.push(rule);
                 }
@@ -2809,34 +3982,58 @@ mod tests {
     fn ref_remove_blocks(text: &str, urls: &[String]) -> String {
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
         let mut drop = vec![false; lines.len()];
-        for b in header_blocks(text).into_iter().filter(|b| urls.contains(&b.url)) {
+        for b in header_blocks(text)
+            .into_iter()
+            .filter(|b| urls.contains(&b.url))
+        {
             for i in b.lines {
                 if !lines[i].trim_start().starts_with('#') {
                     drop[i] = true;
                 }
             }
         }
-        lines.iter().zip(&drop).filter(|(_, d)| !**d).map(|(l, _)| *l).collect()
+        lines
+            .iter()
+            .zip(&drop)
+            .filter(|(_, d)| !**d)
+            .map(|(l, _)| *l)
+            .collect()
     }
 
-    fn ref_fold_page_rules_why(current: &str, staged: &str, files: &[String], redirects: &str) -> (String, Vec<String>) {
+    fn ref_fold_page_rules_why(
+        current: &str,
+        staged: &str,
+        files: &[String],
+        redirects: &str,
+    ) -> (String, Vec<String>) {
         let sources = match redirect_sources(redirects) {
             Ok(sources) => sources,
             Err(from) => return (staged.to_string(), vec![format!("No page rules were folded: _redirects has the source {from}, a pattern or a URL with a host, so the URLs that redirect cannot be listed.")]),
         };
-        let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
-        let mut requests: Vec<(String, Option<String>)> = sources.into_iter().map(|s| (s, None)).collect();
+        let join = |a: &str, b: &str| {
+            if a.is_empty() || a.ends_with('\n') {
+                format!("{a}{b}")
+            } else {
+                format!("{a}\n{b}")
+            }
+        };
+        let mut requests: Vec<(String, Option<String>)> =
+            sources.into_iter().map(|s| (s, None)).collect();
         let mut pages: Vec<String> = Vec::new();
         for rel in files {
             let (urls, page) = answered_urls(rel);
             if let Some(p) = &page {
                 pages.push(p.clone());
             }
-            requests.extend(urls.into_iter().map(|u| (served_pathname(&u), page.clone())));
+            requests.extend(
+                urls.into_iter()
+                    .map(|u| (served_pathname(&u), page.clone())),
+            );
         }
         let before_text = join(current, staged);
         let before = read_blocks(&before_text, usize::MAX);
-        let may_match = |key: &str, req: &str| rule_matches(host_rule_path(key).unwrap_or(key), req);
+        let may_match =
+            |key: &str, req: &str| rule_matches(host_rule_path(key).unwrap_or(key), req);
         let parent_of = |url: &str| {
             let trimmed = url.strip_suffix('/').unwrap_or(url);
             trimmed[..=trimmed.rfind('/').unwrap_or(0)].to_string()
@@ -2850,7 +4047,13 @@ mod tests {
             if let Some(i) = folders.iter().position(|(d, _)| d == parent) {
                 return &mut folders[i].1;
             }
-            folders.push((parent.to_string(), Folder { rules: 0, notes: Vec::new() }));
+            folders.push((
+                parent.to_string(),
+                Folder {
+                    rules: 0,
+                    notes: Vec::new(),
+                },
+            ));
             &mut folders.last_mut().unwrap().1
         }
         fn note(folders: &mut Vec<(String, Folder)>, parent: &str, what: String, url: &str) {
@@ -2869,17 +4072,34 @@ mod tests {
         let staged_blocks = read_blocks(staged, usize::MAX);
         for b in &staged_blocks {
             let url = &b.url;
-            let plain = b.key.as_deref() == Some(url.as_str()) && !url.contains(['*', ':']) && url.ends_with('/') && url != "/" && pages.contains(url);
+            let plain = b.key.as_deref() == Some(url.as_str())
+                && !url.contains(['*', ':'])
+                && url.ends_with('/')
+                && url != "/"
+                && pages.contains(url);
             if !plain {
                 continue;
             }
             let parent = parent_of(url);
             folder(&mut folders, &parent).rules += 1;
-            let foldable = !b.set.is_empty() && b.set.iter().all(|(k, _)| FOLDABLE_HEADERS.contains(&k.as_str())) && b.unset.is_empty() && b.detach_any.is_empty();
+            let foldable = !b.set.is_empty()
+                && b.set
+                    .iter()
+                    .all(|(k, _)| FOLDABLE_HEADERS.contains(&k.as_str()))
+                && b.unset.is_empty()
+                && b.detach_any.is_empty();
             if !foldable {
-                let other: Vec<&str> = b.set.iter().map(|(k, _)| k.as_str()).filter(|k| !FOLDABLE_HEADERS.contains(k)).collect();
+                let other: Vec<&str> = b
+                    .set
+                    .iter()
+                    .map(|(k, _)| k.as_str())
+                    .filter(|k| !FOLDABLE_HEADERS.contains(k))
+                    .collect();
                 let what = if !other.is_empty() {
-                    format!("a header Hermet does not add to pages ({})", other.join(", "))
+                    format!(
+                        "a header Hermet does not add to pages ({})",
+                        other.join(", ")
+                    )
                 } else if !b.unset.is_empty() || !b.detach_any.is_empty() {
                     "a line that removes a header (! name)".to_string()
                 } else {
@@ -2889,11 +4109,24 @@ mod tests {
                 continue;
             }
             if staged_blocks.iter().filter(|o| &o.url == url).count() > 1 {
-                note(&mut folders, &parent, "has more than one rule".to_string(), url);
+                note(
+                    &mut folders,
+                    &parent,
+                    "has more than one rule".to_string(),
+                    url,
+                );
                 continue;
             }
-            let variants: Vec<&String> = requests.iter().filter(|(_, p)| p.as_ref() == Some(url)).map(|(r, _)| r).collect();
-            let matching: Vec<&str> = before.iter().filter_map(|o| o.key.as_deref()).filter(|k| variants.iter().any(|v| may_match(k, v))).collect();
+            let variants: Vec<&String> = requests
+                .iter()
+                .filter(|(_, p)| p.as_ref() == Some(url))
+                .map(|(r, _)| r)
+                .collect();
+            let matching: Vec<&str> = before
+                .iter()
+                .filter_map(|o| o.key.as_deref())
+                .filter(|k| variants.iter().any(|v| may_match(k, v)))
+                .collect();
             if matching.len() != 1 {
                 match matching.iter().find(|k| **k != url.as_str()) {
                     Some(k) => note(&mut folders, &parent, format!("is also matched by the rule {k} (the page or a URL that redirects to it)"), url),
@@ -2901,21 +4134,48 @@ mod tests {
                 }
                 continue;
             }
-            match buckets.iter_mut().find(|(d, set, _)| *d == parent && *set == b.set) {
+            match buckets
+                .iter_mut()
+                .find(|(d, set, _)| *d == parent && *set == b.set)
+            {
                 Some((_, _, us)) => us.push(url.clone()),
                 None => buckets.push((parent, b.set.clone(), vec![url.clone()])),
             }
         }
         let differ = |a: &Headers, b: &Headers| -> String {
-            let mut names: Vec<&str> = a.iter().chain(b.iter()).map(|(k, _)| k.as_str()).filter(|k| a.iter().find(|(n, _)| n == k).map(|(_, v)| v) != b.iter().find(|(n, _)| n == k).map(|(_, v)| v)).collect();
+            let mut names: Vec<&str> = a
+                .iter()
+                .chain(b.iter())
+                .map(|(k, _)| k.as_str())
+                .filter(|k| {
+                    a.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+                        != b.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+                })
+                .collect();
             names.sort_unstable();
             names.dedup();
-            if names.is_empty() { "the order of the header lines".to_string() } else { names.join(", ") }
+            if names.is_empty() {
+                "the order of the header lines".to_string()
+            } else {
+                names.join(", ")
+            }
         };
-        let largest: Vec<bool> = buckets.iter().enumerate().map(|(i, (d, _, us))| !buckets.iter().enumerate().any(|(j, (e, _, vs))| e == d && (vs.len() > us.len() || (vs.len() == us.len() && j < i)))).collect();
+        let largest: Vec<bool> = buckets
+            .iter()
+            .enumerate()
+            .map(|(i, (d, _, us))| {
+                !buckets.iter().enumerate().any(|(j, (e, _, vs))| {
+                    e == d && (vs.len() > us.len() || (vs.len() == us.len() && j < i))
+                })
+            })
+            .collect();
         let scopes = ref_host_scopes(&before);
         let served_all = |blocks: &[HeaderBlock]| -> Vec<Vec<(String, String)>> {
-            requests.iter().flat_map(|(r, _)| scopes.iter().map(move |sc| (r, sc))).map(|(r, sc)| ref_served_headers_at(blocks, r, sc)).collect()
+            requests
+                .iter()
+                .flat_map(|(r, _)| scopes.iter().map(move |sc| (r, sc)))
+                .map(|(r, sc)| ref_served_headers_at(blocks, r, sc))
+                .collect()
         };
         let original = served_all(&before);
         let mut result = staged.to_string();
@@ -2923,14 +4183,28 @@ mod tests {
         for (i, (parent, set, urls)) in buckets.iter().enumerate() {
             if urls.len() < 2 {
                 if largest[i] {
-                    if let Some((_, other, _)) = buckets.iter().find(|(d, s, _)| d == parent && s != set) {
-                        note(&mut folders, parent, format!("No two of the pages carry the same headers ({} differs)", differ(set, other)), "");
+                    if let Some((_, other, _)) =
+                        buckets.iter().find(|(d, s, _)| d == parent && s != set)
+                    {
+                        note(
+                            &mut folders,
+                            parent,
+                            format!(
+                                "No two of the pages carry the same headers ({} differs)",
+                                differ(set, other)
+                            ),
+                            "",
+                        );
                     }
                 }
                 continue;
             }
             let pattern = format!("{parent}:p/");
-            let outside: Vec<&(String, Option<String>)> = requests.iter().filter(|(r, _)| rule_matches(&pattern, r)).filter(|(_, p)| !p.as_ref().is_some_and(|p| urls.contains(p))).collect();
+            let outside: Vec<&(String, Option<String>)> = requests
+                .iter()
+                .filter(|(r, _)| rule_matches(&pattern, r))
+                .filter(|(_, p)| !p.as_ref().is_some_and(|p| urls.contains(p)))
+                .collect();
             if !outside.is_empty() {
                 if largest[i] {
                     for (r, page) in outside {
@@ -2948,10 +4222,18 @@ mod tests {
                 continue;
             }
             if let Some((name, _)) = set.iter().find(|(_, value)| value.contains(":p")) {
-                note(&mut folders, parent, format!("Cloudflare would replace :p in the {name} header"), "");
+                note(
+                    &mut folders,
+                    parent,
+                    format!("Cloudflare would replace :p in the {name} header"),
+                    "",
+                );
                 continue;
             }
-            let trial = join(&ref_remove_blocks(&result, urls), &format_rule(&pattern, set));
+            let trial = join(
+                &ref_remove_blocks(&result, urls),
+                &format_rule(&pattern, set),
+            );
             if served_all(&read_blocks(&join(current, &trial), usize::MAX)) == original {
                 result = trial;
                 folded.push(parent.clone());
@@ -2959,7 +4241,10 @@ mod tests {
                 note(&mut folders, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &pattern);
             }
         }
-        let mut left: Vec<(String, Folder)> = folders.into_iter().filter(|(d, f)| f.rules >= 2 && !f.notes.is_empty() && !folded.contains(d)).collect();
+        let mut left: Vec<(String, Folder)> = folders
+            .into_iter()
+            .filter(|(d, f)| f.rules >= 2 && !f.notes.is_empty() && !folded.contains(d))
+            .collect();
         left.sort_by(|a, b| b.1.rules.cmp(&a.1.rules).then_with(|| a.0.cmp(&b.0)));
         let why = left
             .into_iter()
@@ -2968,7 +4253,12 @@ mod tests {
                     .notes
                     .iter()
                     .map(|(what, urls)| {
-                        let named = urls.iter().take(UNFOLDED_NAMED).cloned().collect::<Vec<_>>().join(", ");
+                        let named = urls
+                            .iter()
+                            .take(UNFOLDED_NAMED)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         let more = urls.len().saturating_sub(UNFOLDED_NAMED);
                         match (urls.len(), more) {
                             (1, _) if urls[0].is_empty() => what.clone(),
@@ -2978,18 +4268,36 @@ mod tests {
                         }
                     })
                     .collect();
-                format!("The {} page rules under {parent} were not folded into {parent}:p/. {}.", f.rules, notes.join("; "))
+                format!(
+                    "The {} page rules under {parent} were not folded into {parent}:p/. {}.",
+                    f.rules,
+                    notes.join("; ")
+                )
             })
             .collect();
         (result, why)
     }
 
-    fn build_synthetic_site(pages: usize, folders: usize, with_hosts: bool, per_page_sw_version: bool) -> (String, String, Vec<String>, String) {
-        let mut current = format!("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{}{}", svg_rule(), xml_rule());
+    fn build_synthetic_site(
+        pages: usize,
+        folders: usize,
+        with_hosts: bool,
+        per_page_sw_version: bool,
+    ) -> (String, String, Vec<String>, String) {
+        let mut current = format!(
+            "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{}{}",
+            svg_rule(),
+            xml_rule()
+        );
         if with_hosts {
             current.push_str("https://preview.example/assets/*\n  X-Robots-Tag: noindex\nhttps://cdn.example/static/*\n  Cache-Control: public, max-age=3600\n");
         }
-        let mut files: Vec<String> = vec!["assets/app.js".into(), "favicon.svg".into(), "sitemap.xml".into(), "index.html".into()];
+        let mut files: Vec<String> = vec![
+            "assets/app.js".into(),
+            "favicon.svg".into(),
+            "sitemap.xml".into(),
+            "index.html".into(),
+        ];
         let mut staged = String::from("/\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cache-Control: private, no-store\n");
         for i in 0..pages {
             let folder = i % folders;
@@ -3050,13 +4358,22 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let redirects = "# comment\n/redir/old%2F/ /redir/a/ 302\n/legacy/x/../y/?q=1 /blog/a/ 301 # note\n";
+        let redirects =
+            "# comment\n/redir/old%2F/ /redir/a/ 302\n/legacy/x/../y/?q=1 /blog/a/ 301 # note\n";
 
-        assert_eq!(fold_page_rules_why(&current, &staged, &files, redirects), ref_fold_page_rules_why(&current, &staged, &files, redirects));
+        assert_eq!(
+            fold_page_rules_why(&current, &staged, &files, redirects),
+            ref_fold_page_rules_why(&current, &staged, &files, redirects)
+        );
 
         // 2. Service Worker shared version (second pass)
-        let staged_shared = staged.replace("Hermet-SW-Version: v1", "Hermet-SW-Version: shared").replace("Hermet-SW-Version: v2", "Hermet-SW-Version: shared");
-        assert_eq!(fold_page_rules_why(&current, &staged_shared, &files, redirects), ref_fold_page_rules_why(&current, &staged_shared, &files, redirects));
+        let staged_shared = staged
+            .replace("Hermet-SW-Version: v1", "Hermet-SW-Version: shared")
+            .replace("Hermet-SW-Version: v2", "Hermet-SW-Version: shared");
+        assert_eq!(
+            fold_page_rules_why(&current, &staged_shared, &files, redirects),
+            ref_fold_page_rules_why(&current, &staged_shared, &files, redirects)
+        );
 
         // 3. Duplicate URL in staged, non-foldable headers, removal lines, and mixed header order
         let tricky_staged = format!(
@@ -3065,47 +4382,100 @@ mod tests {
             page("/g/2/"),
             page("/g/3/"),
         );
-        let tricky_files: Vec<String> = ["g/1/index.html", "g/2/index.html", "g/3/index.html", "a/index.html", "b/index.html", "c/index.html", "d/index.html"].map(String::from).to_vec();
-        assert_eq!(fold_page_rules_why("", &tricky_staged, &tricky_files, ""), ref_fold_page_rules_why("", &tricky_staged, &tricky_files, ""));
+        let tricky_files: Vec<String> = [
+            "g/1/index.html",
+            "g/2/index.html",
+            "g/3/index.html",
+            "a/index.html",
+            "b/index.html",
+            "c/index.html",
+            "d/index.html",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            fold_page_rules_why("", &tricky_staged, &tricky_files, ""),
+            ref_fold_page_rules_why("", &tricky_staged, &tricky_files, "")
+        );
 
         // 4. served_rules and HeaderValidator equivalence (including duplicate urls in input, host scopes, duplicate keys, and CSP detach ordering)
         let combined = format!(
             "{current}\n{staged}\n/detach/exact/\n  ! Content-Security-Policy\n/detach/*\n  ! Content-Security-Policy\nhttps://one.example/detach/host/\n  ! Content-Security-Policy\n/detach/host/\n  ! Content-Security-Policy\n"
         );
         let check_urls: Vec<String> = [
-            "/", "/blog/a/", "/blog/a/", "/docs/a/", "/docs/b/", "/dup/", "/dup/x/", "/overlap/a/", "/detach/exact/", "/detach/other/", "/detach/host/", "/non-ascii/日本/",
+            "/",
+            "/blog/a/",
+            "/blog/a/",
+            "/docs/a/",
+            "/docs/b/",
+            "/dup/",
+            "/dup/x/",
+            "/overlap/a/",
+            "/detach/exact/",
+            "/detach/other/",
+            "/detach/host/",
+            "/non-ascii/日本/",
         ]
         .map(String::from)
         .to_vec();
-        assert_eq!(served_rules(&combined, &check_urls), ref_served_rules(&combined, &check_urls));
+        assert_eq!(
+            served_rules(&combined, &check_urls),
+            ref_served_rules(&combined, &check_urls)
+        );
 
         let validator = HeaderValidator::new(&combined);
         let blocks = header_blocks(&combined);
-        assert_eq!(validator.served_rules(&check_urls), ref_served_rules(&combined, &check_urls));
+        assert_eq!(
+            validator.served_rules(&check_urls),
+            ref_served_rules(&combined, &check_urls)
+        );
         for url in &check_urls {
             let expected = csp_detach_problem(url, &combined);
-            assert_eq!(validator.csp_detach_problem(url), expected, "HeaderValidator mismatch for {url}");
-            assert_eq!(csp_detach_problem_in(url, &blocks), expected, "csp_detach_problem_in mismatch for {url}");
+            assert_eq!(
+                validator.csp_detach_problem(url),
+                expected,
+                "HeaderValidator mismatch for {url}"
+            );
+            assert_eq!(
+                csp_detach_problem_in(url, &blocks),
+                expected,
+                "csp_detach_problem_in mismatch for {url}"
+            );
         }
     }
 
     /// Reference implementation of `document_problem` that linearly scans `header_blocks` and uses `ref_served_headers_at`.
     fn ref_document_problem(path: &str, headers_text: &str, kind: &Restricted) -> Option<String> {
-        let Restricted { what, ext, url, csp, rule } = kind;
+        let Restricted {
+            what,
+            ext,
+            url,
+            csp,
+            rule,
+        } = kind;
         if !path.ends_with(ext) {
             return Some(format!("{path}: use a lowercase {ext} extension (otherwise the {what} rule {url} does not match)"));
         }
         let blocks = header_blocks(headers_text);
         let req = served_pathname(path);
         for b in &blocks {
-            let Some(key) = b.key.as_deref() else { continue };
-            if let Some(name) = b.detach_any.iter().find(|n| *n == "content-security-policy" || *n == "x-content-type-options") {
+            let Some(key) = b.key.as_deref() else {
+                continue;
+            };
+            if let Some(name) = b
+                .detach_any
+                .iter()
+                .find(|n| *n == "content-security-policy" || *n == "x-content-type-options")
+            {
                 if rule_matches(host_rule_path(key).unwrap_or(key), &req) {
                     return Some(format!("{path}: the _headers rule {} removes {name} (an {what} opened directly is a document in which scripts can run, so it must not be removed)", b.url));
                 }
             }
         }
-        if ref_host_scopes(&blocks).iter().any(|scope| !document_headers_ok(&ref_served_headers_at(&blocks, &req, scope), csp)) {
+        if ref_host_scopes(&blocks)
+            .iter()
+            .any(|scope| !document_headers_ok(&ref_served_headers_at(&blocks, &req, scope), csp))
+        {
             return Some(format!(
                 "{path}: the required restriction is not applied to this {what} (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
                 rule()
@@ -3172,8 +4542,16 @@ https://one.example/detach/host-only.svg
         ];
         for path in svg_paths {
             let expected_ref = ref_document_problem(path, &headers, &SVG_RESTRICTED);
-            assert_eq!(svg_problem(path, &headers), expected_ref, "svg_problem mismatch for {path}");
-            assert_eq!(validator.svg_problem(path), expected_ref, "HeaderValidator::svg_problem mismatch for {path}");
+            assert_eq!(
+                svg_problem(path, &headers),
+                expected_ref,
+                "svg_problem mismatch for {path}"
+            );
+            assert_eq!(
+                validator.svg_problem(path),
+                expected_ref,
+                "HeaderValidator::svg_problem mismatch for {path}"
+            );
         }
 
         let xml_paths = [
@@ -3188,25 +4566,63 @@ https://one.example/detach/host-only.svg
         ];
         for path in xml_paths {
             let expected_ref = ref_document_problem(path, &headers, &XML_RESTRICTED);
-            assert_eq!(xml_problem(path, &headers), expected_ref, "xml_problem mismatch for {path}");
-            assert_eq!(validator.xml_problem(path), expected_ref, "HeaderValidator::xml_problem mismatch for {path}");
+            assert_eq!(
+                xml_problem(path, &headers),
+                expected_ref,
+                "xml_problem mismatch for {path}"
+            );
+            assert_eq!(
+                validator.xml_problem(path),
+                expected_ref,
+                "HeaderValidator::xml_problem mismatch for {path}"
+            );
         }
 
         // Spot-check specific behaviors to ensure the fixture actually exercised each branch
         assert_eq!(validator.svg_problem("/favicon.svg"), None);
-        assert!(validator.svg_problem("/favicon.SVG").unwrap().contains("lowercase"));
+        assert!(validator
+            .svg_problem("/favicon.SVG")
+            .unwrap()
+            .contains("lowercase"));
         assert_eq!(validator.svg_problem("/dup/icon.svg"), None);
-        assert!(validator.svg_problem("/dup/broken.svg").unwrap().contains("required restriction"));
-        assert!(validator.svg_problem("/host/bad.svg").unwrap().contains("required restriction"));
+        assert!(validator
+            .svg_problem("/dup/broken.svg")
+            .unwrap()
+            .contains("required restriction"));
+        assert!(validator
+            .svg_problem("/host/bad.svg")
+            .unwrap()
+            .contains("required restriction"));
         assert_eq!(validator.svg_problem("/host/ok.svg"), None);
-        assert!(validator.svg_problem("/detach/both-xcto-first.svg").unwrap().contains("removes x-content-type-options"));
-        assert!(validator.svg_problem("/detach/wild/exact.svg").unwrap().contains("removes x-content-type-options"));
-        assert!(validator.svg_problem("/detach/host-only.svg").unwrap().contains("removes content-security-policy"));
+        assert!(validator
+            .svg_problem("/detach/both-xcto-first.svg")
+            .unwrap()
+            .contains("removes x-content-type-options"));
+        assert!(validator
+            .svg_problem("/detach/wild/exact.svg")
+            .unwrap()
+            .contains("removes x-content-type-options"));
+        assert!(validator
+            .svg_problem("/detach/host-only.svg")
+            .unwrap()
+            .contains("removes content-security-policy"));
         assert_eq!(validator.xml_problem("/sitemap.xml"), None);
-        assert!(validator.xml_problem("/sitemap.XML").unwrap().contains("lowercase"));
-        assert!(validator.xml_problem("/detach/both-csp-first.xml").unwrap().contains("removes content-security-policy"));
-        assert!(validator.xml_problem("/detach/exact-before-wild.xml").unwrap().contains("removes x-content-type-options"));
-        assert!(validator.xml_problem("/param/a/doc.xml").unwrap().contains("required restriction"));
+        assert!(validator
+            .xml_problem("/sitemap.XML")
+            .unwrap()
+            .contains("lowercase"));
+        assert!(validator
+            .xml_problem("/detach/both-csp-first.xml")
+            .unwrap()
+            .contains("removes content-security-policy"));
+        assert!(validator
+            .xml_problem("/detach/exact-before-wild.xml")
+            .unwrap()
+            .contains("removes x-content-type-options"));
+        assert!(validator
+            .xml_problem("/param/a/doc.xml")
+            .unwrap()
+            .contains("required restriction"));
         assert_eq!(validator.xml_problem("/param/a/b/doc.xml"), None);
     }
 
@@ -3219,8 +4635,14 @@ https://one.example/detach/host-only.svg
         let elapsed = start.elapsed();
         assert!(why.is_empty(), "expected all folders to fold: {why:?}");
         let rule_count = parse_headers(&format!("{current}{folded}")).len();
-        assert!(rule_count <= HEADERS_MAX_RULES, "expected <= {HEADERS_MAX_RULES} rules after folding, got {rule_count}");
-        assert!(elapsed < std::time::Duration::from_secs(5), "folding 350 pages took {elapsed:?}, possible algorithmic regression");
+        assert!(
+            rule_count <= HEADERS_MAX_RULES,
+            "expected <= {HEADERS_MAX_RULES} rules after folding, got {rule_count}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "folding 350 pages took {elapsed:?}, possible algorithmic regression"
+        );
     }
 
     /// Differential test verifying `ConfiguredRules` (exact map, parameter segment trie, and `*` wildcard fallback)
@@ -3299,7 +4721,11 @@ https://two.example/docs/v:ver/:file.html
             "# site rules\n/assets/*\n  Cache-Control: public, max-age=31536000\nhttps://preview.example/assets/*\n  X-Robots-Tag: noindex\nhttps://cdn.example/static/:file\n  X-Cdn: 1\n{}",
             svg_rule()
         );
-        let mut files: Vec<String> = vec!["assets/app.js".into(), "favicon.svg".into(), "static/logo.png".into()];
+        let mut files: Vec<String> = vec![
+            "assets/app.js".into(),
+            "favicon.svg".into(),
+            "static/logo.png".into(),
+        ];
         let mut staged = String::from("# generated page rules\n");
         // 60 groups x 2 folders x 2 pages = 240 pages (> 100 after pass 1, triggering pass 2).
         // Group 30 has a combined >2000-char Cache-Control header, causing batch-split isolation in both passes.
@@ -3323,7 +4749,12 @@ https://two.example/docs/v:ver/:file.html
         // Pass 1 differential check against brute-force reference on a subset (groups 29..32)
         let small_files: Vec<String> = files
             .iter()
-            .filter(|f| !f.starts_with('g') || f.starts_with("g29/") || f.starts_with("g30/") || f.starts_with("g31/"))
+            .filter(|f| {
+                !f.starts_with('g')
+                    || f.starts_with("g29/")
+                    || f.starts_with("g30/")
+                    || f.starts_with("g31/")
+            })
             .cloned()
             .collect();
         let mut small_staged = String::from("# generated page rules\n");
@@ -3352,7 +4783,12 @@ https://two.example/docs/v:ver/:file.html
         assert_eq!(folded.matches("/:folder/:page/\n").count(), 59);
         assert!(!folded.contains("/g30/:folder/:page/\n"));
         assert!(folded.contains("/g30/f0/p0/\n") && folded.contains("/g30/f1/p1/\n"));
-        assert!(why.iter().any(|m| m.contains("/g30/:folder/:page/") && m.contains("served headers would change")), "{why:?}");
+        assert!(
+            why.iter()
+                .any(|m| m.contains("/g30/:folder/:page/")
+                    && m.contains("served headers would change")),
+            "{why:?}"
+        );
 
         // Verify served headers match original for all pages across all host scopes
         let before_blocks = read_blocks(&format!("{current}{staged}"), usize::MAX);
@@ -3360,8 +4796,19 @@ https://two.example/docs/v:ver/:file.html
         let before_idx = ConfiguredRules::from_blocks(&before_blocks);
         let after_idx = ConfiguredRules::from_blocks(&after_blocks);
         for scope in before_idx.host_scopes() {
-            for path in ["/g00/f0/p0/", "/g30/f0/p0/", "/g59/f1/p1/", "/assets/app.js", "/favicon.svg", "/static/logo.png"] {
-                assert_eq!(before_idx.served_headers(path, &scope), after_idx.served_headers(path, &scope), "{path} {scope:?}");
+            for path in [
+                "/g00/f0/p0/",
+                "/g30/f0/p0/",
+                "/g59/f1/p1/",
+                "/assets/app.js",
+                "/favicon.svg",
+                "/static/logo.png",
+            ] {
+                assert_eq!(
+                    before_idx.served_headers(path, &scope),
+                    after_idx.served_headers(path, &scope),
+                    "{path} {scope:?}"
+                );
             }
         }
     }
@@ -3375,7 +4822,11 @@ https://two.example/docs/v:ver/:file.html
             svg_rule(),
             xml_rule()
         );
-        let mut files: Vec<String> = vec!["assets/app.js".into(), "favicon.svg".into(), "sitemap.xml".into()];
+        let mut files: Vec<String> = vec![
+            "assets/app.js".into(),
+            "favicon.svg".into(),
+            "sitemap.xml".into(),
+        ];
         let mut staged = String::new();
         for g in 0..50 {
             for f in 0..3 {
@@ -3389,11 +4840,15 @@ https://two.example/docs/v:ver/:file.html
             }
         }
         let start = std::time::Instant::now();
-        let (folded, why) = fold_page_rules_for_build(&current, &staged, &files, "/legacy/old/ /g00/f0/p0/ 301\n");
+        let (folded, why) =
+            fold_page_rules_for_build(&current, &staged, &files, "/legacy/old/ /g00/f0/p0/ 301\n");
         let elapsed = start.elapsed();
         assert!(why.is_empty(), "expected all groups to fold: {why:?}");
         assert_eq!(parse_headers(&folded).len(), 50);
-        assert!(elapsed < std::time::Duration::from_secs(5), "folding 600 pages across 150 dirs took {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "folding 600 pages across 150 dirs took {elapsed:?}"
+        );
     }
 
     /// Reproducible release benchmark comparing reference brute-force vs indexed `fold_page_rules_why` and `served_rules`
@@ -3403,29 +4858,65 @@ https://two.example/docs/v:ver/:file.html
     #[ignore]
     fn prerender_fold_and_served_rules_bench() {
         for (pages, folders) in [(200, 10), (350, 18), (500, 25)] {
-            for (label, with_hosts, sw_two_pass) in [("plain", false, false), ("host-scoped", true, false), ("sw-two-pass", true, true)] {
-                let (current, staged_pass1, files, redirects) = build_synthetic_site(pages, folders, with_hosts, sw_two_pass);
+            for (label, with_hosts, sw_two_pass) in [
+                ("plain", false, false),
+                ("host-scoped", true, false),
+                ("sw-two-pass", true, true),
+            ] {
+                let (current, staged_pass1, files, redirects) =
+                    build_synthetic_site(pages, folders, with_hosts, sw_two_pass);
                 let staged_pass2 = staged_pass1
                     .lines()
-                    .map(|l| if l.trim_start().starts_with("Hermet-SW-Version:") { "  Hermet-SW-Version: v-shared" } else { l })
+                    .map(|l| {
+                        if l.trim_start().starts_with("Hermet-SW-Version:") {
+                            "  Hermet-SW-Version: v-shared"
+                        } else {
+                            l
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join("\n")
                     + "\n";
 
                 let t_opt = std::time::Instant::now();
                 let opt_res1 = fold_page_rules_why(&current, &staged_pass1, &files, &redirects);
-                let opt_res2 = if sw_two_pass { Some(fold_page_rules_why(&current, &staged_pass2, &files, &redirects)) } else { None };
+                let opt_res2 = if sw_two_pass {
+                    Some(fold_page_rules_why(
+                        &current,
+                        &staged_pass2,
+                        &files,
+                        &redirects,
+                    ))
+                } else {
+                    None
+                };
                 let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
 
                 // At 500 pages with 4 host scopes, the cubic brute-force reference takes minutes; run it for all sizes on `plain` and up to 350 pages on multi-host modes.
                 if !with_hosts || pages <= 350 {
                     let t_ref = std::time::Instant::now();
-                    let ref_res1 = ref_fold_page_rules_why(&current, &staged_pass1, &files, &redirects);
-                    let ref_res2 = if sw_two_pass { Some(ref_fold_page_rules_why(&current, &staged_pass2, &files, &redirects)) } else { None };
+                    let ref_res1 =
+                        ref_fold_page_rules_why(&current, &staged_pass1, &files, &redirects);
+                    let ref_res2 = if sw_two_pass {
+                        Some(ref_fold_page_rules_why(
+                            &current,
+                            &staged_pass2,
+                            &files,
+                            &redirects,
+                        ))
+                    } else {
+                        None
+                    };
                     let ref_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
 
-                    assert_eq!(opt_res1, ref_res1, "pass 1 mismatch ({pages} pages, {label})");
-                    assert_eq!(opt_res2, ref_res2, "pass 2 mismatch ({pages} pages, {label})");
+                    assert_eq!(
+                        opt_res1, ref_res1,
+                        "pass 1 mismatch ({pages} pages, {label})"
+                    );
+                    assert_eq!(
+                        opt_res2, ref_res2,
+                        "pass 2 mismatch ({pages} pages, {label})"
+                    );
 
                     let speedup = ref_ms / opt_ms.max(0.001);
                     eprintln!("[fold_page_rules_why] pages={pages:3} folders={folders:2} mode={label:11} ref={ref_ms:9.2} ms  opt={opt_ms:7.2} ms  speedup={speedup:6.1}x");
@@ -3479,7 +4970,10 @@ https://two.example/docs/v:ver/:file.html
         ];
 
         for (html, tags) in cases {
-            let expected: Vec<Element> = scan(html).into_iter().filter(|e| tags.contains(&e.name.as_str())).collect();
+            let expected: Vec<Element> = scan(html)
+                .into_iter()
+                .filter(|e| tags.contains(&e.name.as_str()))
+                .collect();
             let mut actual = Vec::new();
             let flow = scan_filtered(html, tags, |el| {
                 let mut attrs: Vec<(String, String)> = Vec::new();
@@ -3520,7 +5014,8 @@ https://two.example/docs/v:ver/:file.html
                 "<{upper} data-k=\"v\">before</{raw}y><img src=\"/inside.png\">after</{upper} \t><img src=\"/after.png\">"
             );
             // When the RAW_TEXT tag itself is matched:
-            let expected_self: Vec<Element> = scan(&html).into_iter().filter(|e| e.name == raw).collect();
+            let expected_self: Vec<Element> =
+                scan(&html).into_iter().filter(|e| e.name == raw).collect();
             let mut actual_self = Vec::new();
             let _ = scan_filtered(&html, &[raw], |el| {
                 actual_self.push((el.name.to_ascii_lowercase(), el.content.map(str::to_string)));
@@ -3529,7 +5024,11 @@ https://two.example/docs/v:ver/:file.html
             assert_eq!(actual_self.len(), 1, "{raw}");
             assert_eq!(actual_self[0].0, expected_self[0].name, "{raw}");
             assert_eq!(actual_self[0].1, expected_self[0].content, "{raw}");
-            assert_eq!(actual_self[0].1.as_deref(), Some(&*format!("before</{raw}y><img src=\"/inside.png\">after")), "{raw}");
+            assert_eq!(
+                actual_self[0].1.as_deref(),
+                Some(&*format!("before</{raw}y><img src=\"/inside.png\">after")),
+                "{raw}"
+            );
 
             // When the RAW_TEXT tag is SKIPPED, tags inside its body must still be skipped while downstream tags match:
             let mut imgs = Vec::new();
@@ -3537,7 +5036,11 @@ https://two.example/docs/v:ver/:file.html
                 imgs.push(el.attr("src").unwrap().into_owned());
                 ControlFlow::<()>::Continue(())
             });
-            assert_eq!(imgs, vec!["/after.png"], "skipped RAW_TEXT <{raw}> leaked inner tag or shifted boundary");
+            assert_eq!(
+                imgs,
+                vec!["/after.png"],
+                "skipped RAW_TEXT <{raw}> leaked inner tag or shifted boundary"
+            );
 
             // 2. Closing tag at EOF without `>`
             let eof_close = format!("<{raw}>body</{upper}");
@@ -3558,8 +5061,15 @@ https://two.example/docs/v:ver/:file.html
                 actual_trunc = el.content.map(str::to_string);
                 ControlFlow::<()>::Continue(())
             });
-            assert_eq!(actual_trunc, expected_trunc[0].content, "truncated EOF for <{raw}>");
-            assert_eq!(actual_trunc.as_deref(), Some(&*format!("body</{}", &raw[..raw.len() - 1])), "truncated EOF for <{raw}>");
+            assert_eq!(
+                actual_trunc, expected_trunc[0].content,
+                "truncated EOF for <{raw}>"
+            );
+            assert_eq!(
+                actual_trunc.as_deref(),
+                Some(&*format!("body</{}", &raw[..raw.len() - 1])),
+                "truncated EOF for <{raw}>"
+            );
         }
     }
 

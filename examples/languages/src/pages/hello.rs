@@ -18,5 +18,10 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Hello> {
         Lang::En => ("Hello", "This copy is at ", "."),
         Lang::Ja => ("こんにちは", "このページは ", " にあります。"),
     };
-    Ok(Hello { heading, copy_before, here: ctx.url().as_str().to_string(), copy_after })
+    Ok(Hello {
+        heading,
+        copy_before,
+        here: ctx.url().as_str().to_string(),
+        copy_after,
+    })
 }

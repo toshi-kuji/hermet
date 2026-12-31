@@ -67,12 +67,21 @@ fn valid(e: &Event) -> bool {
 }
 
 async fn seen(db: &D1Database, id: &str) -> Result<bool, Reject> {
-    Ok(db.prepare("SELECT id FROM webhook_events WHERE id = ?1").bind(&[id.into()])?.first::<Seen>(None).await?.is_some())
+    Ok(db
+        .prepare("SELECT id FROM webhook_events WHERE id = ?1")
+        .bind(&[id.into()])?
+        .first::<Seen>(None)
+        .await?
+        .is_some())
 }
 
 /// Re-fetches the subscription's current state from the sender (the fake payment provider). 400 for unknown subscriptions.
 async fn current(db: &D1Database, subscription: &str) -> Result<Current, Reject> {
-    db.prepare("SELECT user_id, status FROM provider_subscriptions WHERE subscription_id = ?1").bind(&[subscription.into()])?.first(None).await?.ok_or(Reject::BadRequest)
+    db.prepare("SELECT user_id, status FROM provider_subscriptions WHERE subscription_id = ?1")
+        .bind(&[subscription.into()])?
+        .first(None)
+        .await?
+        .ok_or(Reject::BadRequest)
 }
 
 fn token() -> String {
@@ -99,7 +108,10 @@ async fn lock(db: &D1Database, key: &str) -> Result<Option<String>, Reject> {
 }
 
 async fn unlock(db: &D1Database, key: &str, mine: &str) -> Result<(), Reject> {
-    db.prepare("DELETE FROM webhook_locks WHERE key = ?1 AND token = ?2").bind(&[key.into(), mine.into()])?.run().await?;
+    db.prepare("DELETE FROM webhook_locks WHERE key = ?1 AND token = ?2")
+        .bind(&[key.into(), mine.into()])?
+        .run()
+        .await?;
     Ok(())
 }
 
@@ -152,7 +164,12 @@ pub async fn subscription_changed(ctx: context::Webhook, body: WebhookBody) -> R
             db.prepare("DELETE FROM webhook_locks WHERE key = ?1 AND token = ?2").bind(&[key.as_str().into(), mine.as_str().into()])?,
         ])
         .await?;
-    if results.first().and_then(|r| r.meta().ok().flatten()).and_then(|m| m.changes) != Some(1) {
+    if results
+        .first()
+        .and_then(|r| r.meta().ok().flatten())
+        .and_then(|m| m.changes)
+        != Some(1)
+    {
         // The lock expired and another run took it. Nothing was written, so the retry re-fetches the current state
         return Err(Reject::TooManyRequests);
     }
@@ -161,7 +178,10 @@ pub async fn subscription_changed(ctx: context::Webhook, body: WebhookBody) -> R
 
 /// Entry point for checks only (tests/webhook.cjs): `POST /webhooks/check-unlocked`. A version that does not process one at a time.
 /// It exists to reproduce stale state left behind when another run interleaves between re-fetching and writing. Do not copy it.
-pub async fn subscription_changed_unlocked(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
+pub async fn subscription_changed_unlocked(
+    ctx: context::Webhook,
+    body: WebhookBody,
+) -> Result<(), Reject> {
     let e: Event = body.json()?;
     if !valid(&e) {
         return Err(Reject::BadRequest);
@@ -190,7 +210,10 @@ pub async fn subscription_changed_unlocked(ctx: context::Webhook, body: WebhookB
 /// Entry point for checks only (tests/webhook.cjs): `POST /webhooks/check-per-user`. Processes one at a time, but writes the state
 /// as one row per user (the pattern of the earlier README). It exists to reproduce how, when a resubscription changes the subscription ID,
 /// a late cancellation of the old subscription removes the new subscription's entitlement. Do not copy it. Read the result with `GET /api/plan?view=per-user`.
-pub async fn subscription_changed_per_user(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
+pub async fn subscription_changed_per_user(
+    ctx: context::Webhook,
+    body: WebhookBody,
+) -> Result<(), Reject> {
     let e: Event = body.json()?;
     if !valid(&e) {
         return Err(Reject::BadRequest);
@@ -200,9 +223,15 @@ pub async fn subscription_changed_per_user(ctx: context::Webhook, body: WebhookB
         return Ok(());
     }
     let key = format!("sub:{}", e.subscription);
-    let Some(mine) = lock(&db, &key).await? else { return Err(Reject::TooManyRequests) };
+    let Some(mine) = lock(&db, &key).await? else {
+        return Err(Reject::TooManyRequests);
+    };
     let now = current(&db, &e.subscription).await?;
-    let plan = if now.status == "active" { "paid" } else { "free" };
+    let plan = if now.status == "active" {
+        "paid"
+    } else {
+        "free"
+    };
     let at = worker::Date::now().as_millis() as f64;
     db.batch(vec![
         db.prepare(format!("INSERT INTO webhook_events (id, received_at) SELECT ?3, ?4 WHERE {HELD}"))
@@ -228,7 +257,10 @@ struct ProviderUpdate {
 /// `POST /webhooks/provider`: sets the current state of a subscription at the fake payment provider (tests use it to subscribe, cancel and resubscribe; signed).
 pub async fn provider_set(ctx: context::Webhook, body: WebhookBody) -> Result<(), Reject> {
     let u: ProviderUpdate = body.json()?;
-    if !short(&u.subscription, 100) || !short(&u.user, 64) || !matches!(u.status.as_str(), "active" | "canceled") {
+    if !short(&u.subscription, 100)
+        || !short(&u.user, 64)
+        || !matches!(u.status.as_str(), "active" | "canceled")
+    {
         return Err(Reject::BadRequest);
     }
     ctx.bindings()
@@ -261,7 +293,12 @@ pub struct SecretCheck {
 pub async fn webhook_secret_check(ctx: context::ApiGet) -> Result<SecretCheck, Reject> {
     let b = ctx.bindings();
     let readable = |name: &str| b.secret(name).is_ok() || b.var(name).is_ok();
-    Ok(SecretCheck { secret: b.secret(SECRET).is_ok(), var: b.var(SECRET).is_ok(), or_only: readable(OR_ONLY), plain: readable(PLAIN) })
+    Ok(SecretCheck {
+        secret: b.secret(SECRET).is_ok(),
+        var: b.var(SECRET).is_ok(),
+        or_only: readable(OR_ONLY),
+        plain: readable(PLAIN),
+    })
 }
 
 /// `POST /webhooks/or-only`: for checks. Returns 200 doing nothing once the signature passes. A signature passing with the secret registered only in `.or()`
@@ -277,8 +314,14 @@ pub async fn plan(ctx: context::ApiGet) -> Result<Plan, Reject> {
     let s = ctx.session().ok_or(Reject::Login)?;
     let db = ctx.bindings().d1(DB)?;
     if ctx.query().get("view") == Some("per-user") {
-        let row: Option<Plan> = db.prepare("SELECT plan FROM plans WHERE user_id = ?1").bind(&[s.user.id.as_str().into()])?.first(None).await?;
-        return Ok(row.unwrap_or(Plan { plan: "free".to_string() }));
+        let row: Option<Plan> = db
+            .prepare("SELECT plan FROM plans WHERE user_id = ?1")
+            .bind(&[s.user.id.as_str().into()])?
+            .first(None)
+            .await?;
+        return Ok(row.unwrap_or(Plan {
+            plan: "free".to_string(),
+        }));
     }
     let row: Option<Active> = db
         .prepare("SELECT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = ?1 AND status = 'active') AS active")
@@ -286,5 +329,7 @@ pub async fn plan(ctx: context::ApiGet) -> Result<Plan, Reject> {
         .first(None)
         .await?;
     let paid = row.is_some_and(|r| r.active == 1);
-    Ok(Plan { plan: if paid { "paid" } else { "free" }.to_string() })
+    Ok(Plan {
+        plan: if paid { "paid" } else { "free" }.to_string(),
+    })
 }

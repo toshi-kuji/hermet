@@ -14,8 +14,20 @@ pub struct Home {
 hermet::template!(Home, "pages/home.html");
 
 pub async fn load() -> Result<Option<Home>> {
-    let reveal = Markup::of(&RevealView { label: "Show the note", text: "This text was shown by JS that loaded when the button was first reached." });
-    let narrow = Markup::of(&NarrowView { text: "The JS of this element loads on a narrow screen." });
-    let seen = Markup::of(&SeenView { text: "The JS of this element loads when it comes on screen." });
-    Ok(Some(Home { title: "Client loading checks", reveal, narrow, seen }))
+    let reveal = Markup::of(&RevealView {
+        label: "Show the note",
+        text: "This text was shown by JS that loaded when the button was first reached.",
+    });
+    let narrow = Markup::of(&NarrowView {
+        text: "The JS of this element loads on a narrow screen.",
+    });
+    let seen = Markup::of(&SeenView {
+        text: "The JS of this element loads when it comes on screen.",
+    });
+    Ok(Some(Home {
+        title: "Client loading checks",
+        reveal,
+        narrow,
+        seen,
+    }))
 }

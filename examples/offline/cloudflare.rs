@@ -9,5 +9,8 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().build(Build::prerender()).service_worker(ServiceWorker::scope("/")).worker(Worker::new("hermet-offline").compatibility_date("2026-11-13")))
+    Ok(Config::new()
+        .build(Build::prerender())
+        .service_worker(ServiceWorker::scope("/"))
+        .worker(Worker::new("hermet-offline").compatibility_date("2026-11-13")))
 }

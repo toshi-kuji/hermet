@@ -26,7 +26,13 @@ struct ArticleRef {
 pub async fn sitemap(ctx: context::SharedApiGet) -> Result<Option<Text>> {
     let shared = ctx.shared();
     let laws = laws::all(shared).await?;
-    let articles: Vec<ArticleRef> = shared.all(laws::DB, "SELECT slug, num FROM articles ORDER BY slug, seq", &[]).await?;
+    let articles: Vec<ArticleRef> = shared
+        .all(
+            laws::DB,
+            "SELECT slug, num FROM articles ORDER BY slug, seq",
+            &[],
+        )
+        .await?;
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
     let mut url = |path: &str| {
         xml.push_str("<url><loc>");
@@ -55,5 +61,8 @@ pub async fn xml_script_check(_ctx: context::BundledApiGet) -> Result<Option<Tex
 /// Public text for checks (tests/text.cjs): `/checks/{name}`. Fixed paths at the same depth
 /// (the page `/checks/route-page`, and `/checks/xml-script.xml`) win regardless of registration order.
 pub async fn route_check(ctx: context::BundledApiGet) -> Result<Option<Text>> {
-    Ok(Some(Text::plain(format!("checks/{{name}}: {}\n", ctx.params().require("name")?))))
+    Ok(Some(Text::plain(format!(
+        "checks/{{name}}: {}\n",
+        ctx.params().require("name")?
+    ))))
 }

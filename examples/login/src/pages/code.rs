@@ -18,13 +18,22 @@ hermet::template!(Gone, "pages/code/gone.html");
 
 impl CodeView {
     pub fn empty() -> Self {
-        CodeView { invalid: "false", notice: hermet::Markup::each(None::<Wrong>) }
+        CodeView {
+            invalid: "false",
+            notice: hermet::Markup::each(None::<Wrong>),
+        }
     }
 
     pub fn refused(why: CodeRefused) -> Self {
         match why {
-            CodeRefused::Wrong => CodeView { invalid: "true", notice: hermet::Markup::of(&Wrong) },
-            CodeRefused::Gone => CodeView { invalid: "false", notice: hermet::Markup::of(&Gone) },
+            CodeRefused::Wrong => CodeView {
+                invalid: "true",
+                notice: hermet::Markup::of(&Wrong),
+            },
+            CodeRefused::Gone => CodeView {
+                invalid: "false",
+                notice: hermet::Markup::of(&Gone),
+            },
         }
     }
 }

@@ -46,23 +46,34 @@ pub fn state_label(state: &str) -> &'static str {
 /// The rows are added before the messages are sent. If the send fails, the answer is 500 and the rows stay "queued":
 /// nothing will run them, and the page shows that.
 #[cfg(target_arch = "wasm32")]
-pub async fn enqueue(ctx: hermet::context::Form, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn enqueue(
+    ctx: hermet::context::Form,
+    form: hermet::FormData,
+) -> Result<hermet::Redirect, hermet::Reject> {
     use crate::bindings::{JOBS, LOG};
     let kinds = chosen(form.get("jobs").unwrap_or_default()).ok_or(hermet::Reject::BadRequest)?;
     let db = ctx.bindings().d1(LOG)?;
     let mut statements = Vec::new();
     for kind in kinds {
-        statements.push(db.prepare("INSERT INTO jobs (kind) VALUES (?1) RETURNING id").bind(&[(*kind).into()])?);
+        statements.push(
+            db.prepare("INSERT INTO jobs (kind) VALUES (?1) RETURNING id")
+                .bind(&[(*kind).into()])?,
+        );
     }
     // The table keeps the latest KEPT jobs
-    statements.push(db.prepare("DELETE FROM jobs WHERE id <= (SELECT MAX(id) FROM jobs) - ?1").bind(&[KEPT.into()])?);
+    statements.push(
+        db.prepare("DELETE FROM jobs WHERE id <= (SELECT MAX(id) FROM jobs) - ?1")
+            .bind(&[KEPT.into()])?,
+    );
     let results = db.batch(statements).await?;
     let mut jobs = Vec::new();
     for result in results.iter().take(kinds.len()) {
         jobs.extend(result.results::<Job>()?);
     }
     ctx.queue(JOBS)?.send_batch(jobs).await?;
-    Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?))
+    Ok(hermet::Redirect::to(
+        hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?,
+    ))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -78,13 +89,23 @@ struct Kind {
 pub async fn run(ctx: hermet::context::Queue, job: Job) -> Result<(), hermet::Retry> {
     let db = ctx.bindings().d1(crate::bindings::LOG)?;
     // The count is for the page: it shows how many times the queue delivered the job
-    let row: Option<Kind> = db.prepare("UPDATE jobs SET deliveries = deliveries + 1 WHERE id = ?1 RETURNING kind").bind(&[job.id.into()])?.first(None).await?;
+    let row: Option<Kind> = db
+        .prepare("UPDATE jobs SET deliveries = deliveries + 1 WHERE id = ?1 RETURNING kind")
+        .bind(&[job.id.into()])?
+        .first(None)
+        .await?;
     match row {
         // The row is gone (the table keeps the latest 20): nothing is left to do, and a retry would not bring it back
         None => Ok(()),
-        Some(row) if row.kind == FAILS => Err(hermet::Retry::because(format!("job {} is of the kind that fails", job.id))),
+        Some(row) if row.kind == FAILS => Err(hermet::Retry::because(format!(
+            "job {} is of the kind that fails",
+            job.id
+        ))),
         Some(_) => {
-            db.prepare("UPDATE jobs SET state = 'done' WHERE id = ?1").bind(&[job.id.into()])?.run().await?;
+            db.prepare("UPDATE jobs SET state = 'done' WHERE id = ?1")
+                .bind(&[job.id.into()])?
+                .run()
+                .await?;
             Ok(())
         }
     }
@@ -94,7 +115,10 @@ pub async fn run(ctx: hermet::context::Queue, job: Job) -> Result<(), hermet::Re
 #[cfg(target_arch = "wasm32")]
 pub async fn give_up(ctx: hermet::context::Queue, job: Job) -> Result<(), hermet::Retry> {
     let db = ctx.bindings().d1(crate::bindings::LOG)?;
-    db.prepare("UPDATE jobs SET state = 'given up' WHERE id = ?1").bind(&[job.id.into()])?.run().await?;
+    db.prepare("UPDATE jobs SET state = 'given up' WHERE id = ?1")
+        .bind(&[job.id.into()])?
+        .run()
+        .await?;
     Ok(())
 }
 
@@ -116,14 +140,25 @@ mod tests {
     #[test]
     fn the_choices_are_the_forms_radio_buttons() {
         let html = include_str!("pages/home.html");
-        let values: Vec<&str> = html.split("name=\"jobs\" value=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        let values: Vec<&str> = html
+            .split("name=\"jobs\" value=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
         assert_eq!(values, ["both", "succeeds", "fails"]);
         assert!(values.iter().all(|v| chosen(v).is_some()));
     }
 
     #[test]
     fn every_state_of_the_table_has_its_label() {
-        assert_eq!((state_label("queued"), state_label("done"), state_label("given up")), ("Queued", "Done", "Given up"));
+        assert_eq!(
+            (
+                state_label("queued"),
+                state_label("done"),
+                state_label("given up")
+            ),
+            ("Queued", "Done", "Given up")
+        );
         assert_eq!(state_label("other"), "Unknown");
     }
 }

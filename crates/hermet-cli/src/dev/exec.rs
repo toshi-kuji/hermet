@@ -19,7 +19,10 @@ use std::{
     time::Duration,
 };
 
-use super::{forget_child, launch, lock, options, stop_signal, stop_with_parent, stopping, Launched, Live, STOP_WAIT};
+use super::{
+    forget_child, launch, lock, options, stop_signal, stop_with_parent, stopping, Launched, Live,
+    STOP_WAIT,
+};
 
 /// The environment variable the command finds the site's address in (`http://127.0.0.1:<port>`).
 const URL_ENV: &str = "HERMET_DEV_URL";
@@ -34,7 +37,10 @@ const USAGE: &str = "usage: hermet dev exec [--mode <name>] [--port <n>] [--fres
 
 /// The options (before the first `--`) and the command (after it).
 fn split(args: &[String]) -> Result<(&[String], &[String]), String> {
-    let at = args.iter().position(|a| a == "--").ok_or_else(|| format!("dev exec: put -- before the command\n{USAGE}"))?;
+    let at = args
+        .iter()
+        .position(|a| a == "--")
+        .ok_or_else(|| format!("dev exec: put -- before the command\n{USAGE}"))?;
     let (options, command) = (&args[..at], &args[at + 1..]);
     if command.first().is_none_or(String::is_empty) {
         return Err(format!("dev exec: no command after --\n{USAGE}"));
@@ -51,9 +57,16 @@ pub(super) fn run(args: &[String]) -> Result<ExitCode, String> {
     let mut site = asked.site;
     site.port = asked.port.unwrap_or(0);
     site.to_log = true;
-    let Some(_lock) = lock(&site) else { return Ok(ExitCode::from(1)) };
+    let Some(_lock) = lock(&site) else {
+        return Ok(ExitCode::from(1));
+    };
     let mode = site.env.clone().unwrap_or_else(|| "default".to_string());
-    let log = site.dir.join(".hermet").join("dev").join(&mode).join(LOG_FILE);
+    let log = site
+        .dir
+        .join(".hermet")
+        .join("dev")
+        .join(&mode)
+        .join(LOG_FILE);
     // The log of an earlier run is not this one's, if this one ends before workerd starts
     let _ = fs::remove_file(&log);
     let mut live = None;
@@ -61,19 +74,33 @@ pub(super) fn run(args: &[String]) -> Result<ExitCode, String> {
     let Some(mut live) = live else {
         print_log(&log);
         println!("The command was not run");
-        return if stopping() { Ok(stopped_status()) } else { launched.map(|_| ExitCode::from(1)) };
+        return if stopping() {
+            Ok(stopped_status())
+        } else {
+            launched.map(|_| ExitCode::from(1))
+        };
     };
     debug_assert!(matches!(launched, Ok(Launched::New)));
 
     let url = format!("http://127.0.0.1:{}", live.port);
-    println!("Running: {} ({URL_ENV}={url}; the site's log is in {})", words.join(" "), log.display());
+    println!(
+        "Running: {} ({URL_ENV}={url}; the site's log is in {})",
+        words.join(" "),
+        log.display()
+    );
     let mut command = Command::new(&words[0]);
-    command.args(&words[1..]).env(URL_ENV, &url).env(hermet_build::MODE_ENV, &mode);
+    command
+        .args(&words[1..])
+        .env(URL_ENV, &url)
+        .env(hermet_build::MODE_ENV, &mode);
     let mut running = match Running::start(command) {
         Ok(running) => running,
         Err(e) => {
             live.stop();
-            println!("Failed: cannot start {} ({e}). The site was stopped", words[0]);
+            println!(
+                "Failed: cannot start {} ({e}). The site was stopped",
+                words[0]
+            );
             // As a shell does for a command that is not there
             return Ok(ExitCode::from(127));
         }
@@ -94,7 +121,9 @@ pub(super) fn run(args: &[String]) -> Result<ExitCode, String> {
     println!("The command ended ({status}). The site was stopped");
     let code = code_of(status);
     // On Windows a status may be larger than ExitCode takes. Everything is stopped by now
-    Ok(u8::try_from(code).map(ExitCode::from).unwrap_or_else(|_| std::process::exit(code)))
+    Ok(u8::try_from(code)
+        .map(ExitCode::from)
+        .unwrap_or_else(|_| std::process::exit(code)))
 }
 
 /// 128 and the number of the signal that told this process to stop.
@@ -131,7 +160,10 @@ impl Running {
             std::os::unix::process::CommandExt::process_group(&mut command, 0);
         }
         stop_with_parent(&mut command);
-        Ok(Running { child: command.spawn()?, own_group })
+        Ok(Running {
+            child: command.spawn()?,
+            own_group,
+        })
     }
 
     /// Waits for the command. `None` when this process was told to stop: the command has been stopped then. The second is
@@ -207,11 +239,22 @@ impl Running {
 /// Prints the end of the site's log, if there is one.
 fn print_log(log: &Path) {
     let Ok(text) = end_of(log) else { return };
-    let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with(LISTENING)).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with(LISTENING))
+        .collect();
     if lines.is_empty() {
         return println!("The site logged nothing");
     }
-    println!("The site's log{} ({}):", if lines.len() > LOG_LINES { format!(", its last {LOG_LINES} lines") } else { String::new() }, log.display());
+    println!(
+        "The site's log{} ({}):",
+        if lines.len() > LOG_LINES {
+            format!(", its last {LOG_LINES} lines")
+        } else {
+            String::new()
+        },
+        log.display()
+    );
     for line in &lines[lines.len().saturating_sub(LOG_LINES)..] {
         println!("  {line}");
     }
@@ -233,7 +276,15 @@ const LISTENING: &str = "Listening on http";
 /// The port workerd listens on for the site, from its log: the first line it writes for the plain socket.
 pub(super) fn port_in(log: &str) -> Option<u16> {
     // A line without its end may still be being written: half a port number is a number too
-    log.split_inclusive('\n').filter(|line| line.ends_with('\n')).find_map(|line| line.strip_prefix(LISTENING)?.strip_prefix("://127.0.0.1:")?.trim_end().parse().ok())
+    log.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .find_map(|line| {
+            line.strip_prefix(LISTENING)?
+                .strip_prefix("://127.0.0.1:")?
+                .trim_end()
+                .parse()
+                .ok()
+        })
 }
 
 #[cfg(test)]
@@ -248,18 +299,37 @@ mod tests {
     fn the_command_is_what_follows_the_first_dashes() {
         let args = words("--mode local -- cargo test --test e2e -- --ignored");
         let (options, command) = split(&args).unwrap();
-        assert_eq!((options.join(" "), command.join(" ")), ("--mode local".into(), "cargo test --test e2e -- --ignored".into()));
+        assert_eq!(
+            (options.join(" "), command.join(" ")),
+            (
+                "--mode local".into(),
+                "cargo test --test e2e -- --ignored".into()
+            )
+        );
         for bad in ["cargo test", "--fresh", "--fresh --", ""] {
-            assert!(split(&words(bad)).unwrap_err().contains("usage: hermet dev exec"), "{bad}");
+            assert!(
+                split(&words(bad))
+                    .unwrap_err()
+                    .contains("usage: hermet dev exec"),
+                "{bad}"
+            );
         }
         for bad in ["--watch x -- true", "--no-watch -- true"] {
-            assert!(run(&words(bad)).unwrap_err().contains("files are not watched"), "{bad}");
+            assert!(
+                run(&words(bad))
+                    .unwrap_err()
+                    .contains("files are not watched"),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn the_port_is_the_plain_sockets() {
-        assert_eq!(port_in("Listening on https://127.0.0.1:43867\nListening on http://127.0.0.1:46083\n"), Some(46083));
+        assert_eq!(
+            port_in("Listening on https://127.0.0.1:43867\nListening on http://127.0.0.1:46083\n"),
+            Some(46083)
+        );
         assert_eq!(port_in("Listening on http://127.0.0.1:460"), None);
         assert_eq!(port_in("Listening on https://127.0.0.1:43867\n"), None);
         assert_eq!(port_in(""), None);

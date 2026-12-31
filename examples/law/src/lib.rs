@@ -24,13 +24,24 @@ async fn too_many_logins(req: &Request, env: &Env) -> Result<Option<Response>> {
     if req.method() != Method::Post || req.url()?.path() != manifest::LOGIN_PATH {
         return Ok(None);
     }
-    let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_else(|| "unknown".into());
-    match env.rate_limiter(bindings::LOGIN_BRAKE.name())?.limit(ip).await {
+    let ip = req
+        .headers()
+        .get("cf-connecting-ip")?
+        .unwrap_or_else(|| "unknown".into());
+    match env
+        .rate_limiter(bindings::LOGIN_BRAKE.name())?
+        .limit(ip)
+        .await
+    {
         Ok(answer) if !answer.success => {
             let response = Response::error("Too Many Requests", 429)?;
-            response.headers().set("content-type", "text/plain; charset=utf-8")?;
+            response
+                .headers()
+                .set("content-type", "text/plain; charset=utf-8")?;
             response.headers().set("cache-control", "no-store")?;
-            response.headers().set("x-content-type-options", "nosniff")?;
+            response
+                .headers()
+                .set("x-content-type-options", "nosniff")?;
             Ok(Some(response))
         }
         Ok(_) => Ok(None),
@@ -48,7 +59,14 @@ async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
     if let Some(refused) = too_many_logins(&req, &env).await? {
         return Ok(refused);
     }
-    hermet::gate_with(hermet::cached_middleware!(middleware::middleware), hermet::cached_app!(manifest::app), req, env, ctx).await
+    hermet::gate_with(
+        hermet::cached_middleware!(middleware::middleware),
+        hermet::cached_app!(manifest::app),
+        req,
+        env,
+        ctx,
+    )
+    .await
 }
 
 /// Shared Renderer: cached. Returns only HTML that can be shared.

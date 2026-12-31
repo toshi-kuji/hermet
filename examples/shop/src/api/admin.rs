@@ -36,9 +36,18 @@ pub async fn purge(ctx: context::Form, form: FormData) -> Result<Redirect, Rejec
     // answering "revoked", and it would store a marker under an unkeyed hash of the name for 400 days (the name is
     // meant to be written nowhere)
     if form.get("scope") == Some("revoke") {
-        let user = form.get("user").filter(|u| *u == ADMIN_ID || (*u != secret_name && crate::session::valid_name(u))).ok_or(Reject::BadRequest)?;
-        ctx.sessions().revoke_user(&User { id: user.to_string() }).await?;
-        return Ok(Redirect::to(LocalUrl::new("/about?revoked=1").ok_or(Reject::BadRequest)?));
+        let user = form
+            .get("user")
+            .filter(|u| *u == ADMIN_ID || (*u != secret_name && crate::session::valid_name(u)))
+            .ok_or(Reject::BadRequest)?;
+        ctx.sessions()
+            .revoke_user(&User {
+                id: user.to_string(),
+            })
+            .await?;
+        return Ok(Redirect::to(
+            LocalUrl::new("/about?revoked=1").ok_or(Reject::BadRequest)?,
+        ));
     }
     let id = form.get("product_id").unwrap_or("1");
     let product = Url::local(&format!("/products/{id}")).ok_or(Reject::BadRequest)?;
@@ -62,5 +71,7 @@ pub async fn purge(ctx: context::Form, form: FormData) -> Result<Redirect, Rejec
         hermet::PurgeOutcome::Skipped => "skipped",
         hermet::PurgeOutcome::Queued => "queued",
     };
-    Ok(Redirect::to(LocalUrl::new(&format!("{}?purge={note}", back.as_str())).ok_or(Reject::BadRequest)?))
+    Ok(Redirect::to(
+        LocalUrl::new(&format!("{}?purge={note}", back.as_str())).ok_or(Reject::BadRequest)?,
+    ))
 }

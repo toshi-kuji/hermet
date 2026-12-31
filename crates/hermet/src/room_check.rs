@@ -99,7 +99,9 @@ pub(crate) fn checked_since(now_ms: u64) -> u64 {
 
 /// The keys one check reads for connections given as (the session's name in the record, the user tag): one key
 /// for each session and one for each user, however many connections share them.
-pub(crate) fn keys_of<'a>(connections: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+pub(crate) fn keys_of<'a>(
+    connections: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<String> {
     let mut keys = BTreeSet::new();
     for (session, tag) in connections {
         keys.insert(crate::ended_ref_key(session));
@@ -134,7 +136,12 @@ pub(crate) fn read_of(found: &HashMap<String, Read>, key: &str) -> Read {
 /// a check is still confirmed.
 ///
 /// `never_answers`: for Hermet's own tests (`stall-reads`): each operation is one that never answers.
-pub(crate) async fn read_markers(state: &State, kv: Option<KvStore>, keys: Vec<String>, never_answers: bool) -> HashMap<String, Read> {
+pub(crate) async fn read_markers(
+    state: &State,
+    kv: Option<KvStore>,
+    keys: Vec<String>,
+    never_answers: bool,
+) -> HashMap<String, Read> {
     let Some(kv) = kv else {
         return HashMap::new();
     };
@@ -153,14 +160,19 @@ pub(crate) async fn read_markers(state: &State, kv: Option<KvStore>, keys: Vec<S
                             let mut found = found.borrow_mut();
                             for key in chunk {
                                 match values.get(&key) {
-                                    Some(Some(text)) => found.insert(key, Read::Present(text.clone())),
+                                    Some(Some(text)) => {
+                                        found.insert(key, Read::Present(text.clone()))
+                                    }
                                     Some(None) => found.insert(key, Read::Absent),
                                     // Not in the answer: not read
                                     None => None,
                                 };
                             }
                         }
-                        Err(e) => console_warn!("WebSocket room: a read of {} session markers from KV failed: {e}", chunk.len()),
+                        Err(e) => console_warn!(
+                            "WebSocket room: a read of {} session markers from KV failed: {e}",
+                            chunk.len()
+                        ),
                     }
                 }) as Pin<Box<dyn Future<Output = ()>>>
             })
@@ -183,7 +195,9 @@ pub(crate) async fn read_markers(state: &State, kv: Option<KvStore>, keys: Vec<S
     match state.block_concurrency_while(reads).await {
         Ok(found) => found,
         Err(e) => {
-            console_warn!("WebSocket room: the read of session markers from KV could not be made: {e}");
+            console_warn!(
+                "WebSocket room: the read of session markers from KV could not be made: {e}"
+            );
             HashMap::new()
         }
     }
@@ -239,8 +253,23 @@ mod tests {
     #[test]
     fn one_key_for_a_session_and_one_for_a_user() {
         // Three connections of one session (three tabs), a second session of the same user, and another user
-        let keys = keys_of([("s1", "u1"), ("s1", "u1"), ("s1", "u1"), ("s2", "u1"), ("s3", "u2")]);
-        assert_eq!(keys, ["ended-ref:s1", "ended-ref:s2", "ended-ref:s3", "revoked:u1", "revoked:u2"]);
+        let keys = keys_of([
+            ("s1", "u1"),
+            ("s1", "u1"),
+            ("s1", "u1"),
+            ("s2", "u1"),
+            ("s3", "u2"),
+        ]);
+        assert_eq!(
+            keys,
+            [
+                "ended-ref:s1",
+                "ended-ref:s2",
+                "ended-ref:s3",
+                "revoked:u1",
+                "revoked:u2"
+            ]
+        );
         assert!(keys_of([]).is_empty());
     }
 

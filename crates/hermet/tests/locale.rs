@@ -80,17 +80,35 @@ fn the_direction_is_decided_in_this_order() {
 
 #[test]
 fn a_language_has_its_tag_and_prefix() {
-    assert_eq!(Lang::ALL, &[Lang::En, Lang::Ja, Lang::PtBr, Lang::ZhHant, Lang::Ar]);
+    assert_eq!(
+        Lang::ALL,
+        &[Lang::En, Lang::Ja, Lang::PtBr, Lang::ZhHant, Lang::Ar]
+    );
     assert_eq!(Lang::DEFAULT, Lang::En);
-    let tags: Vec<_> = Lang::ALL.iter().map(|l| (l.tag(), l.prefix().map(Prefix::as_str))).collect();
+    let tags: Vec<_> = Lang::ALL
+        .iter()
+        .map(|l| (l.tag(), l.prefix().map(Prefix::as_str)))
+        .collect();
     // The tag in its canonical case (pt-br is written pt-BR), the prefix in lowercase, none for the default language
-    assert_eq!(tags, [("en", None), ("ja", Some("ja")), ("pt-BR", Some("pt-br")), ("zh-Hant", Some("zh-hant")), ("ar", Some("ar"))]);
+    assert_eq!(
+        tags,
+        [
+            ("en", None),
+            ("ja", Some("ja")),
+            ("pt-BR", Some("pt-br")),
+            ("zh-Hant", Some("zh-hant")),
+            ("ar", Some("ar"))
+        ]
+    );
     assert_eq!((Lang::Ar.dir(), Lang::ZhHant.dir()), (Dir::Rtl, Dir::Ltr));
     assert_eq!(Lang::from_tag("PT-br"), Some(Lang::PtBr));
     assert_eq!(Lang::from_tag("zh-hant"), Some(Lang::ZhHant));
     assert_eq!(Lang::from_tag("fr"), None);
     assert_eq!(Prefixed::En.prefix().map(Prefix::as_str), Some("en"));
-    assert_eq!((OnlyHebrew::DEFAULT, OnlyHebrew::He.prefix()), (OnlyHebrew::He, None));
+    assert_eq!(
+        (OnlyHebrew::DEFAULT, OnlyHebrew::He.prefix()),
+        (OnlyHebrew::He, None)
+    );
     // The trait has the same as the enum's own functions, for code that is generic over the languages
     fn tags_of<L: Locale>() -> Vec<&'static str> {
         L::ALL.iter().map(|l| l.tag()).collect()
@@ -104,30 +122,63 @@ fn the_url_of_a_page_in_a_language() {
     assert_eq!(Lang::En.url(&article).as_str(), "/articles/1");
     assert_eq!(Lang::Ja.url(&article).as_str(), "/ja/articles/1");
     assert_eq!(Lang::PtBr.url(&article).as_str(), "/pt-br/articles/1");
-    let every: Vec<String> = Lang::urls(&article).iter().map(|u| u.as_str().to_string()).collect();
-    assert_eq!(every, ["/articles/1", "/ja/articles/1", "/pt-br/articles/1", "/zh-hant/articles/1", "/ar/articles/1"]);
+    let every: Vec<String> = Lang::urls(&article)
+        .iter()
+        .map(|u| u.as_str().to_string())
+        .collect();
+    assert_eq!(
+        every,
+        [
+            "/articles/1",
+            "/ja/articles/1",
+            "/pt-br/articles/1",
+            "/zh-hant/articles/1",
+            "/ar/articles/1"
+        ]
+    );
     // A path that already has a language's prefix is refused, so a URL never has two
     assert!(Lang::path("/ja/articles/1").is_err());
     assert!(Lang::path("/zh-Hant/articles/1").is_err());
     // With a prefix on every language, the default language's too
     let about = Prefixed::path("/about").unwrap();
-    assert_eq!(Prefixed::urls(&about).iter().map(|u| u.as_str()).collect::<Vec<_>>(), ["/en/about", "/fr/about"]);
+    assert_eq!(
+        Prefixed::urls(&about)
+            .iter()
+            .map(|u| u.as_str())
+            .collect::<Vec<_>>(),
+        ["/en/about", "/fr/about"]
+    );
     assert!(Prefixed::path("/en/about").is_err());
     // Without it, /en/about is a path like any other: en is no prefix there
     assert!(Lang::path("/en/about").is_ok());
     // The top page of a language has no / at the end, the form the Gate answers without a redirect (page_path)
     let top = Lang::path("/").unwrap();
-    let every: Vec<String> = Lang::urls(&top).iter().map(|u| u.as_str().to_string()).collect();
+    let every: Vec<String> = Lang::urls(&top)
+        .iter()
+        .map(|u| u.as_str().to_string())
+        .collect();
     assert_eq!(every, ["/", "/ja", "/pt-br", "/zh-hant", "/ar"]);
     for url in &every {
         assert_eq!(&hermet::page_path(url), url);
     }
-    assert_eq!(Prefixed::urls(&Prefixed::path("/").unwrap()).iter().map(|u| u.as_str()).collect::<Vec<_>>(), ["/en", "/fr"]);
+    assert_eq!(
+        Prefixed::urls(&Prefixed::path("/").unwrap())
+            .iter()
+            .map(|u| u.as_str())
+            .collect::<Vec<_>>(),
+        ["/en", "/fr"]
+    );
     // Any other path keeps its spelling, with or without a / at the end: a public file or a generated page may be served
     // at either form, before the Gate, and the path alone does not say which the caller means
-    for (path, ja) in [("/docs/setup", "/ja/docs/setup"), ("/docs/setup/", "/ja/docs/setup/")] {
+    for (path, ja) in [
+        ("/docs/setup", "/ja/docs/setup"),
+        ("/docs/setup/", "/ja/docs/setup/"),
+    ] {
         let page = Lang::path(path).unwrap();
-        assert_eq!((Lang::En.url(&page).as_str(), Lang::Ja.url(&page).as_str()), (path, ja));
+        assert_eq!(
+            (Lang::En.url(&page).as_str(), Lang::Ja.url(&page).as_str()),
+            (path, ja)
+        );
     }
 }
 
@@ -135,7 +186,9 @@ fn the_url_of_a_page_in_a_language() {
 /// the language of its page. With the feature `locales` only: without it, a context with a language does not compile
 #[cfg(feature = "locales")]
 #[allow(dead_code)]
-fn an_island_with_the_query_and_languages(ctx: &hermet::context::ServerIslandWithQuery<Lang>) -> (Lang, &hermet::Query) {
+fn an_island_with_the_query_and_languages(
+    ctx: &hermet::context::ServerIslandWithQuery<Lang>,
+) -> (Lang, &hermet::Query) {
     (ctx.locale(), ctx.query())
 }
 
@@ -143,12 +196,21 @@ fn an_island_with_the_query_and_languages(ctx: &hermet::context::ServerIslandWit
 #[test]
 fn a_path_is_checked_as_it_is_read() {
     // /%6Aa/about is /ja/about once read: in Japanese it would be /ja/ja/about, and in English the Japanese page
-    for (path, says) in [("/%6Aa/about", "prefix of the language ja"), ("/ZH-%48ant/x", "prefix of the language zh-Hant")] {
+    for (path, says) in [
+        ("/%6Aa/about", "prefix of the language ja"),
+        ("/ZH-%48ant/x", "prefix of the language zh-Hant"),
+    ] {
         let e = Lang::path(path).unwrap_err().to_string();
         assert!(e.contains(says), "{path}: {e}");
     }
     // /../about and /%2e%2E/about would resolve to /about in Japanese, and the language would be lost
-    for path in ["/../about", "/%2e%2E/about", "/.%2E/about", "/about/.", "/a/%2e/b"] {
+    for path in [
+        "/../about",
+        "/%2e%2E/about",
+        "/.%2E/about",
+        "/about/.",
+        "/a/%2e/b",
+    ] {
         let e = Lang::path(path).unwrap_err().to_string();
         assert!(e.contains("segment . or .."), "{path}: {e}");
     }
@@ -212,10 +274,19 @@ impl Locale for EmptyPrefix {
 #[test]
 fn the_purges_of_a_page_in_every_language() {
     let article = Lang::path("/articles/1").unwrap();
-    let pages: Vec<hermet::Purge> = Lang::urls(&article).into_iter().map(hermet::Purge::Page).collect();
+    let pages: Vec<hermet::Purge> = Lang::urls(&article)
+        .into_iter()
+        .map(hermet::Purge::Page)
+        .collect();
     assert_eq!(Lang::purges(&article), pages);
     assert_eq!(Lang::purges(&article).len(), Lang::ALL.len());
-    assert_eq!(Prefixed::purges(&Prefixed::path("/").unwrap()), [hermet::Purge::Page(hermet::Url::local("/en").unwrap()), hermet::Purge::Page(hermet::Url::local("/fr").unwrap())]);
+    assert_eq!(
+        Prefixed::purges(&Prefixed::path("/").unwrap()),
+        [
+            hermet::Purge::Page(hermet::Url::local("/en").unwrap()),
+            hermet::Purge::Page(hermet::Url::local("/fr").unwrap())
+        ]
+    );
 }
 
 #[test]
@@ -225,7 +296,10 @@ fn a_hand_written_language_makes_urls_of_the_site() {
         assert_eq!(hermet::Url::local(url.as_str()), Some(url.clone()));
     }
     // The purges come with the trait
-    assert_eq!(<ByHand as hermet::Locale>::purges(&docs).len(), <ByHand as hermet::Locale>::ALL.len());
+    assert_eq!(
+        <ByHand as hermet::Locale>::purges(&docs).len(),
+        <ByHand as hermet::Locale>::ALL.len()
+    );
     assert_eq!(ByHand::Ja.url(&docs).as_str(), "/ja/docs/index");
     assert!(ByHand::path("/%6A%61/docs").is_err());
 }
@@ -266,7 +340,19 @@ fn a_refused_path_is_an_error_of_a_load() {
 #[test]
 fn a_page_in_one_language_writes_the_default_one() {
     use hermet::{App, Generated, Page};
-    static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
+    static GENERATED: Generated = Generated {
+        head: "",
+        csp: "default-src 'none'",
+        form_redirects: &[],
+        fixed_files: &[],
+        public_origin: None,
+        page_scripts: &[],
+        files: &[],
+        html_key: "",
+        websocket_classes: None,
+        page_styles: &[],
+        lazy_head: None,
+    };
     #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
     enum Site {
         Ar,
@@ -276,7 +362,11 @@ fn a_page_in_one_language_writes_the_default_one() {
     let out = std::env::temp_dir().join(format!("hermet-languages-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
-    let app: App<Site> = App::new(&GENERATED).locales().page(Page::at("/status", hermet::html!("testdata/html/Languages.html")).prerender().unlocalized());
+    let app: App<Site> = App::new(&GENERATED).locales().page(
+        Page::at("/status", hermet::html!("testdata/html/Languages.html"))
+            .prerender()
+            .unlocalized(),
+    );
     assert_eq!(app.write_prerendered(&out), Ok(1));
     let html = std::fs::read_to_string(out.join("status.html")).unwrap();
     assert!(html.contains("<html lang=\"en\" dir=\"ltr\">"), "{html}");

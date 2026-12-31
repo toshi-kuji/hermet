@@ -6,7 +6,8 @@ use hermet::Markup;
 const TEXT_ERROR_ID: &str = "text-error";
 
 #[cfg(target_arch = "wasm32")]
-const LATEST_POSTS_SQL: &str = "SELECT text, summary, state, asked FROM posts ORDER BY id DESC LIMIT 20";
+const LATEST_POSTS_SQL: &str =
+    "SELECT text, summary, state, asked FROM posts ORDER BY id DESC LIMIT 20";
 
 pub struct HomeView {
     text: String,
@@ -26,7 +27,13 @@ hermet::template!(FieldError, "pages/home/error.html");
 impl HomeView {
     /// The initial page with an empty form and no error.
     pub fn fresh(posts: Markup) -> Self {
-        HomeView { text: String::new(), text_invalid: "false", text_described_by: String::new(), error: Markup::empty(), posts }
+        HomeView {
+            text: String::new(),
+            text_invalid: "false",
+            text_described_by: String::new(),
+            error: Markup::empty(),
+            posts,
+        }
     }
 
     /// The page shown again (422) with what the visitor typed and why it was refused.
@@ -35,7 +42,10 @@ impl HomeView {
             text: text.to_string(),
             text_invalid: "true",
             text_described_by: TEXT_ERROR_ID.to_string(),
-            error: Markup::of(&FieldError { id: TEXT_ERROR_ID, message: message.to_string() }),
+            error: Markup::of(&FieldError {
+                id: TEXT_ERROR_ID,
+                message: message.to_string(),
+            }),
             posts,
         }
     }
@@ -53,7 +63,11 @@ hermet::template!(PostCard, "pages/post_card.html");
 
 /// What the page says for a state
 pub fn label(state: &str, asked: u32) -> String {
-    let times = if asked == 1 { "asked once".to_string() } else { format!("asked {asked} times") };
+    let times = if asked == 1 {
+        "asked once".to_string()
+    } else {
+        format!("asked {asked} times")
+    };
     match state {
         "done" => format!("Summarized ({times})"),
         "given up" => format!("Given up ({times})"),
@@ -72,7 +86,12 @@ struct Row {
 
 #[cfg(target_arch = "wasm32")]
 fn render_posts(rows: Vec<Row>) -> Markup {
-    Markup::each(rows.into_iter().map(|r| PostCard { label: label(&r.state, r.asked), summary: r.summary.unwrap_or_else(|| "No summary.".to_string()), text: r.text, state: r.state }))
+    Markup::each(rows.into_iter().map(|r| PostCard {
+        label: label(&r.state, r.asked),
+        summary: r.summary.unwrap_or_else(|| "No summary.".to_string()),
+        text: r.text,
+        state: r.state,
+    }))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -83,7 +102,10 @@ pub async fn latest_posts(db: &worker::D1Database) -> Result<Markup, worker::Err
 
 #[cfg(target_arch = "wasm32")]
 pub async fn load(ctx: hermet::context::Page) -> hermet::Result<HomeView> {
-    let rows = ctx.shared().all::<Row>(crate::bindings::POSTS, LATEST_POSTS_SQL, &[]).await?;
+    let rows = ctx
+        .shared()
+        .all::<Row>(crate::bindings::POSTS, LATEST_POSTS_SQL, &[])
+        .await?;
     Ok(HomeView::fresh(render_posts(rows)))
 }
 
@@ -103,10 +125,18 @@ mod tests {
     #[test]
     fn fresh_and_refused_views_render_accessible_error_state() {
         let fresh = HomeView::fresh(Markup::empty()).to_html();
-        assert!(fresh.contains(r#"aria-invalid="false" aria-describedby="""#), "{fresh}");
+        assert!(
+            fresh.contains(r#"aria-invalid="false" aria-describedby="""#),
+            "{fresh}"
+        );
         assert!(!fresh.contains(r#"role="alert""#), "{fresh}");
 
-        let refused = HomeView::refused("<b>too long</b>", "The post is too long: shorten it to 2000 characters or fewer.", Markup::empty()).to_html();
+        let refused = HomeView::refused(
+            "<b>too long</b>",
+            "The post is too long: shorten it to 2000 characters or fewer.",
+            Markup::empty(),
+        )
+        .to_html();
         assert!(refused.contains(r#"aria-invalid="true" aria-describedby="text-error">&lt;b&gt;too long&lt;/b&gt;</textarea>"#), "{refused}");
         assert!(refused.contains(r#"<p class="field-error" id="text-error" role="alert">The post is too long: shorten it to 2000 characters or fewer.</p>"#), "{refused}");
     }

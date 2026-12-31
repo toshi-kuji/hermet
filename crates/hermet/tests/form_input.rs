@@ -84,7 +84,10 @@ fn each_field_that_fails_has_its_reason() {
     assert_eq!(state.error_id("reply-by"), "booking-reply-by-error");
     assert_eq!(state.value("email"), "ada");
     // The password is secret: it has its reason, and its value is not in the state
-    assert_eq!((state.value("pass"), state.values("pass").len()), (String::new(), 0));
+    assert_eq!(
+        (state.value("pass"), state.values("pass").len()),
+        (String::new(), 0)
+    );
     assert_eq!(state.values("topics"), vec!["rust", "css", "html"]);
     // The blank form of the same type
     let blank = Booking::blank();
@@ -92,14 +95,29 @@ fn each_field_that_fails_has_its_reason() {
     assert_eq!(blank.error_id("name"), "booking-name-error");
     assert_eq!(Search::blank().error_id("q"), "q-error");
     // A place of the page gives its own name, on the blank state and on the one shown again
-    assert_eq!(Booking::blank().with_id("side").field_id("name"), "side-name");
-    assert_eq!(state.with_id("side").described_by_hint("name"), "side-name-hint side-name-error");
+    assert_eq!(
+        Booking::blank().with_id("side").field_id("name"),
+        "side-name"
+    );
+    assert_eq!(
+        state.with_id("side").described_by_hint("name"),
+        "side-name-hint side-name-error"
+    );
 }
 
 #[test]
 fn a_hidden_field_that_is_missing_is_a_bad_request() {
     let body = "name=Ada&email=ada%40example.com&seats=2&terms=on&pass=12345678";
-    assert!(matches!(form(body).read::<Booking>(), Err(Reject::BadRequest)));
-    assert!(matches!(form(&format!("{body}&event=x")).read::<Booking>(), Err(Reject::BadRequest)));
-    assert!(form(&format!("{body}&event=1")).read::<Booking>().unwrap().is_ok());
+    assert!(matches!(
+        form(body).read::<Booking>(),
+        Err(Reject::BadRequest)
+    ));
+    assert!(matches!(
+        form(&format!("{body}&event=x")).read::<Booking>(),
+        Err(Reject::BadRequest)
+    ));
+    assert!(form(&format!("{body}&event=1"))
+        .read::<Booking>()
+        .unwrap()
+        .is_ok());
 }

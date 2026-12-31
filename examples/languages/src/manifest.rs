@@ -17,7 +17,11 @@ pub fn app() -> App<Lang> {
         // Rendered on request and cached, one copy per language, with a Server Island that reads the language
         .page(Page::at("/hello", pages::hello::load).cache(Cache::Ttl(300)))
         // One page at its path only: /status, and no /en/status
-        .page(Page::at("/status", pages::status::load).until_deploy().unlocalized());
+        .page(
+            Page::at("/status", pages::status::load)
+                .until_deploy()
+                .unlocalized(),
+        );
     checks(docs(app))
 }
 
@@ -26,7 +30,10 @@ pub fn app() -> App<Lang> {
 /// the build of mode local-checks, which generates no page
 #[cfg(not(feature = "local-checks"))]
 fn docs(app: App<Lang>) -> App<Lang> {
-    app.markdown(hermet::markdown!("content/docs").at("/docs/"), hermet::markdown::page)
+    app.markdown(
+        hermet::markdown!("content/docs").at("/docs/"),
+        hermet::markdown::page,
+    )
 }
 
 #[cfg(feature = "local-checks")]

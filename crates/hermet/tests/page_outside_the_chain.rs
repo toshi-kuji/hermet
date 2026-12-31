@@ -4,7 +4,19 @@
 
 use hermet::{App, Cache, Generated, Page, Result, TrustedHtml};
 
-static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
+static GENERATED: Generated = Generated {
+    head: "",
+    csp: "default-src 'none'",
+    form_redirects: &[],
+    fixed_files: &[],
+    public_origin: None,
+    page_scripts: &[],
+    files: &[],
+    html_key: "",
+    websocket_classes: None,
+    page_styles: &[],
+    lazy_head: None,
+};
 
 struct Whole {
     body: TrustedHtml,
@@ -12,13 +24,19 @@ struct Whole {
 hermet::template!(Whole, "testdata/build_time/Whole.html");
 
 async fn load() -> Result<Whole> {
-    Ok(Whole { body: hermet::built_html("<p>a page</p>").map_err(worker::Error::RustError)? })
+    Ok(Whole {
+        body: hermet::built_html("<p>a page</p>").map_err(worker::Error::RustError)?,
+    })
 }
 
 /// How many pages the render program writes for a manifest: its pages generated at build time.
 fn generated(app: App) -> usize {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!("hermet-page-outside-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!(
+        "hermet-page-outside-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     let written = app.write_prerendered(&dir).expect("the pages are rendered");
     let _ = std::fs::remove_dir_all(&dir);
@@ -45,7 +63,10 @@ fn a_page_in_a_variable() {
 // 3. Pages in a list, added in a loop
 #[test]
 fn pages_in_a_list() {
-    let pages = vec![Page::at("/a", load).prerender(), Page::at("/b", load).prerender()];
+    let pages = vec![
+        Page::at("/a", load).prerender(),
+        Page::at("/b", load).prerender(),
+    ];
     let mut app = App::new(&GENERATED);
     for page in pages {
         app = app.page(page);
@@ -60,13 +81,16 @@ struct Holder {
 
 #[test]
 fn a_page_in_a_field() {
-    let holder = Holder { page: Page::at("/a", load).prerender() };
+    let holder = Holder {
+        page: Page::at("/a", load).prerender(),
+    };
     assert_eq!(generated(App::new(&GENERATED).page(holder.page)), 1);
 }
 
 // 5. A helper that takes the manifest and adds pages to it
 fn adds(app: App) -> App {
-    app.page(helper("/c")).page(Page::at("/d", load).prerender())
+    app.page(helper("/c"))
+        .page(Page::at("/d", load).prerender())
 }
 
 #[test]
@@ -83,7 +107,10 @@ fn a_page_changed_step_by_step() {
             page = page.not_found_ttl(5);
         }
         // Rendered on request: it is in the manifest, and the render program writes nothing for it
-        assert_eq!(generated(App::new(&GENERATED).page(page).page(helper("/b"))), 1);
+        assert_eq!(
+            generated(App::new(&GENERATED).page(page).page(helper("/b"))),
+            1
+        );
     }
 }
 
@@ -91,7 +118,10 @@ fn a_page_changed_step_by_step() {
 #[test]
 fn a_closure_makes_pages() {
     let make = |path: &str| Page::at(path, load).prerender();
-    assert_eq!(generated(App::new(&GENERATED).page(make("/a")).page(make("/b"))), 2);
+    assert_eq!(
+        generated(App::new(&GENERATED).page(make("/a")).page(make("/b"))),
+        2
+    );
 }
 
 // 8. The manifest in a variable whose type is not written

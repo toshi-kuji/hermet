@@ -50,7 +50,8 @@ fn write_executable(path: &Path, content: &str) {
 
 #[test]
 fn dev_no_build_escalates_to_sigkill_on_sigterm() {
-    let root = TempDir(std::env::temp_dir().join(format!("hermet-dev-signal-{}", std::process::id())));
+    let root =
+        TempDir(std::env::temp_dir().join(format!("hermet-dev-signal-{}", std::process::id())));
     let _ = fs::remove_dir_all(&root.0);
     let site = root.0.join("site");
     let tools = root.0.join("tools");
@@ -59,7 +60,12 @@ fn dev_no_build_escalates_to_sigkill_on_sigterm() {
 
     // Minimal site configured in cloudflare.rs (same layout as tests/deploy_rust.rs)
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let dep = |name: &str| format!("{name} = {{ path = {:?} }}", crates.join(name).to_string_lossy());
+    let dep = |name: &str| {
+        format!(
+            "{name} = {{ path = {:?} }}",
+            crates.join(name).to_string_lossy()
+        )
+    };
     fs::write(
         site.join("Cargo.toml"),
         format!("[package]\nname = \"dev-signal-site\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[build-dependencies]\n{}\n{}\n\n[workspace]\n", dep("hermet-build"), dep("hermet-config")),
@@ -101,7 +107,9 @@ conn.close()
 "#,
     );
     let mut paths = vec![tools.clone()];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
     let path_env = std::env::join_paths(paths).unwrap();
 
     let build = Command::new(env!("CARGO_BIN_EXE_hermet"))
@@ -111,7 +119,12 @@ conn.close()
         .env("HERMET_WORKERD_BIN", &check_workerd)
         .output()
         .unwrap();
-    assert!(build.status.success(), "hermet build failed:\n{}\n{}", String::from_utf8_lossy(&build.stdout), String::from_utf8_lossy(&build.stderr));
+    assert!(
+        build.status.success(),
+        "hermet build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
 
     // Stand-in workerd that answers the admin door, records every SIGTERM it receives, and refuses to exit on SIGTERM
     let fake_workerd = tools.join("fake-workerd");
@@ -204,15 +217,27 @@ adm.serve_forever()
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(admin_json.is_file(), "admin.json was not created:\n{}", fs::read_to_string(&log_file).unwrap_or_default());
-    let child_pid: i32 = fs::read_to_string(&child_pid_file).unwrap().trim().parse().unwrap();
+    assert!(
+        admin_json.is_file(),
+        "admin.json was not created:\n{}",
+        fs::read_to_string(&log_file).unwrap_or_default()
+    );
+    let child_pid: i32 = fs::read_to_string(&child_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     assert!(child_pid > 0);
 
     // Send an actual SIGTERM to the running `hermet dev --no-build` process
     let cli_pid = cli.0.as_ref().unwrap().id() as std::os::raw::c_int;
     let began = Instant::now();
     // SAFETY: cli_pid is the child process we spawned and have not reaped yet
-    assert_eq!(unsafe { kill(cli_pid, SIGTERM) }, 0, "failed to send SIGTERM to hermet dev");
+    assert_eq!(
+        unsafe { kill(cli_pid, SIGTERM) },
+        0,
+        "failed to send SIGTERM to hermet dev"
+    );
 
     let exit_status = loop {
         if let Some(status) = cli.0.as_mut().unwrap().try_wait().unwrap() {
@@ -229,21 +254,40 @@ adm.serve_forever()
     let elapsed = began.elapsed();
 
     // 1. CLI exits successfully within the timeout (after ~5s grace period)
-    assert!(exit_status.success(), "hermet dev should exit with 0 on SIGTERM, got {exit_status}");
-    assert!(elapsed >= Duration::from_secs(4), "should give the child the grace period before SIGKILL, exited in {elapsed:?}");
-    assert!(elapsed < Duration::from_secs(10), "should escalate to SIGKILL promptly after grace, exited in {elapsed:?}");
+    assert!(
+        exit_status.success(),
+        "hermet dev should exit with 0 on SIGTERM, got {exit_status}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(4),
+        "should give the child the grace period before SIGKILL, exited in {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "should escalate to SIGKILL promptly after grace, exited in {elapsed:?}"
+    );
 
     // 2. Child process is gone
     let alive = unsafe { kill(child_pid, 0) } == 0;
     if alive {
         let _ = unsafe { kill(child_pid, 9) };
     }
-    assert!(!alive, "fake workerd child (pid {child_pid}) should have been terminated");
+    assert!(
+        !alive,
+        "fake workerd child (pid {child_pid}) should have been terminated"
+    );
 
     // 3. admin.json has been removed
-    assert!(!admin_json.exists(), "admin.json should be removed on shutdown");
+    assert!(
+        !admin_json.exists(),
+        "admin.json should be removed on shutdown"
+    );
 
     // 4. SIGTERM was forwarded exactly once (not duplicated on the next poll)
     let sigterms = fs::read_to_string(&sigterm_log).unwrap_or_default();
-    assert_eq!(sigterms.lines().count(), 1, "expected exactly 1 SIGTERM forwarded to child, got: {sigterms:?}");
+    assert_eq!(
+        sigterms.lines().count(),
+        1,
+        "expected exactly 1 SIGTERM forwarded to child, got: {sigterms:?}"
+    );
 }

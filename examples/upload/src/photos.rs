@@ -1,6 +1,8 @@
 //! The form's handler, which stores a photo, and the API that shows one.
 
-use hermet::{context, File, FileKind, FormData, FormInput, InvalidPage, LocalUrl, Redirect, Reject, SentFile};
+use hermet::{
+    context, File, FileKind, FormData, FormInput, InvalidPage, LocalUrl, Redirect, Reject, SentFile,
+};
 
 use crate::bindings::{DB, PHOTOS};
 use crate::pages::home::HomeView;
@@ -24,7 +26,12 @@ fn picture(first: &[u8]) -> Option<FileKind> {
 /// `POST /`: the caption is checked first, then the file. A form that is refused shows the page again with what was
 /// typed. The file has to be chosen again: a page cannot fill in a file field.
 pub async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<Redirect, Reject> {
-    let refused = |why: &str| Err(Reject::Invalid(InvalidPage::of(&HomeView::refused(form.get("caption").unwrap_or(""), why))));
+    let refused = |why: &str| {
+        Err(Reject::Invalid(InvalidPage::of(&HomeView::refused(
+            form.get("caption").unwrap_or(""),
+            why,
+        ))))
+    };
     let Ok(photo) = form.read::<Photo>()? else {
         return refused("Write a caption of 1 to 100 characters.");
     };
@@ -40,7 +47,8 @@ pub async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<R
     let id = file.random_name()?;
     file.store(&format!("photos/{id}"), kind).await?;
     // If this fails, the answer is an Err, and Hermet deletes the stored file again
-    ctx.bindings().d1(DB)?
+    ctx.bindings()
+        .d1(DB)?
         .prepare("INSERT INTO photos (id, caption, type) VALUES (?1, ?2, ?3)")
         .bind(&[id.into(), photo.caption.into(), kind.content_type().into()])?
         .run()
@@ -51,8 +59,13 @@ pub async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<R
 /// `GET /photos/{id}`: the file, as the kind it was stored with.
 pub async fn show(ctx: context::SharedApiGet) -> hermet::Result<Option<File>> {
     let id = ctx.params().require("id")?;
-    let row = ctx.shared().first::<Stored>(DB, "SELECT type FROM photos WHERE id = ?1", &[id.into()]).await?;
-    Ok(row.and_then(|row| FileKind::from_content_type(&row.kind)).map(|kind| File::r2(kind, PHOTOS, &format!("photos/{id}"))))
+    let row = ctx
+        .shared()
+        .first::<Stored>(DB, "SELECT type FROM photos WHERE id = ?1", &[id.into()])
+        .await?;
+    Ok(row
+        .and_then(|row| FileKind::from_content_type(&row.kind))
+        .map(|kind| File::r2(kind, PHOTOS, &format!("photos/{id}"))))
 }
 
 #[derive(serde::Deserialize)]

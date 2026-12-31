@@ -1,7 +1,7 @@
 //! The product page. It runs in the Shared Renderer, and Workers Cache shares the HTML.
 //! The Load gets only Shared and RouteParams. It cannot reach the Request, cookies, or the user (plan 5.5).
 
-use hermet::{context, PageBody, Markup, Result, TrustedHtml};
+use hermet::{context, Markup, PageBody, Result, TrustedHtml};
 
 use crate::{
     catalog,
@@ -44,12 +44,17 @@ pub fn page() -> PageBody {
 }
 
 pub async fn load(ctx: context::Page) -> Result<Option<ProductView>> {
-    let Some((p, details)) = catalog::find_with_details(ctx.shared(), ctx.params().require("id")?).await? else {
+    let Some((p, details)) =
+        catalog::find_with_details(ctx.shared(), ctx.params().require("id")?).await?
+    else {
         return Ok(None);
     };
     // Show the form only when in stock (branching is written in Rust; option A in plan 10.2)
     let buy = if p.in_stock {
-        Markup::of(&BuyForm { id: p.id.clone(), counter: Markup::of(&CounterView { label: "Quantity" }) })
+        Markup::of(&BuyForm {
+            id: p.id.clone(),
+            counter: Markup::of(&CounterView { label: "Quantity" }),
+        })
     } else {
         Markup::of(&SoldOut)
     };

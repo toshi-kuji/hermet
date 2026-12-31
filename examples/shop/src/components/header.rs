@@ -20,11 +20,18 @@ struct Guest {
 hermet::template!(Guest, "components/header/guest.html");
 
 pub async fn render(ctx: context::ServerIsland) -> Result<HeaderView> {
-    let count = crate::api::cart::items(ctx.bindings(), ctx.session()).await?.len();
+    let count = crate::api::cart::items(ctx.bindings(), ctx.session())
+        .await?
+        .len();
     let account = match ctx.session() {
-        Some(s) => Markup::of(&LoggedIn { name: s.user.id.clone() }),
+        Some(s) => Markup::of(&LoggedIn {
+            name: s.user.id.clone(),
+        }),
         None => {
-            let login = ctx.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("same-site path"));
+            let login = ctx
+                .login_url()
+                .cloned()
+                .unwrap_or_else(|| Url::local("/login").expect("same-site path"));
             Markup::of(&Guest { login })
         }
     };

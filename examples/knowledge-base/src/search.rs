@@ -12,7 +12,10 @@ pub const RESULTS_MAX: u32 = 20;
 /// An empty or all-space query has no words (the API then answers with no results, not an error).
 pub fn words(query: &str) -> Vec<String> {
     let head: String = query.chars().take(QUERY_MAX).collect();
-    head.split_whitespace().take(WORDS_MAX).map(str::to_string).collect()
+    head.split_whitespace()
+        .take(WORDS_MAX)
+        .map(str::to_string)
+        .collect()
 }
 
 /// A `LIKE` pattern that matches the word anywhere, with `\` as the escape character: `%` and `_` in the word match
@@ -52,7 +55,10 @@ mod tests {
         let long = format!("{} tail", "x".repeat(QUERY_MAX));
         assert_eq!(words(&long), ["x".repeat(QUERY_MAX)]);
         // Characters, not bytes: a multi-byte query is not cut inside a character
-        assert_eq!(words(&"é".repeat(QUERY_MAX + 5))[0].chars().count(), QUERY_MAX);
+        assert_eq!(
+            words(&"é".repeat(QUERY_MAX + 5))[0].chars().count(),
+            QUERY_MAX
+        );
     }
 
     #[test]

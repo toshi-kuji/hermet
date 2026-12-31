@@ -30,10 +30,16 @@ fn worker(name: &str, log: bindings::D1Binding) -> Worker {
         .env(LOG, log)
         .env(JOBS, bindings::queue().name(JOBS_QUEUE))
         // 30 a minute for one client. The namespace is a number of the site's choosing, unique in the Cloudflare account
-        .env(BRAKE, bindings::rate_limit().namespace("1003").simple(30, 60))
+        .env(
+            BRAKE,
+            bindings::rate_limit().namespace("1003").simple(30, 60),
+        )
         .triggers([
             // A job is delivered 3 times at most (the first time and 2 retries), then moved to the dead letter queue
-            triggers::queue(RUN).name(JOBS_QUEUE).max_retries(2).dead_letter_queue(DEAD_QUEUE),
+            triggers::queue(RUN)
+                .name(JOBS_QUEUE)
+                .max_retries(2)
+                .dead_letter_queue(DEAD_QUEUE),
             triggers::queue(GIVEN_UP).name(DEAD_QUEUE),
         ])
 }
@@ -41,10 +47,18 @@ fn worker(name: &str, log: bindings::D1Binding) -> Worker {
 /// The deployed site. The database is the owner's, read from the environment:
 /// - QUEUE_LOG_ID: the ID of the D1 database
 fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(worker("hermet-queue", bindings::d1().id(ctx.require_env("QUEUE_LOG_ID")?).name("hermet-queue-log"))))
+    Ok(Config::new().worker(worker(
+        "hermet-queue",
+        bindings::d1()
+            .id(ctx.require_env("QUEUE_LOG_ID")?)
+            .name("hermet-queue-log"),
+    )))
 }
 
 /// For `hermet dev --mode local` and the local test: storage and queues that exist only locally. Never deployed.
 fn local(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(worker("hermet-queue-local", bindings::d1().id("local-log").name("hermet-queue-log"))))
+    Ok(Config::new().worker(worker(
+        "hermet-queue-local",
+        bindings::d1().id("local-log").name("hermet-queue-log"),
+    )))
 }

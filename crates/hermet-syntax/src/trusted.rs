@@ -21,13 +21,25 @@
 const VOID: &[&str] = &["br", "hr", "img"];
 /// Phrasing tags (their content must also be phrasing tags only).
 const PHRASING: &[&str] = &[
-    "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "img", "ins", "mark", "q", "ruby", "rp", "rt", "s", "small", "span",
-    "strong", "sub", "sup", "time", "u",
+    "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "img", "ins", "mark", "q", "ruby",
+    "rp", "rt", "s", "small", "span", "strong", "sub", "sup", "time", "u",
 ];
 /// Tags whose content can only be phrasing tags.
 const PHRASING_ONLY: &[&str] = &["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "dt"];
 /// Tags that can also contain other blocks (paragraphs, lists, tables, and so on).
-const FLOW: &[&str] = &["div", "section", "article", "blockquote", "li", "dd", "td", "th", "figure", "figcaption", "caption"];
+const FLOW: &[&str] = &[
+    "div",
+    "section",
+    "article",
+    "blockquote",
+    "li",
+    "dd",
+    "td",
+    "th",
+    "figure",
+    "figcaption",
+    "caption",
+];
 /// Tags that are allowed only inside specific parents (so browsers do not rearrange them).
 const PARENT: &[(&str, &[&str])] = &[
     ("li", &["ul", "ol"]),
@@ -57,7 +69,16 @@ const CHILDREN: &[(&str, &[&str])] = &[
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
 /// `aria-labelledby` and `aria-describedby` reference `c-…` ids, and `aria-hidden` is `"true"` or `"false"`.
-const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden"];
+const GLOBAL_ATTRS: &[&str] = &[
+    "id",
+    "class",
+    "lang",
+    "title",
+    "aria-label",
+    "aria-labelledby",
+    "aria-describedby",
+    "aria-hidden",
+];
 /// The values of `role`, each with the tags that may carry it: the ones a Markdown converter writes on footnotes
 /// (goldmark's form, as fhl 0.8.0 writes them), from the Digital Publishing WAI-ARIA Module, plus `region` on `<div>`
 /// (a named scrollable region such as a wrapped Markdown table). They say what the element is to a screen reader: the
@@ -86,14 +107,24 @@ const TAG_ATTRS: &[(&str, &[&str])] = &[
 const REQUIRED_ATTRS: &[(&str, &[&str])] = &[("img", &["src", "alt"])];
 /// Character references allowed in text and attribute values. `&#34;` is the same `"` as `&quot;` (Go's standard escaping writes it this way: fhl, goldmark, Hugo, etc.
 /// Added 2026-11-21). `href`, `id`, and `class` follow their own rules instead of this list
-const ENTITIES: &[&str] = &["&amp;", "&lt;", "&gt;", "&quot;", "&#34;", "&#39;", "&nbsp;"];
+const ENTITIES: &[&str] = &[
+    "&amp;", "&lt;", "&gt;", "&quot;", "&#34;", "&#39;", "&nbsp;",
+];
 
 fn allowed_tag(name: &str) -> bool {
-    PHRASING.contains(&name) || PHRASING_ONLY.contains(&name) || FLOW.contains(&name) || CHILDREN.iter().any(|(t, _)| *t == name) || name == "hr"
+    PHRASING.contains(&name)
+        || PHRASING_ONLY.contains(&name)
+        || FLOW.contains(&name)
+        || CHILDREN.iter().any(|(t, _)| *t == name)
+        || name == "hr"
 }
 
 fn allowed_attr(tag: &str, attr: &str) -> bool {
-    GLOBAL_ATTRS.contains(&attr) || (attr == "role" && ROLES.iter().any(|(_, tags)| tags.contains(&tag))) || TAG_ATTRS.iter().any(|(t, a)| *t == tag && a.contains(&attr))
+    GLOBAL_ATTRS.contains(&attr)
+        || (attr == "role" && ROLES.iter().any(|(_, tags)| tags.contains(&tag)))
+        || TAG_ATTRS
+            .iter()
+            .any(|(t, a)| *t == tag && a.contains(&attr))
 }
 
 /// Whether a URL is allowed in `href`: a same-site path (starts with `/`, not `//`), https with a host name, or `#c-…`.
@@ -108,20 +139,29 @@ fn allowed_attr(tag: &str, attr: &str) -> bool {
 /// host name check and `id_ok` (for `#c-…`) still reject `&`.
 pub fn trusted_href_ok(v: &str) -> bool {
     // `&` may only be written as `&amp;`
-    if v.match_indices('&').any(|(i, _)| !v[i..].starts_with("&amp;")) {
+    if v.match_indices('&')
+        .any(|(i, _)| !v[i..].starts_with("&amp;"))
+    {
         return false;
     }
     // A link to a place on the same page: the id, as it is written there (no character reference: & is not in an id)
     if let Some(frag) = v.strip_prefix('#') {
         return id_ok(frag);
     }
-    let chars_ok = !v.is_empty() && v.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~:/?#@!$'()*+,;=%&".contains(&c));
+    let chars_ok = !v.is_empty()
+        && v.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._~:/?#@!$'()*+,;=%&".contains(&c));
     if !chars_ok {
         return false;
     }
     if let Some(rest) = v.strip_prefix("https://") {
         let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        return !host.is_empty() && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-') && !host.starts_with('.') && host.contains('.');
+        return !host.is_empty()
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+            && !host.starts_with('.')
+            && host.contains('.');
     }
     // Starting with / and not // means a same-site path, which cannot be a scheme. : is allowed in a path or query
     // (/articles/2026:01, /search?time=12:00. Fixed 2026-11-18. Before that, : was rejected and pages with such links returned 500)
@@ -140,7 +180,13 @@ fn trusted_src_ok(v: &str) -> bool {
 /// a character reference, and a browser writes none of it another way in a fragment. `Url::fragment` and the `id` of
 /// trusted HTML ([`id_ok`]) both ask here, so a name one takes is not refused by the other for these characters.
 pub fn fragment_name_ok(name: &str) -> bool {
-    !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>&`".contains(c) || crate::direction_control(c))
+    !name.is_empty()
+        && !name.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || "\"'<>&`".contains(c)
+                || crate::direction_control(c)
+        })
 }
 
 /// An `id`: `c-`, then anything [`fragment_name_ok`] takes, without `%` and without `:~:`. The prefix is reserved for
@@ -157,7 +203,8 @@ pub fn fragment_name_ok(name: &str) -> bool {
 /// those two as something else than the id: where no element has the fragment as written it decodes `%41`, and
 /// Chromium takes what follows `:~:` as a fragment directive. (`Url::fragment` takes them, and encodes them.)
 fn id_ok(v: &str) -> bool {
-    v.strip_prefix("c-").is_some_and(|rest| fragment_name_ok(rest) && !v.contains('%') && !v.contains(":~:"))
+    v.strip_prefix("c-")
+        .is_some_and(|rest| fragment_name_ok(rest) && !v.contains('%') && !v.contains(":~:"))
 }
 
 /// One or more `c-…` ids separated by single ASCII spaces (`headers`, `aria-labelledby`, `aria-describedby`).
@@ -195,7 +242,10 @@ fn text_ok(v: &str, in_attr: bool) -> Result<(), String> {
         let rest = &v[i..];
         if rest.starts_with('&') {
             let Some(e) = ENTITIES.iter().find(|e| rest.starts_with(*e)) else {
-                return Err(format!("the only character references allowed are {}", ENTITIES.join(" ")));
+                return Err(format!(
+                    "the only character references allowed are {}",
+                    ENTITIES.join(" ")
+                ));
             };
             i += e.len();
             continue;
@@ -222,7 +272,10 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
     Ok(skeleton)
 }
 
-fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) -> Result<(), String> {
+fn check_trusted_html_inner(
+    html: &str,
+    mut skeleton: Option<&mut Vec<String>>,
+) -> Result<(), String> {
     let b = html.as_bytes();
     let mut stack: Vec<&str> = Vec::new();
     // Whether an <a> is open. One flag is enough: a closing tag must match the innermost open tag, and an <a> inside an
@@ -234,11 +287,16 @@ fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) 
     while i < b.len() {
         if b[i] != b'<' {
             let start = i;
-            let end = b[i..].iter().position(|&c| c == b'<').map_or(b.len(), |off| i + off);
+            let end = b[i..]
+                .iter()
+                .position(|&c| c == b'<')
+                .map_or(b.len(), |off| i + off);
             let span = &html[start..end];
             text_ok(span, false)?;
             if let Some(&parent) = stack.last() {
-                if CHILDREN.iter().any(|(t, _)| *t == parent) && !span.bytes().all(|c| c.is_ascii_whitespace()) {
+                if CHILDREN.iter().any(|(t, _)| *t == parent)
+                    && !span.bytes().all(|c| c.is_ascii_whitespace())
+                {
                     return Err(format!("text is not allowed directly inside <{parent}>"));
                 }
             }
@@ -248,19 +306,26 @@ fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) 
         let closing = b.get(i + 1) == Some(&b'/');
         let name_start = i + if closing { 2 } else { 1 };
         let mut j = name_start;
-        while j < b.len() && (b[j].is_ascii_lowercase() || (j > name_start && b[j].is_ascii_digit())) {
+        while j < b.len()
+            && (b[j].is_ascii_lowercase() || (j > name_start && b[j].is_ascii_digit()))
+        {
             j += 1;
         }
         let name = &html[name_start..j];
         if name.is_empty() {
-            return Err("write < as &lt; (comments, <!…>, <?…>, and uppercase tags are not allowed either)".into());
+            return Err(
+                "write < as &lt; (comments, <!…>, <?…>, and uppercase tags are not allowed either)"
+                    .into(),
+            );
         }
         if !allowed_tag(name) {
             return Err(format!("<{name}> is not allowed"));
         }
         if closing {
             if b.get(j) != Some(&b'>') {
-                return Err(format!("malformed </{name}> (no attributes or whitespace allowed)"));
+                return Err(format!(
+                    "malformed </{name}> (no attributes or whitespace allowed)"
+                ));
             }
             if stack.last().copied() != Some(name) {
                 return Err(format!("</{name}> does not match the open tag"));
@@ -289,7 +354,9 @@ fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) 
             }
             let attr = &html[a_start..j];
             if attr.is_empty() || b.get(j) != Some(&b'=') || b.get(j + 1) != Some(&b'"') {
-                return Err(format!("attributes of <{name}> must be written as name=\"value\""));
+                return Err(format!(
+                    "attributes of <{name}> must be written as name=\"value\""
+                ));
             }
             if !allowed_attr(name, attr) {
                 return Err(format!("the {attr} attribute is not allowed on <{name}>"));
@@ -318,7 +385,10 @@ fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) 
         let parent = stack.last().copied();
         if let Some((_, parents)) = PARENT.iter().find(|(t, _)| *t == name) {
             if !parent.is_some_and(|p| parents.contains(&p)) {
-                return Err(format!("<{name}> is only allowed inside <{}>", parents.join("> or <")));
+                return Err(format!(
+                    "<{name}> is only allowed inside <{}>",
+                    parents.join("> or <")
+                ));
             }
         }
         if let Some(p) = parent {
@@ -326,8 +396,12 @@ fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) 
                 if !kids.contains(&name) {
                     return Err(format!("<{name}> is not allowed inside <{p}>"));
                 }
-            } else if (PHRASING.contains(&p) || PHRASING_ONLY.contains(&p)) && !PHRASING.contains(&name) {
-                return Err(format!("<{name}> is not allowed inside <{p}> (phrasing tags only)"));
+            } else if (PHRASING.contains(&p) || PHRASING_ONLY.contains(&p))
+                && !PHRASING.contains(&name)
+            {
+                return Err(format!(
+                    "<{name}> is not allowed inside <{p}> (phrasing tags only)"
+                ));
             }
             if name == "a" && in_link {
                 return Err("<a> is not allowed inside <a>".into());
@@ -358,7 +432,12 @@ mod tests {
     fn refused_attributes_show_controls_once() {
         let raw = "値\\n\n\r\t\u{1b}\u{7f}\u{85}\u{9b}\u{2028}\u{2029}\u{202e}\u{2069}";
         let shown = r"値\n\n\r\t\u001b\u007f\u0085\u009b\u2028\u2029\u202e\u2069";
-        for (tag, attr) in [("a", "href"), ("img", "src"), ("div", "role"), ("p", "class")] {
+        for (tag, attr) in [
+            ("a", "href"),
+            ("img", "src"),
+            ("div", "role"),
+            ("p", "class"),
+        ] {
             let html = format!("<{tag} {attr}=\"{raw}\">");
             let why = super::validate_trusted_html(&html).unwrap_err();
             assert!(why.ends_with(shown), "{why:?}");
@@ -371,18 +450,38 @@ mod tests {
     #[test]
     fn a_link_inside_a_link_is_refused_at_any_depth() {
         use super::check_trusted_html;
-        let inside = |html: &str| check_trusted_html(html).unwrap_err().contains("<a> is not allowed inside <a>");
+        let inside = |html: &str| {
+            check_trusted_html(html)
+                .unwrap_err()
+                .contains("<a> is not allowed inside <a>")
+        };
         assert!(inside("<p><a href=\"/a\"><a href=\"/b\">x</a></a></p>"));
-        assert!(inside("<p><a href=\"/a\"><em><span><b><a href=\"/b\">x</a></b></span></em></a></p>"));
+        assert!(inside(
+            "<p><a href=\"/a\"><em><span><b><a href=\"/b\">x</a></b></span></em></a></p>"
+        ));
         // A link that closed is over: the next one, beside it or deeper, is a link of its own
         assert!(check_trusted_html("<p><a href=\"/a\">x</a><a href=\"/b\">y</a></p>").is_ok());
-        assert!(check_trusted_html("<p><a href=\"/a\"><em>x</em></a><em><span><a href=\"/b\">y</a></span></em></p>").is_ok());
-        assert!(check_trusted_html("<p><em><a href=\"/a\">x</a></em></p><p><a href=\"/b\">y</a></p>").is_ok());
+        assert!(check_trusted_html(
+            "<p><a href=\"/a\"><em>x</em></a><em><span><a href=\"/b\">y</a></span></em></p>"
+        )
+        .is_ok());
+        assert!(check_trusted_html(
+            "<p><em><a href=\"/a\">x</a></em></p><p><a href=\"/b\">y</a></p>"
+        )
+        .is_ok());
         // And an element opened after the link closed does not bring it back
         assert!(inside("<p><a href=\"/a\">x</a><em><a href=\"/b\"><span><a href=\"/c\">z</a></span></a></em></p>"));
         // Many links at a depth of 200: each is checked without looking through the 200 open elements
-        let deep = format!("<p>{}{}{}</p>", "<span>".repeat(200), "<a href=\"/a\">x</a>".repeat(2000), "</span>".repeat(200));
-        assert_eq!(check_trusted_html(&deep).map(|s| s.len()), Ok(1 + 200 + 2000));
+        let deep = format!(
+            "<p>{}{}{}</p>",
+            "<span>".repeat(200),
+            "<a href=\"/a\">x</a>".repeat(2000),
+            "</span>".repeat(200)
+        );
+        assert_eq!(
+            check_trusted_html(&deep).map(|s| s.len()),
+            Ok(1 + 200 + 2000)
+        );
     }
 
     /// Prints what a link costs at several depths (run by hand: cargo test --release -p hermet-syntax link_cost -- --ignored --nocapture).
@@ -390,7 +489,14 @@ mod tests {
     #[ignore]
     fn link_cost_by_depth() {
         for depth in [1usize, 50, 200, 800] {
-            let html = |links: usize| format!("<p>{}{}{}</p>", "<span>".repeat(depth), "<a href=\"/a\">x</a>".repeat(links), "</span>".repeat(depth));
+            let html = |links: usize| {
+                format!(
+                    "<p>{}{}{}</p>",
+                    "<span>".repeat(depth),
+                    "<a href=\"/a\">x</a>".repeat(links),
+                    "</span>".repeat(depth)
+                )
+            };
             let time = |links: usize, f: fn(&str)| {
                 let page = html(links);
                 let start = std::time::Instant::now();
@@ -399,8 +505,22 @@ mod tests {
                 }
                 start.elapsed().as_nanos() as f64 / 20.0
             };
-            let (few_chk, many_chk) = (time(1000, |p| { super::check_trusted_html(p).unwrap(); }), time(21000, |p| { super::check_trusted_html(p).unwrap(); }));
-            let (few_val, many_val) = (time(1000, |p| { super::validate_trusted_html(p).unwrap(); }), time(21000, |p| { super::validate_trusted_html(p).unwrap(); }));
+            let (few_chk, many_chk) = (
+                time(1000, |p| {
+                    super::check_trusted_html(p).unwrap();
+                }),
+                time(21000, |p| {
+                    super::check_trusted_html(p).unwrap();
+                }),
+            );
+            let (few_val, many_val) = (
+                time(1000, |p| {
+                    super::validate_trusted_html(p).unwrap();
+                }),
+                time(21000, |p| {
+                    super::validate_trusted_html(p).unwrap();
+                }),
+            );
             println!(
                 "depth {depth}: check={:.0} ns, validate={:.0} ns per added link",
                 (many_chk - few_chk) / 20000.0,
@@ -530,10 +650,17 @@ mod tests {
             "<p title=\"a &#34;b&#34;\">x</p>",
         ];
         for h in ok {
-            assert!(check_trusted_html(h).is_ok(), "{h}: {:?}", check_trusted_html(h));
+            assert!(
+                check_trusted_html(h).is_ok(),
+                "{h}: {:?}",
+                check_trusted_html(h)
+            );
             assert_eq!(validate_trusted_html(h), Ok(()), "{h}");
         }
-        assert_eq!(check_trusted_html("<p>a<em>b</em></p><hr>").unwrap(), vec!["0:p[]", "1:em[]", "0:hr[]"]);
+        assert_eq!(
+            check_trusted_html("<p>a<em>b</em></p><hr>").unwrap(),
+            vec!["0:p[]", "1:em[]", "0:hr[]"]
+        );
     }
 
     #[test]
@@ -778,7 +905,11 @@ mod tests {
             "<div tabindex=\"\">a</div>",
         ];
         for h in cases {
-            assert_eq!(validate_trusted_html(h), check_trusted_html(h).map(|_| ()), "{h}");
+            assert_eq!(
+                validate_trusted_html(h),
+                check_trusted_html(h).map(|_| ()),
+                "{h}"
+            );
         }
         // Verify exact role, scope, aria-hidden, and IDREF error messages
         assert_eq!(
@@ -790,7 +921,10 @@ mod tests {
             "role on <div> must be doc-endnotes or region: doc-noteref",
         );
         assert_eq!(
-            validate_trusted_html("<table><tbody><tr><th scope=\"invalid\">a</th></tr></tbody></table>").unwrap_err(),
+            validate_trusted_html(
+                "<table><tbody><tr><th scope=\"invalid\">a</th></tr></tbody></table>"
+            )
+            .unwrap_err(),
             "scope must be row, col, rowgroup, or colgroup",
         );
         assert_eq!(
@@ -798,7 +932,10 @@ mod tests {
             "aria-hidden must be true or false: \"TRUE\"",
         );
         assert_eq!(
-            validate_trusted_html("<table><tbody><tr><td headers=\"c-h1  c-h2\">a</td></tr></tbody></table>").unwrap_err(),
+            validate_trusted_html(
+                "<table><tbody><tr><td headers=\"c-h1  c-h2\">a</td></tr></tbody></table>"
+            )
+            .unwrap_err(),
             "headers must be one or more c-… ids separated by single spaces: \"c-h1  c-h2\"",
         );
         assert_eq!(

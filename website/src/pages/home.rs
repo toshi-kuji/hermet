@@ -4,7 +4,9 @@
 
 use hermet::{context, Markup, Result, Url};
 
-use crate::components::{CodeCheck, FontPreload, IslandDemo, IslandNote, PlayButton, SiteHeader, StartCommands, Terminal};
+use crate::components::{
+    CodeCheck, FontPreload, IslandDemo, IslandNote, PlayButton, SiteHeader, StartCommands, Terminal,
+};
 use crate::manifest::Lang;
 
 pub struct Home {
@@ -102,8 +104,14 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
     let play = |en, ja| Markup::of(&PlayButton::new(lang, lang.pick(en, ja)));
     let font_preload = FontPreload::markup();
     let header = SiteHeader::markup(lang, "/");
-    let terminal = Markup::of(&Terminal::new(lang, play("CLI workflow demo", "CLI操作のデモ")));
-    let code_check = Markup::of(&CodeCheck::new(lang, play("Compiler check demo", "コンパイラによるチェックのデモ")));
+    let terminal = Markup::of(&Terminal::new(
+        lang,
+        play("CLI workflow demo", "CLI操作のデモ"),
+    ));
+    let code_check = Markup::of(&CodeCheck::new(
+        lang,
+        play("Compiler check demo", "コンパイラによるチェックのデモ"),
+    ));
     let start_commands = Markup::of(&StartCommands::new(lang));
     let path = ctx.url().as_str().to_string();
     let guide = lang.link("/guide");

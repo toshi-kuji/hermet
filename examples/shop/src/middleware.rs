@@ -1,7 +1,7 @@
 //! Middleware (plan 5.6). Runs first in the Gate, before the App.
 //! It can only deny or redirect (on the way in) and add headers (on the way out). It cannot produce page content.
 
-use hermet::{Bindings, ExtraHeaders, Flow, Incoming, Middleware, Result, Status, LocalUrl};
+use hermet::{Bindings, ExtraHeaders, Flow, Incoming, LocalUrl, Middleware, Result, Status};
 
 pub fn middleware() -> Middleware {
     Middleware::new()
@@ -26,7 +26,9 @@ async fn block_scanners(req: Incoming, _env: Bindings) -> Result<Flow> {
 async fn maintenance(req: Incoming, env: Bindings) -> Result<Flow> {
     let on = env.var("MAINTENANCE").is_ok_and(|v| v == "on");
     if on && req.path() != "/maintenance" {
-        return Ok(Flow::Redirect(LocalUrl::new("/maintenance").expect("same-site path")));
+        return Ok(Flow::Redirect(
+            LocalUrl::new("/maintenance").expect("same-site path"),
+        ));
     }
     Ok(Flow::Next)
 }
@@ -35,7 +37,9 @@ async fn maintenance(req: Incoming, env: Bindings) -> Result<Flow> {
 /// No empty page or template is needed just to redirect.
 async fn home(req: Incoming, _env: Bindings) -> Result<Flow> {
     if req.path() == "/" && matches!(req.method(), "GET" | "HEAD") {
-        return Ok(Flow::Redirect(LocalUrl::new("/products").expect("same-site path")));
+        return Ok(Flow::Redirect(
+            LocalUrl::new("/products").expect("same-site path"),
+        ));
     }
     Ok(Flow::Next)
 }
@@ -43,6 +47,9 @@ async fn home(req: Incoming, _env: Bindings) -> Result<Flow> {
 /// Headers added to every response. Only headers on Hermet's allowlist can be added (not CSP, Cache-Control, CORS, and so on).
 async fn security_headers(_req: Incoming) -> Result<ExtraHeaders> {
     let mut headers = ExtraHeaders::new();
-    headers.add("permissions-policy", "camera=(), microphone=(), geolocation=()")?;
+    headers.add(
+        "permissions-policy",
+        "camera=(), microphone=(), geolocation=()",
+    )?;
     Ok(headers)
 }

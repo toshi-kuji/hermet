@@ -11,5 +11,8 @@ pub struct Chart {
 hermet::template!(Chart, "pages/chart.html");
 
 pub async fn load() -> Result<Option<Chart>> {
-    Ok(Some(Chart { title: "A chart drawn by a library", chart: Markup::of(&ChartView::sample()) }))
+    Ok(Some(Chart {
+        title: "A chart drawn by a library",
+        chart: Markup::of(&ChartView::sample()),
+    }))
 }

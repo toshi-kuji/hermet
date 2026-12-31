@@ -15,7 +15,8 @@ use std::{
 /// names wrangler reads. Case-insensitive. `CF_` variables that are not credentials, such as `CF_PAGES`, are passed.
 pub fn is_cloudflare_credential(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_uppercase();
-    name.starts_with("CLOUDFLARE_") || ["CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_API_KEY", "CF_EMAIL"].contains(&name.as_str())
+    name.starts_with("CLOUDFLARE_")
+        || ["CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_API_KEY", "CF_EMAIL"].contains(&name.as_str())
 }
 
 /// Keeps only the entries of `vars` (this process's environment) that may be passed to a child process.
@@ -24,7 +25,8 @@ pub fn is_cloudflare_credential(name: &OsStr) -> bool {
 /// of `hermet check --full` sets it, on its own command. Taken from the environment a command was started in, it would
 /// reach a build.
 pub fn child_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    vars.filter(|(k, _)| !is_cloudflare_credential(k) && k != crate::CHECK_ONLY_ENV).collect()
+    vars.filter(|(k, _)| !is_cloudflare_credential(k) && k != crate::CHECK_ONLY_ENV)
+        .collect()
 }
 
 /// `Command` for a child process. Clears the environment, then copies back everything except Cloudflare credentials
@@ -42,12 +44,36 @@ mod tests {
     /// The filtering. Both the generator and the CLI use it
     #[test]
     fn names() {
-        let vars = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "cloudflare_api_key", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_API_KEY", "CF_EMAIL", "PATH", "CF_PAGES", "MY_CLOUDFLARE_NOTE", "CARGO_TARGET_DIR"]
-            .map(|k| (OsString::from(k), OsString::from("v")));
-        let kept: Vec<_> = child_env(vars.into_iter()).into_iter().map(|(k, _)| k.into_string().unwrap()).collect();
-        assert_eq!(kept, ["PATH", "CF_PAGES", "MY_CLOUDFLARE_NOTE", "CARGO_TARGET_DIR"]);
+        let vars = [
+            "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
+            "cloudflare_api_key",
+            "CF_API_TOKEN",
+            "CF_ACCOUNT_ID",
+            "CF_API_KEY",
+            "CF_EMAIL",
+            "PATH",
+            "CF_PAGES",
+            "MY_CLOUDFLARE_NOTE",
+            "CARGO_TARGET_DIR",
+        ]
+        .map(|k| (OsString::from(k), OsString::from("v")));
+        let kept: Vec<_> = child_env(vars.into_iter())
+            .into_iter()
+            .map(|(k, _)| k.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            kept,
+            ["PATH", "CF_PAGES", "MY_CLOUDFLARE_NOTE", "CARGO_TARGET_DIR"]
+        );
         // The variable of `hermet check --full` is not handed on from the environment either
-        let kept = child_env([(OsString::from(crate::CHECK_ONLY_ENV), OsString::from("1")), (OsString::from("PATH"), OsString::from("v"))].into_iter());
+        let kept = child_env(
+            [
+                (OsString::from(crate::CHECK_ONLY_ENV), OsString::from("1")),
+                (OsString::from("PATH"), OsString::from("v")),
+            ]
+            .into_iter(),
+        );
         assert_eq!(kept.len(), 1);
     }
 

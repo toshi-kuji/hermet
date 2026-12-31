@@ -18,15 +18,26 @@ pub fn site() -> Site {
     Site::new(default).mode("local", local)
 }
 
-fn worker(name: &str, from: &str, db: bindings::D1Binding, sessions: bindings::KvBinding) -> Worker {
+fn worker(
+    name: &str,
+    from: &str,
+    db: bindings::D1Binding,
+    sessions: bindings::KvBinding,
+) -> Worker {
     Worker::new(name)
         .compatibility_date("2026-11-13")
         .preview_urls(false)
-        .env(MAIL, bindings::send_email().allowed_sender_addresses([from]))
+        .env(
+            MAIL,
+            bindings::send_email().allowed_sender_addresses([from]),
+        )
         .env(DB, db)
         .env(SESSIONS, sessions)
         // 30 a minute for one client. The namespace is a number of the site's choosing, unique in the Cloudflare account
-        .env(BRAKE, bindings::rate_limit().namespace("1002").simple(30, 60))
+        .env(
+            BRAKE,
+            bindings::rate_limit().namespace("1002").simple(30, 60),
+        )
         // The login flow reads the sender from here (src/manifest.rs)
         .env("LOGIN_FROM", bindings::text(from))
         // Every hour: Hermet removes the login requests that are over (src/lib.rs, `hermet::scheduled`). The first form
@@ -45,7 +56,9 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(worker(
         "hermet-login",
         &from,
-        bindings::d1().id(ctx.require_env("LOGIN_DB_ID")?).name("hermet-login"),
+        bindings::d1()
+            .id(ctx.require_env("LOGIN_DB_ID")?)
+            .name("hermet-login"),
         bindings::kv().id(ctx.require_env("LOGIN_SESSIONS_ID")?),
     )))
 }
@@ -55,7 +68,12 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
 /// (hermet dev keeps each message as a file). Never deployed.
 fn local(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(
-        worker("hermet-login-local", "login@example.com", bindings::d1().id("local-db").name("hermet-login"), bindings::kv().id("local-sessions"))
-            .env("LOGIN_KEY", bindings::text("local only: not a secret")),
+        worker(
+            "hermet-login-local",
+            "login@example.com",
+            bindings::d1().id("local-db").name("hermet-login"),
+            bindings::kv().id("local-sessions"),
+        )
+        .env("LOGIN_KEY", bindings::text("local only: not a secret")),
     ))
 }

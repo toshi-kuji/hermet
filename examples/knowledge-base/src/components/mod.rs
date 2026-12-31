@@ -18,7 +18,10 @@ pub trait PageView: Template {
 
 /// The frame around a view: for pages (`framed`), and for the page a form shows again (`InvalidPage::in_layout`)
 pub fn layout<V: PageView>(main: PageMain<V>) -> Layout {
-    Layout { title: main.view().title(), main: main.into_markup() }
+    Layout {
+        title: main.view().title(),
+        main: main.into_markup(),
+    }
 }
 
 /// Puts a page into the common frame (`.layout` also wires the frame's Island).

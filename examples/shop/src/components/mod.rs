@@ -30,7 +30,10 @@ pub trait PageView: Template {
 /// `.layout` gives the view as a `PageMain`: its title is read from it, and `into_markup` renders it as the main content
 /// (`Markup::of` refuses a view with Server Island placeholders, such as the product page's).
 pub fn layout<V: PageView>(main: PageMain<V>) -> Layout {
-    Layout { title: main.view().title(), main: main.into_markup() }
+    Layout {
+        title: main.view().title(),
+        main: main.into_markup(),
+    }
 }
 
 /// Puts a page in the common frame. The page's Islands come with its view (its template's `islands { … }`) and the
@@ -49,10 +52,16 @@ hermet::template!(Badge, "components/badge.html");
 pub fn badges(p: &crate::catalog::Product) -> Markup {
     let mut list = Vec::new();
     if p.new {
-        list.push(Badge { kind: "new", label: "New" });
+        list.push(Badge {
+            kind: "new",
+            label: "New",
+        });
     }
     if !p.in_stock {
-        list.push(Badge { kind: "soldout", label: "Sold out" });
+        list.push(Badge {
+            kind: "soldout",
+            label: "Sold out",
+        });
     }
     Markup::each(list)
 }
@@ -88,8 +97,8 @@ hermet::template!(NextField, "components/next_field.html");
 pub struct Toc;
 hermet::template!(Toc, "components/toc.html");
 
-pub mod recommend;
 pub mod recent;
+pub mod recommend;
 
 /// Client Island: "Add to cart". Placed on the product page (Shared Renderer) when the product is in stock.
 /// With JS, it sends through the JSON API without reloading the page (plan 9.1). The HTML and JS are in buy.html.

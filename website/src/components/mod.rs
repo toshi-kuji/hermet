@@ -45,7 +45,11 @@ impl SiteHeader {
         let language = lang.pick(("ja", "日本語"), ("en", "English"));
         Markup::of(&SiteHeader {
             search,
-            language: Markup::each(other.map(|href| LanguageLink { href, code: language.0, name: language.1 })),
+            language: Markup::each(other.map(|href| LanguageLink {
+                href,
+                code: language.0,
+                name: language.1,
+            })),
             logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
             logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
             theme_toggle: ThemeToggle::markup(lang),
@@ -79,7 +83,9 @@ hermet::template!(FontPreload, "components/font_preload.html");
 
 impl FontPreload {
     pub fn markup() -> Markup {
-        Markup::of(&FontPreload { geist: hermet::static_url!("fonts/geist-latin-wght-normal.woff2") })
+        Markup::of(&FontPreload {
+            geist: hermet::static_url!("fonts/geist-latin-wght-normal.woff2"),
+        })
     }
 }
 
@@ -99,7 +105,10 @@ impl PlayButton {
             play: lang.pick(format!("Play {demo}"), format!("{demo}を再生")),
             pause: lang.pick(format!("Pause {demo}"), format!("{demo}を一時停止")),
             resume: lang.pick(format!("Resume {demo}"), format!("{demo}を再開")),
-            again: lang.pick(format!("Play {demo} again"), format!("{demo}をもう一度再生")),
+            again: lang.pick(
+                format!("Play {demo} again"),
+                format!("{demo}をもう一度再生"),
+            ),
         }
     }
 }
@@ -168,7 +177,10 @@ impl IslandDemo {
             note_link: note.link,
             note_after: note.after,
             product: lang.pick("Ethiopia, light roast", "エチオピア 浅煎り"),
-            product_text: lang.pick("This month's roast. The same HTML for everyone.", "今月のコーヒー豆です。このHTMLは全員に共通です。"),
+            product_text: lang.pick(
+                "This month's roast. The same HTML for everyone.",
+                "今月のコーヒー豆です。このHTMLは全員に共通です。",
+            ),
             play,
             view_as: lang.pick("View as", "表示を切り替え"),
             guest: lang.pick("Guest", "ゲスト"),
@@ -177,7 +189,10 @@ impl IslandDemo {
             hello: lang.pick("Hi, mika", "mikaさん、こんにちは"),
             cart: lang.pick("mika's cart", "mikaさんのカート"),
             cart_items: lang.pick("In your cart: 2 items", "商品2点"),
-            timeline: lang.pick("When each part of the response arrived", "レスポンスの各部分が届くまでの時間"),
+            timeline: lang.pick(
+                "When each part of the response arrived",
+                "レスポンスの各部分が届くまでの時間",
+            ),
             row_header: lang.pick("Island: header", "Island: ヘッダー"),
             row_cart: lang.pick("Island: cart", "Island: カート"),
             hello_name: lang.pick("Hi, {name}", "{name}さん、こんにちは"),
@@ -187,8 +202,14 @@ impl IslandDemo {
             login: lang.pick("Log in", "ログイン"),
             waiting: lang.pick("waiting", "待機中"),
             loading: lang.pick("Loading…", "読み込み中…"),
-            start: lang.pick("Loading Server Islands for {who}.", "Server Islandsを読み込んでいます（{who}として表示）。"),
-            done: lang.pick("{who} loaded: {header}, {cart} ({n} items).", "読み込みが完了しました（{who}として表示）: {header}、{cart}（{n}点）。"),
+            start: lang.pick(
+                "Loading Server Islands for {who}.",
+                "Server Islandsを読み込んでいます（{who}として表示）。",
+            ),
+            done: lang.pick(
+                "{who} loaded: {header}, {cart} ({n} items).",
+                "読み込みが完了しました（{who}として表示）: {header}、{cart}（{n}点）。",
+            ),
         }
     }
 }
@@ -234,7 +255,10 @@ impl CodeCheck {
             checks: lang.pick("check.", "チェックする"),
             error: lang.pick("Error", "エラー"),
             success: lang.pick("Success", "成功"),
-            comment: lang.pick("// Every page must choose how long it stays in Workers Cache", "// どのページも、Workers Cacheに残す長さを必ず選ぶ"),
+            comment: lang.pick(
+                "// Every page must choose how long it stays in Workers Cache",
+                "// どのページも、Workers Cacheに残す長さを必ず選ぶ",
+            ),
         }
     }
 }

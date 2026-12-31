@@ -22,11 +22,15 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(
-        Worker::new("hermet-inbox").compatibility_date("2026-11-13")
+        Worker::new("hermet-inbox")
+            .compatibility_date("2026-11-13")
             .env(MAIL, bindings::r2().name("hermet-inbox-mail"))
             .env(DB, bindings::d1().id("inbox-local").name("hermet-inbox"))
             .env(ARRIVED, bindings::queue().name(QUEUE))
-            .env(BRAKE, bindings::rate_limit().namespace("1608").simple(10, 60))
+            .env(
+                BRAKE,
+                bindings::rate_limit().namespace("1608").simple(10, 60),
+            )
             .triggers([triggers::queue(READ).name(QUEUE).max_retries(2)]),
     ))
 }

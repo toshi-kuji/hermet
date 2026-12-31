@@ -2,7 +2,7 @@
 pub mod auth;
 #[cfg(feature = "local-checks")]
 pub mod only_for_check;
-pub mod posts;
 pub mod posting;
+pub mod posts;
 pub mod review;
 pub mod search;

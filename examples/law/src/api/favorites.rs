@@ -11,7 +11,12 @@ struct Num {
 }
 
 /// Whether the user has the article in their favorites.
-pub async fn is_favorite(bindings: &Bindings, user: &str, slug: &str, num: &str) -> worker::Result<bool> {
+pub async fn is_favorite(
+    bindings: &Bindings,
+    user: &str,
+    slug: &str,
+    num: &str,
+) -> worker::Result<bool> {
     let row: Option<Num> = bindings
         .d1(DB)?
         .prepare("SELECT num FROM favorites WHERE user_id = ? AND slug = ? AND num = ?")
@@ -44,17 +49,29 @@ pub async fn toggle(ctx: context::Form, form: FormData) -> Result<Redirect, Reje
     let back = LocalUrl::new(&format!("/law/{slug}/{num}")).ok_or(Reject::BadRequest)?;
     let Some(s) = ctx.session() else {
         let login = Url::local("/login").expect("a same-site path");
-        return Ok(Redirect::to(LocalUrl::new(&login_location(&login, back.as_str())).ok_or(Reject::BadRequest)?));
+        return Ok(Redirect::to(
+            LocalUrl::new(&login_location(&login, back.as_str())).ok_or(Reject::BadRequest)?,
+        ));
     };
     let db = ctx.bindings().d1(DB)?;
     let user = s.user.id.as_str();
     if is_favorite(ctx.bindings(), user, slug, num).await? {
-        db.prepare("DELETE FROM favorites WHERE user_id = ? AND slug = ? AND num = ?").bind(&[user.into(), slug.into(), num.into()])?.run().await?;
-    } else {
-        db.prepare("INSERT OR IGNORE INTO favorites (user_id, slug, num, added_at) VALUES (?, ?, ?, ?)")
-            .bind(&[user.into(), slug.into(), num.into(), (worker::Date::now().as_millis() as f64).into()])?
+        db.prepare("DELETE FROM favorites WHERE user_id = ? AND slug = ? AND num = ?")
+            .bind(&[user.into(), slug.into(), num.into()])?
             .run()
             .await?;
+    } else {
+        db.prepare(
+            "INSERT OR IGNORE INTO favorites (user_id, slug, num, added_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&[
+            user.into(),
+            slug.into(),
+            num.into(),
+            (worker::Date::now().as_millis() as f64).into(),
+        ])?
+        .run()
+        .await?;
     }
     Ok(Redirect::to(back))
 }
@@ -69,8 +86,15 @@ pub struct Favorites {
 /// GET API: `GET /api/favorites?slug=kenpo` → the article numbers the user has in their favorites for the statute (plan 12.1, D32 stage 1).
 /// An example of returning on-open data (9.1) from a read-only GET. Guests get 401; 400 without slug. It only reads; it writes nothing.
 pub async fn list(ctx: context::ApiGet) -> Result<Favorites, Reject> {
-    let slug = ctx.query().get("slug").filter(|s| !s.is_empty()).ok_or(Reject::BadRequest)?;
+    let slug = ctx
+        .query()
+        .get("slug")
+        .filter(|s| !s.is_empty())
+        .ok_or(Reject::BadRequest)?;
     let s = ctx.session().ok_or(Reject::Login)?;
     let nums = nums(ctx.bindings(), &s.user.id, slug).await?;
-    Ok(Favorites { slug: slug.to_string(), nums })
+    Ok(Favorites {
+        slug: slug.to_string(),
+        nums,
+    })
 }
