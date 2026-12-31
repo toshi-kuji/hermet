@@ -1,5 +1,5 @@
 {
- "sqlite": "3.55.0",
+ "sqlite": "3.54.1",
  "cases": [
   {
    "name": "a column added later",
