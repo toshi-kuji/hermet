@@ -463,12 +463,11 @@ fn assets_rule(out: &Path, public: &Path) -> Result<(), String> {
 }
 
 /// Takes out of every HTML file under `out` unused scripts ([`hermet_syntax::ScriptsList`]) and unused scoped
-/// stylesheets ([`hermet_syntax::StylesList`]) in a single directory walk and read/write pass. A file that is not
-/// UTF-8 is left for the checks to report; unchanged files are not rewritten.
+/// stylesheets ([`hermet_syntax::StylesList`]) in a single directory walk, HTML scan, and read/write pass. A file
+/// that is not UTF-8 is left for the checks to report; unchanged files are not rewritten.
 fn drop_unused_scripts_and_styles(out: &Path, scripts_list: Option<&str>, styles_list: Option<&str>) -> Result<(), String> {
-    let scripts = scripts_list.filter(|s| !s.is_empty()).map(hermet_syntax::ScriptsList::read);
-    let styles = styles_list.filter(|s| !s.is_empty()).map(hermet_syntax::StylesList::read);
-    if scripts.is_none() && styles.is_none() {
+    let pruner = hermet_syntax::PagePruner::read(scripts_list, styles_list);
+    if pruner.is_empty() {
         return Ok(());
     }
     // What walk refuses (a symbolic link) is reported by the checks that follow, with their step
@@ -479,10 +478,7 @@ fn drop_unused_scripts_and_styles(out: &Path, scripts_list: Option<&str>, styles
     for rel in files.iter().filter(|rel| rel.ends_with(".html")) {
         let file = out.join(rel);
         let Ok(html) = fs::read_to_string(&file) else { continue };
-        let after_scripts = scripts.as_ref().and_then(|listed| listed.drop_unused(rel, &html));
-        let current = after_scripts.as_deref().unwrap_or(&html);
-        let after_styles = styles.as_ref().and_then(|listed| listed.drop_unused(current));
-        if let Some(page) = after_styles.or(after_scripts) {
+        if let Some(page) = pruner.drop_unused(rel, &html) {
             fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
     }
