@@ -3,7 +3,7 @@ name = "hermet-languages-checks"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for tests/local.py: the cache and the purges of a page in languages, from a form and from a queue's consumer (Issue #302). Not a sample"
+description = "Test site for tests/local.mjs: the cache and the purges of a page in languages, from a form and from a queue's consumer (Issue #302). Not a sample"
 
 [lib]
 crate-type = ["cdylib"]

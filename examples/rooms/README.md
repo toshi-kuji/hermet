@@ -14,7 +14,7 @@ Nothing a visitor types is stored or shown to others: a visitor sends one of fiv
 | `src/lib.rs` | The entries of the Worker (the Gate and the Shared Renderer), and Hermet's two Durable Object classes for the routes: `hermet::websocket_classes!(manifest::app());` |
 | `src/components/room.html` | The Client Island `<x-room>`: it opens the connection from the page, shows what arrives, and sends a word when a button is pressed |
 | `src/pages/` | The home page and a room's page. Their HTML is shared and cached; nothing that is said in a room is in it |
-| `tests/local.py` | The handshake, the rooms and the form on `hermet dev`, with a WebSocket client on a plain socket |
+| `tests/local.mjs` | The handshake, the rooms and the form on `hermet dev`, with a WebSocket client on a plain socket |
 | `tests/browser.cjs` | The same site in Chromium: two windows on one room, one on another, and keyboard focus and scrolling on the message log |
 
 ## What happens
@@ -62,7 +62,7 @@ A new connection starts a new message count and uses another handshake.
 cargo test --locked -p hermet-rooms      # the room names, the messages as JSON, the words a room keeps (3 tests)
 hermet build
 hermet dev --no-build                    # http://127.0.0.1:8787 : open a room in two windows
-sh ../../scripts/with-hermet-dev.sh 8807 / default python3 tests/local.py                          # 29 checks
+sh ../../scripts/with-hermet-dev.sh 8807 / default node tests/local.mjs                             # 29 checks
 sh ../../scripts/with-hermet-dev.sh 8807 / default node tests/browser.cjs http://127.0.0.1:8807    # 27 checks, needs Playwright
 ```
 

@@ -3,14 +3,14 @@
 //!
 //! The code is one, with `hermet::websocket_classes!(…)` written once. `cloudflare.rs` has five modes: one per state
 //! of the routes (on, stopped with the data kept, data deleted, nothing said), and one without the routes that has
-//! the record of each user's revocations (`Worker::revocation_record`). `tests/modes.py` builds each and looks at
-//! what the build says and what the Worker exports; `tests/record.py` revokes users where the Worker has the record
-//! (with the routes and without them) and where it has none, and looks at the marker in the session store; `tests/rooms.py` connects to the rooms of the first two routes below, on
+//! the record of each user's revocations (`Worker::revocation_record`). `tests/modes.mjs` builds each and looks at
+//! what the build says and what the Worker exports; `tests/record.mjs` revokes users where the Worker has the record
+//! (with the routes and without them) and where it has none, and looks at the marker in the session store; `tests/rooms.mjs` connects to the rooms of the first two routes below, on
 //! `hermet dev`; `tests/members.py` logs in and connects to the route for members, and ends the session, revokes the
 //! user and takes the user out of a room while connected; `tests/logout.cjs` opens the logout form's two pages in a
 //! browser.
 //!
-//! `tests/modes.py` also builds the code in three other shapes, chosen by the environment variable `WEBSOCKET_CHECKS`
+//! `tests/modes.mjs` also builds the code in three other shapes, chosen by the environment variable `WEBSOCKET_CHECKS`
 //! (`build.rs` turns it into `cfg(checks = "…")`): `no-routes` (the manifest registers no route),
 //! `same-constant-twice` (one constant is registered at two places) and `same-id-twice` (two constants with one ID are
 //! registered).

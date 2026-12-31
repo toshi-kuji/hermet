@@ -1,5 +1,5 @@
 // The rooms sample in a browser: the Client Island opens the connection and shows what arrives. Needs Playwright.
-// Usage (in examples/rooms, with hermet dev running, after tests/local.py or on its own):
+// Usage (in examples/rooms, with hermet dev running, after tests/local.mjs or on its own):
 //   node tests/browser.cjs http://127.0.0.1:8807
 //
 //  1. Two windows on one room connect, under the page's policy (connect-src 'self'): no error in the console
@@ -14,7 +14,7 @@
 const { chromium } = require("playwright");
 
 const base = (process.argv[2] || "http://127.0.0.1:8807").replace(/\/$/, "");
-// Rooms of this run, so that the test finds them empty after tests/local.py or a run before
+// Rooms of this run, so that the test finds them empty after tests/local.mjs or a run before
 const run = Date.now().toString(36);
 const ROOM = `browser-${run}`;
 const OTHER = `other-${run}`;

@@ -3,7 +3,7 @@ name = "hermet-websocket-checks"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for tests/modes.py, tests/rooms.py and tests/members.py: the WebSocket routes, and what each state of Worker::websockets puts into the built Worker. Not a sample"
+description = "Test site for tests/modes.mjs, tests/rooms.mjs and tests/members.py: the WebSocket routes, and what each state of Worker::websockets puts into the built Worker. Not a sample"
 
 [lib]
 crate-type = ["cdylib"]
