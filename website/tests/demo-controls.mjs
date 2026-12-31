@@ -11,11 +11,11 @@
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
-//   sh ../scripts/with-hermet-dev.sh 8787 / default node tests/demo-controls.cjs http://127.0.0.1:8787
-const { chromium } = require("playwright");
+//   sh ../scripts/with-hermet-dev.sh 8787 / default node tests/demo-controls.mjs http://127.0.0.1:8787
+import { chromium } from "../../scripts/playwright.mjs";
 
 const base = process.argv[2];
-if (!base) { console.error("usage: node tests/demo-controls.cjs <base URL>"); process.exit(2); }
+if (!base) { console.error("usage: node tests/demo-controls.mjs <base URL>"); process.exit(2); }
 
 let failed = 0;
 const check = (name, ok, detail) => {

@@ -11,12 +11,12 @@
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
-//   sh ../scripts/with-hermet-dev.sh 8787 / default node tests/lazy-islands.cjs http://127.0.0.1:8787
+//   sh ../scripts/with-hermet-dev.sh 8787 / default node tests/lazy-islands.mjs http://127.0.0.1:8787
 // Set BROWSER=firefox or BROWSER=webkit to run in Firefox or WebKit instead of Chromium.
-const playwright = require("playwright");
+import * as playwright from "../../scripts/playwright.mjs";
 
 const base = process.argv[2];
-if (!base) { console.error("usage: node tests/lazy-islands.cjs <base URL>"); process.exit(2); }
+if (!base) { console.error("usage: node tests/lazy-islands.mjs <base URL>"); process.exit(2); }
 
 const browserName = process.env.BROWSER || "chromium";
 const browserType = playwright[browserName];

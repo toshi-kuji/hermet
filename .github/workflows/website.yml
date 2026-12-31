@@ -44,6 +44,7 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "scripts/playwright.mjs"
       - "scripts/with-hermet-dev.sh"
       - ".github/workflows/website.yml"
       - ".github/actions/hermet-tools/**"
@@ -56,6 +57,7 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "scripts/playwright.mjs"
       - "scripts/with-hermet-dev.sh"
       - ".github/workflows/website.yml"
       - ".github/actions/hermet-tools/**"
@@ -187,56 +189,56 @@ jobs:
         run: cargo test --locked --lib
       - name: Book contents, navigation, languages and page URLs
         working-directory: website
-        run: node tests/book.cjs
-      - name: Languages of the pages outside the book, and the links between them (tests/languages.cjs)
+        run: node tests/book.mjs
+      - name: Languages of the pages outside the book, and the links between them (tests/languages.mjs)
         working-directory: website
-        run: node tests/languages.cjs
-      - name: Web app manifest of the book, its icons and the pages that link to it (tests/book-app.cjs)
+        run: node tests/languages.mjs
+      - name: Web app manifest of the book, its icons and the pages that link to it (tests/book-app.mjs)
         working-directory: website
-        run: node tests/book-app.cjs
+        run: node tests/book-app.mjs
       - name: Build and serve the Beginner’s Book practice sites (Section 2-7 and Chapter 33)
         if: github.event_name == 'pull_request' || github.event_name == 'push' || github.ref != 'refs/heads/main'
         env:
           # Reuse the dependencies just built for the website.
           CARGO_TARGET_DIR: ${{ github.workspace }}/website/target
         run: bash website/tests/book-practice.sh
-      - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.cjs)
+      - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.mjs)
         working-directory: website
-        run: node tests/island-scripts.cjs
-      - name: Stylesheet links, integrity and Book CSS isolation on prerendered pages (tests/stylesheets.cjs)
+        run: node tests/island-scripts.mjs
+      - name: Stylesheet links, integrity and Book CSS isolation on prerendered pages (tests/stylesheets.mjs)
         working-directory: website
-        run: node tests/stylesheets.cjs
+        run: node tests/stylesheets.mjs
       - name: Playwright and Chromium
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Lazy Client Island loading in Chromium (tests/lazy-islands.cjs)
+      - name: Lazy Client Island loading in Chromium (tests/lazy-islands.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/lazy-islands.cjs http://127.0.0.1:8787
-      - name: Demo playback labels and timeline role in Chromium (tests/demo-controls.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/lazy-islands.mjs http://127.0.0.1:8787
+      - name: Demo playback labels and timeline role in Chromium (tests/demo-controls.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/demo-controls.cjs http://127.0.0.1:8787
-      - name: Skip links and keyboard navigation in Chromium (tests/skip-links.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/demo-controls.mjs http://127.0.0.1:8787
+      - name: Skip links and keyboard navigation in Chromium (tests/skip-links.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/skip-links.cjs http://127.0.0.1:8787
-      - name: CodeCheck contrast and active-step semantics in Chromium (tests/code-check-a11y.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/skip-links.mjs http://127.0.0.1:8787
+      - name: CodeCheck contrast and active-step semantics in Chromium (tests/code-check-a11y.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/code-check-a11y.cjs http://127.0.0.1:8787
-      - name: Code copy and overflow batching in Chromium (tests/code-copy.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/code-check-a11y.mjs http://127.0.0.1:8787
+      - name: Code copy and overflow batching in Chromium (tests/code-copy.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/code-copy.cjs http://127.0.0.1:8787
-      - name: Contrast tokens in Chromium (tests/contrast.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/code-copy.mjs http://127.0.0.1:8787
+      - name: Contrast tokens in Chromium (tests/contrast.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/contrast.cjs http://127.0.0.1:8787
-      - name: Guide search live region and keyboard focus in Chromium (tests/guide-search.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/contrast.mjs http://127.0.0.1:8787
+      - name: Guide search live region and keyboard focus in Chromium (tests/guide-search.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/guide-search.cjs http://127.0.0.1:8787
-      - name: WCAG 1.4.12 text spacing in Chromium (tests/text-spacing.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/guide-search.mjs http://127.0.0.1:8787
+      - name: WCAG 1.4.12 text spacing in Chromium (tests/text-spacing.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/text-spacing.cjs http://127.0.0.1:8787
-      - name: WCAG 2.5.8 book cover route link targets in Chromium (tests/book-route-targets.cjs)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/text-spacing.mjs http://127.0.0.1:8787
+      - name: WCAG 2.5.8 book cover route link targets in Chromium (tests/book-route-targets.mjs)
         working-directory: website
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/book-route-targets.cjs http://127.0.0.1:8787
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/book-route-targets.mjs http://127.0.0.1:8787
       # .hermet/public starts with a dot, which upload-artifact leaves out unless told otherwise
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

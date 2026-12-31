@@ -70,7 +70,7 @@ impl Lang {
 }
 
 /// The pages that are in Japanese too. The chapters of the guide are not here: each is in both languages (`pages::guide`).
-/// `tests/languages.cjs` compares the links of the built pages with the files that were written.
+/// `tests/languages.mjs` compares the links of the built pages with the files that were written.
 const TRANSLATED: &[&str] = &["/", "/guide", "/faq", "/security", "/book/"];
 
 pub fn app() -> App<Lang> {

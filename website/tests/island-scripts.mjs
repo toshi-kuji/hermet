@@ -9,10 +9,10 @@
 // Exits with status 1 if any check fails.
 //
 // Usage, in website/ after hermet build:
-//   node tests/island-scripts.cjs
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
+//   node tests/island-scripts.mjs
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
 const publicDir = path.resolve(process.argv[2] || ".hermet/public");
 const assetsDir = path.join(publicDir, "assets");
