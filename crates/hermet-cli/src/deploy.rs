@@ -400,6 +400,20 @@ fn artifacts(
     // Public files: with [assets], check the whole public directory and build the list to send
     let public_dir = dir.join(PUBLIC_DIR);
     let public = if me.has_assets() {
+        // Said before the check, which would find each URL of the other place. The file is not among the ones that are
+        // passed on for --no-build: without it, the check and the build record tell
+        let built_for = fs::read_to_string(dir.join(hermet_build::PUBLIC_BASE_PATH)).ok();
+        if let Some(other) = built_for.filter(|other| no_build && *other != me.base_path) {
+            println!(
+                "Failed: the build in place is for the base path {other}, and {} has {}. {stopped}",
+                me.label(),
+                match me.base_path.as_str() {
+                    "" => "none",
+                    base => base,
+                }
+            );
+            return Ok(None);
+        }
         let problems = prerender::diagnose_public(&public_dir, &me.base_path);
         if !problems.is_empty() {
             for d in &problems {

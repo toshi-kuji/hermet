@@ -1187,7 +1187,9 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy_with(&plain, None, &["--no-build"], &mock);
     assert!(
-        !ok && out.contains("No Cloudflare API was called") && mock.routes().is_empty(),
+        !ok && out.contains("the build in place is for the base path /blog")
+            && out.contains("has /products/blog. Nothing was written to Cloudflare")
+            && mock.routes().is_empty(),
         "{out}"
     );
     let _ = fs::remove_dir_all(&base);

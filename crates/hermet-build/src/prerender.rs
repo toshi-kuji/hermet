@@ -1221,7 +1221,7 @@ fn rules_outside(headers: &str, base: &str) -> Vec<String> {
                 && !start.starts_with(&site)
                 && (start == url.as_str() || !site.starts_with(start))
         })
-        .map(|url| format!("the _headers rule {url} matches no URL of the site, which is served under {site} (Config::base_path). Write {base}{url}: the rules of _headers have the base path, and an assembly gets it in {BASE_PATH_ENV}"))
+        .map(|url| format!("the _headers rule {url} matches no URL of the site, which is served under {site} (Config::base_path). Write {base}{url}: the rules of _headers have the base path, and an assembly gets it in {BASE_PATH_ENV}. Where nothing of the site's own wrote it, the files are of a build for another base path: build again"))
         .collect()
 }
 
