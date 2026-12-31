@@ -9,7 +9,7 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     // public_origin(): every page names its canonical URL, and static generation writes sitemap.xml with the pages of
-    // the folder (tests/markdown.cjs asks for both). The host is a name for this check; the sample is not deployed
+    // the folder (tests/markdown.mjs asks for both). The host is a name for this check; the sample is not deployed
     Ok(Config::new()
         .build(Build::prerender())
         .public_origin("https://markdown.example")

@@ -31,15 +31,15 @@
 //   8. With css = "external", the CSS of a folder is a file of its own, linked with its integrity, under the policy
 //      the site had
 //
-// Usage (in examples/markdown): node tests/markdown.cjs
-const { spawnSync } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+// Usage (in examples/markdown): node tests/markdown.mjs
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const pub = path.join(root, ".hermet/public");
 const content = path.join(root, "content/docs");
-const crypto = require("crypto");
 let failed = 0;
 const check = (name, ok, detail) => {
   if (!ok) failed++;

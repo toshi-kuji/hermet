@@ -136,7 +136,7 @@ author's text and the reasons; the editor reads the submission and decides wheth
   job, every minute, does it. Approving a published post again purges again; an ID that names no post purges nothing (a purge counts against a limit).
 
 Checked against `hermet dev` with local storage (`sh tests/local.sh`): `tests/posting.mjs` 25 checks and
-`tests/publishing.mjs` 40 (2026-12-31), `tests/posting-browser.cjs` 9 in Chromium (JS off and on; 2026-11-29), all passed. `hermet dev`
+`tests/publishing.mjs` 40 (2026-12-31), `tests/posting-browser.mjs` 9 in Chromium (JS off and on; 2026-11-29), all passed. `hermet dev`
 keeps a local stand-in for the Shared Renderer's cache and purge, so the checks of a HIT and of the purge run locally too (until
 2026-11-28 the local run was `wrangler dev`, which has neither, and they were passed over). Cloudflare's own cache and
 purge were seen on a deployed Worker (the second Worker, d3b4d57 and 79880f4, the same checks):
@@ -176,17 +176,17 @@ The checks that only read run on a deployed site (they log in, and write nothing
 
 ```sh
 node tests/reading.mjs <base URL>      # pages, search API, CSV (logs in as the demo users)
-node tests/browser.cjs <base URL>     # Chromium (Playwright): the search Island, the CSV download, JS off
+node tests/browser.mjs <base URL>     # Chromium (Playwright): the search Island, the CSV download, JS off
 ```
 
 The checks that write (posts, articles) run against `hermet dev` with local storage, so nothing of them
 reaches a deployed site's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
 workerd (downloaded once), with local D1 and KV and a local stand-in for the Shared Renderer's cache and purge. (The checks
-themselves run on Node.js, `tests/posting-browser.cjs` with Playwright too.) The editor's name is a
+themselves run on Node.js, `tests/posting-browser.mjs` with Playwright too.) The editor's name is a
 local value in `.dev.vars` (the script writes it; it is not committed):
 
 ```sh
-sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/posting.mjs, tests/publishing.mjs, tests/posting-browser.cjs
+sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/posting.mjs, tests/publishing.mjs, tests/posting-browser.mjs
 ```
 
 The local publishing checks use `hermet dev d1` to fill the queue to 500 unpublished posts. They check the
@@ -217,7 +217,7 @@ hermet build                                                       # back to the
 CI runs the first two of the writing checks and `tests/only-for.mjs` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job `samples`).
 
 Checked on [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev) (2026-11-28, after d3b4d57 was deployed, the build with one
-database; `tests/reading.mjs` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
+database; `tests/reading.mjs` 42 checks, `tests/browser.mjs` 13, all passed; first after 36f8bd3). The
 posting pages were not in that build (`/posts/new` was 404, for GET and for POST); the default build includes them
 (see stage 2 above), and these two read-only scripts do not open them. The pages do carry the posting form's
 13 lines of `global.css` (854 bytes a page; the build takes `global.css` whatever the mode): they came in with the

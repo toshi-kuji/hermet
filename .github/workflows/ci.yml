@@ -5,10 +5,10 @@
 # - Static generation sample with the render program in the site's own package (examples/prerender-worker): generates one page
 #   natively with hermet build, serves it with hermet dev, and checks it (plan 5.8, 6.1)
 # - Pages from folders of Markdown (examples/markdown, App::markdown; Issues #301, #347 and #350): hermet build generates them, and
-#   tests/markdown.cjs checks the pages, their links, the sitemap, the Worker's Wasm, and the files that stop the build;
-#   tests/browser.cjs opens them in Chromium (the CSS of a layout.html, the Client Island in it, and its own <script>)
+#   tests/markdown.mjs checks the pages, their links, the sitemap, the Worker's Wasm, and the files that stop the build;
+#   tests/browser.mjs opens them in Chromium (the CSS of a layout.html, the Client Island in it, and its own <script>)
 # - Static generation sample (examples/guide): render unit tests, hermet build (static generation; body converted with fhl),
-#   through hermet-check-public (plan 5.8, 6.1), then served by hermet dev and asked for (tests/dev.cjs; Node.js runs that
+#   through hermet-check-public (plan 5.8, 6.1), then served by hermet dev and asked for (tests/dev.mjs; Node.js runs that
 #   script only). Deploys are in deploy-guide.yml (manual runs)
 #
 # The jobs (2026-12-06): `test` (cargo test and the differential tests), `guide`, and five that were one job until then,
@@ -242,8 +242,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      - name: The generated guide on hermet dev (tests/dev.cjs)
-        run: sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.cjs http://127.0.0.1:8786
+      - name: The generated guide on hermet dev (tests/dev.mjs)
+        run: sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.mjs http://127.0.0.1:8786
 
   samples:
     name: Samples in a running Worker, on hermet dev (shop, law, the forms, the knowledge base, languages; macro and build checks)
@@ -319,26 +319,26 @@ jobs:
           # for before the data is there would stay in the Shared Renderer's cache stand-in
           sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node tests/islands.cjs http://127.0.0.1:8789 && node ../../scripts/check-sample-limits.mjs'
       # The read and write boundary of a shared-data KV (App::shared_kv; 2026-11-27), in the test site
-      # examples/shared-kv-checks, on hermet dev (workerd alone; 2026-11-29): tests/shared-kv.cjs starts and stops hermet dev
+      # examples/shared-kv-checks, on hermet dev (workerd alone; 2026-11-29): tests/shared-kv.mjs starts and stops hermet dev
       # itself, seeds local KV with hermet dev kv and runs the scheduled job with hermet dev cron. The two orders of
       # declaring the session KV as shared data must stop the manifest, so hermet build stops on them (Issue #398).
       # The same run holds one check that is not about the KV, since it needs a Gate, a form and a Server Island in a
       # running Worker: the login page with App::guest_redirect("/login/") gets no login link, from the page and from its form's 422
-      - name: Shared KV - read-only from Shared, refused in the Gate, written by the scheduled job (tests/shared-kv.cjs)
+      - name: Shared KV - read-only from Shared, refused in the Gate, written by the scheduled job (tests/shared-kv.mjs)
         working-directory: examples/shared-kv-checks
-        run: node tests/shared-kv.cjs
+        run: node tests/shared-kv.mjs
       # Pages kept across deploys (Page::keep_across_deploys; Issues #165 and #222), in the test site examples/keep-checks
       # on hermet dev: each cached response is a MISS and then a HIT under the key the Gate names for it (the Shared Renderer
       # refuses a call under any other), the kept page with Server Islands is cached with its placeholders and the Gate
-      # fills them, and Purge::Page removes the kept page and nothing else (tests/local.cjs). What a deploy does to each
-      # is seen on Cloudflare only (tests/deploys.cjs, run by hand with a token). tests/versions.mjs runs the build as two
+      # fills them, and Purge::Page removes the kept page and nothing else (tests/local.mjs). What a deploy does to each
+      # is seen on Cloudflare only (tests/deploys.mjs, run by hand with a token). tests/versions.mjs runs the build as two
       # versions at once in workerd: a Gate that reaches the Shared Renderer of the other version still answers (Issue #673)
-      - name: Kept pages - cached under the key the Gate names, purged by Purge::Page; two versions at once (tests/local.cjs, tests/versions.mjs)
+      - name: Kept pages - cached under the key the Gate names, purged by Purge::Page; two versions at once (tests/local.mjs, tests/versions.mjs)
         working-directory: examples/keep-checks
         run: |
-          node tests/cleanup.cjs
+          node tests/cleanup.mjs
           hermet build
-          sh ../../scripts/with-hermet-dev.sh 8795 /fixed default node tests/local.cjs http://127.0.0.1:8795
+          sh ../../scripts/with-hermet-dev.sh 8795 /fixed default node tests/local.mjs http://127.0.0.1:8795
           node tests/versions.mjs
       # The status demo (examples/status): its tests on a saved copy of the status JSON, and the build (the Worker and the
       # help pages rendered natively). No Worker is run here: the demo is checked on Cloudflare (deploy-status.yml, mode check)
@@ -440,12 +440,12 @@ jobs:
           hermet build
           node tests/verify.mjs
           node tests/dev.mjs
-      # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
+      # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.mjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind
-      - name: Smallest form site - hermet dev builds and serves a change (tests/watch.cjs)
+      - name: Smallest form site - hermet dev builds and serves a change (tests/watch.mjs)
         working-directory: examples/min-form
-        run: node tests/watch.cjs
+        run: node tests/watch.mjs
       # The same with a new version that cannot start: a migration file that fails is added to the shop while hermet dev
       # runs. Nothing is served and hermet dev says so; the file made right is built, migrated and served
       - name: Shop - hermet dev, a rebuild whose new version cannot start (tests/watch-migration.cjs)
@@ -455,7 +455,7 @@ jobs:
       # that write (posting, review and publishing) run here against hermet dev with local storage (tests/local.sh;
       # nothing reaches Cloudflare): workerd alone, no Node.js and no Wrangler, with local stand-ins for D1, KV and the
       # Shared Renderer's cache and purge, so the checks of a cached page and of the purge run here too. hermet dev downloads the
-      # pinned workerd once (SHA-256 checked). The checks that only read (tests/reading.mjs, tests/browser.cjs) run on the deployed demo
+      # pinned workerd once (SHA-256 checked). The checks that only read (tests/reading.mjs, tests/browser.mjs) run on the deployed demo
       - name: Knowledge base - tests, hermet build, and posting, review and publishing in a running Worker (hermet dev, local storage)
         working-directory: examples/knowledge-base
         run: |
@@ -601,37 +601,37 @@ jobs:
       # (load="hover"), when its element comes on screen (load="visible") or a media query matches (load="media …"),
       # and JS only on the pages that have its element (for="x-…": rendered on request, generated at
       # build time, from a Server Island), under the policy every site has (hashes only, Trusted Types).
-      - name: Client loading - a library loaded with import(), JS loaded later (hover, visible, media), JS only where its element is, in Chromium (tests/loading.cjs)
+      - name: Client loading - a library loaded with import(), JS loaded later (hover, visible, media), JS only where its element is, in Chromium (tests/loading.mjs)
         working-directory: examples/client-loading
         run: |
           hermet build
           hermet-check-public
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.cjs http://127.0.0.1:8793
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.mjs http://127.0.0.1:8793
       # Footnotes in a converted page (examples/guide, content/guide/sample/footnotes.md), in Chromium against hermet dev:
       # the Markdown is converted by fhl and given to the template through hermet::built_html, after Hermet adds the c-
       # prefix to the ids and their links (hermet::rewrite_content_anchors) and the render program writes two numeric
       # character references as characters. Each number in the text leads to its note, and the arrow after the note
       # leads back. The links to headings in Japanese, with an emoji and in Devanagari lead to those headings, written
       # inside the page (#c-…) and with the page's path (/…/#c-%E…) (Issue #217)
-      - name: Guide - footnotes and links to headings of a page converted by fhl (tests/footnotes.cjs)
+      - name: Guide - footnotes and links to headings of a page converted by fhl (tests/footnotes.mjs)
         working-directory: examples/guide
         run: |
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8799 / default node tests/footnotes.cjs http://127.0.0.1:8799
-      - name: Guide - the Service Worker asks the network first (tests/offline.cjs)
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8799 / default node tests/footnotes.mjs http://127.0.0.1:8799
+      - name: Guide - the Service Worker asks the network first (tests/offline.mjs)
         working-directory: examples/guide
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.mjs
       # The pages of folders of Markdown (examples/markdown; Issues #347 and #350), in Chromium against hermet dev, under
       # the policy each page is served with: on the pages of the folder with a layout.html, the <style> of the layout and
       # the folder's style.css apply, the Client Island whose element the layout holds (src/components/menu.html)
       # runs (its button hides and shows the navigation), and the JS of the layout's own <script> runs from its file
       # (/assets/hermet/markdown.<hash>.js). The pages of the other folders and the page that is not from Markdown load
       # no script, and their policy stops that file. No page raises an error
-      - name: Markdown - the CSS and the JS of a layout.html and a Client Island in it, in Chromium (tests/browser.cjs)
+      - name: Markdown - the CSS and the JS of a layout.html and a Client Island in it, in Chromium (tests/browser.mjs)
         working-directory: examples/markdown
         run: |
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8809 / default node tests/browser.cjs http://127.0.0.1:8809
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8809 / default node tests/browser.mjs http://127.0.0.1:8809
       # The site `hermet new . --template todo` writes (Issue #415), made here in a folder of its own and built with
       # nothing changed, in Chromium against hermet dev, under the policy its page is served with: a task that is typed
       # is added to the list as text, a task is marked done by its checkbox and struck through by the component's CSS,
@@ -649,11 +649,11 @@ jobs:
       # hermet dev: a block in the <head> of a generated page, one in a page whose load exists only at build time, and
       # two in a page the Worker renders. JSON.parse of each gives the value the page wrote (one has "</script>" in a
       # name), nothing of a block is shown as text, and the browser reports no error under the page's policy
-      - name: Static generation sample - structured data as JSON-LD, generated and rendered by the Worker (tests/json-ld.cjs)
+      - name: Static generation sample - structured data as JSON-LD, generated and rendered by the Worker (tests/json-ld.mjs)
         working-directory: examples/prerender-worker
         run: |
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8798 /on-request default node tests/json-ld.cjs http://127.0.0.1:8798
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8798 /on-request default node tests/json-ld.mjs http://127.0.0.1:8798
       # The site's Service Worker (examples/offline, Issue #39), in Chromium against hermet dev, which the test starts
       # itself: it makes twelve deploys by editing the site's files and puts them back. Generated pages open offline with
       # their font, images and a Client Island loaded later; a version whose files are not all of it is not installed;
@@ -661,16 +661,16 @@ jobs:
       # its layout.html offline (Issue #350: loaded with the page, or later with a module of the site, beside the site's
       # own loader), across deploys that change and remove them; another scope and ServiceWorker::removed() remove the
       # earlier registration
-      - name: Offline - the site's Service Worker in Chromium, across twelve deploys (tests/offline.cjs)
+      - name: Offline - the site's Service Worker in Chromium, across twelve deploys (tests/offline.mjs)
         working-directory: examples/offline
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.mjs
       # A render package of its own with JavaScript (examples/search, Issue #125), in Chromium against hermet dev, which
       # the test starts itself: the search box (a Client Island of the render package) and the search index (a module
       # the render program makes) are written with the pages; the search works online and offline; after a note is
       # added and the site is built again, the new index is found, offline too
-      - name: Search - a Client Island and a built module from a render package, online and offline (tests/search.cjs)
+      - name: Search - a Client Island and a built module from a render package, online and offline (tests/search.mjs)
         working-directory: examples/search
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/search.cjs
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/search.mjs
       - name: Check the dev email subject in the log and the saved message
         run: node crates/hermet-cli/tests/email.mjs
       - name: Check the message that hermet dev email hands to a site
@@ -679,41 +679,41 @@ jobs:
       # whole flow against hermet dev (tests/local.mjs): the code read from the email kept as a file, the session, a
       # code used once, the counts of wrong codes and of codes per address, that the database holds no code, and that
       # the scheduled run (hermet dev cron) removes a request that expired and keeps one that is open.
-      # Then in Chromium (tests/next.cjs): a guest sent to the login page from a members-only page is back on that
+      # Then in Chromium (tests/next.mjs): a guest sent to the login page from a members-only page is back on that
       # page after logging in, also when the first form was shown again (422).
       # Mode local: a sender that exists nowhere and local storage; nothing is sent
-      - name: Login - tests, hermet build, and the flow with a code sent by email in a running Worker (tests/local.mjs, tests/next.cjs)
+      - name: Login - tests, hermet build, and the flow with a code sent by email in a running Worker (tests/local.mjs, tests/next.mjs)
         working-directory: examples/login
         run: |
           HERMET_MODE=local cargo test --locked -p hermet-login
           hermet build --mode local
           hermet-check-public
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'node tests/local.mjs && node tests/next.cjs http://127.0.0.1:8801'
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'node tests/local.mjs && node tests/next.mjs http://127.0.0.1:8801'
       # Rooms on a WebSocket route (examples/rooms): the room names and the messages as JSON, the build, and the site
       # against hermet dev, which runs Hermet's two classes for the routes in the same local Worker. With a WebSocket
       # client on a plain socket (tests/local.mjs): the handshake and what the Gate refuses, a word that reaches the
       # room and no other room, a message that is not of the route's type, the form whose handler sends to a room,
-      # and what a room keeps for a visitor who comes later. Then in Chromium (tests/browser.cjs): the Client Island
+      # and what a room keeps for a visitor who comes later. Then in Chromium (tests/browser.mjs): the Client Island
       # connects under the page's policy (connect-src 'self'), two windows on one room see each other's words and a
       # window on another room sees none, a connection that ends is opened again, and the message log can be focused
       # and scrolled with the keyboard and keeps its scroll position while scrolled up. Nothing reaches Cloudflare
-      - name: Rooms - tests, hermet build, and a WebSocket route in a running Worker and in Chromium (tests/local.mjs, tests/browser.cjs)
+      - name: Rooms - tests, hermet build, and a WebSocket route in a running Worker and in Chromium (tests/local.mjs, tests/browser.mjs)
         working-directory: examples/rooms
         run: |
           cargo test --locked -p hermet-rooms
           hermet build
           hermet-check-public
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8807 / default sh -c 'node tests/local.mjs && node tests/browser.cjs http://127.0.0.1:8807'
-      # The logout form of the test site examples/websocket-checks, in Chromium (tests/logout.cjs): a logout that
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8807 / default sh -c 'node tests/local.mjs && node tests/browser.mjs http://127.0.0.1:8807'
+      # The logout form of the test site examples/websocket-checks, in Chromium (tests/logout.mjs): a logout that
       # could not be confirmed leaves the browser on the site's page that says so, with the cookie kept, and the
       # button on that page sends the logout again. With a marker that cannot be written, and with an ID the session
       # KV does not show at a record that keeps no more such ends (hermet's `test-faults` feature). Nothing reaches
       # Cloudflare
-      - name: WebSocket routes - a logout that could not be confirmed, as a visitor sees it (tests/logout.cjs)
+      - name: WebSocket routes - a logout that could not be confirmed, as a visitor sees it (tests/logout.mjs)
         working-directory: examples/websocket-checks
         run: |
           hermet build --mode default
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8805 /classes default node tests/logout.cjs http://127.0.0.1:8805
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8805 /classes default node tests/logout.mjs http://127.0.0.1:8805
       # Keyboard skip links across the multi-page samples (scripts/check-skip-links.mjs): hidden until Tab,
       # visible and unobscured on first Tab, Enter moves focus to #main-content, and the next Tab bypasses header/nav
       - name: Shop - skip links in Chromium (scripts/check-skip-links.mjs)
@@ -768,7 +768,7 @@ jobs:
       # `hermet dev --no-build`. hermet is on PATH (hermet-tools)
       - name: Static generation sample (examples/prerender-worker) - generate one page natively, serve it, and check it
         working-directory: examples/prerender-worker
-        run: node tests/prerender.cjs
+        run: node tests/prerender.mjs
       # Pages from folders of Markdown (App::markdown; Issues #301, #347 and #350): hermet build generates a page for each
       # file of the three folders of content/: Markdown alone with the standard page (hermet::markdown::page), the
       # standard page with a layout.html and a style.css, and a page function of the site's own. The script checks the
@@ -784,9 +784,9 @@ jobs:
       # on that folder's pages alone. The <script> of a layout.html is the JS of that folder's pages (a file under
       # /assets/hermet/, allowed by their policy alone; the policy of every other page is as it was). Then a folder of more than 100 pages (the limit of _headers rules), and
       # css = "external" (the CSS of a folder is a file)
-      - name: Pages from a folder of Markdown (examples/markdown/tests/markdown.cjs)
+      - name: Pages from a folder of Markdown (examples/markdown/tests/markdown.mjs)
         working-directory: examples/markdown
-        run: node tests/markdown.cjs
+        run: node tests/markdown.mjs
       # A page generated at build time is not in the Worker (Page::prerender_each on wasm32 keeps neither its load nor its list
       # of URLs; Page::prerender, which has no list, keeps no load). Each page's text is in the generated HTML, and must
       # not be in the Wasm of the same build: the note (prerender_each), the about page (prerender), the page in a

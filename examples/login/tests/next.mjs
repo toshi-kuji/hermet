@@ -1,18 +1,18 @@
 // The page to go back to (`next`), carried through the login pages by a browser. Needs Playwright.
 // Usage (in examples/login, with hermet dev --mode local running, after tests/local.mjs or on its own):
-//   node tests/next.cjs http://127.0.0.1:8801
+//   node tests/next.mjs http://127.0.0.1:8801
 //
 // tests/local.mjs posts `next` itself. Here the browser does what a visitor does:
 //  1. A guest opens a members-only page with a query and is sent to the login page, with that page in ?next=
 //  2. The login page's form has it in its hidden field
 //  3. Something that is not an address: the page shown again (422, no query in its URL) still has it
 //  4. An address, then the code from the email: the browser is back on the page the guest asked for, logged in
-const fs = require("fs");
-const path = require("path");
-const { chromium } = require("playwright");
+import fs from "node:fs";
+import path from "node:path";
+import { chromium } from "../../../scripts/playwright.mjs";
 
 const base = (process.argv[2] || "http://127.0.0.1:8801").replace(/\/$/, "");
-const MAIL = path.join(__dirname, "..", ".hermet", "dev", "local", "mail", "MAIL");
+const MAIL = path.join(import.meta.dirname, "..", ".hermet", "dev", "local", "mail", "MAIL");
 const ADDRESS = "nell@example.com";
 let ng = 0;
 function check(name, ok, extra) {

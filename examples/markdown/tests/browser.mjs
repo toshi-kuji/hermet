@@ -1,4 +1,4 @@
-// The pages of the folders of Markdown, in Chromium against hermet dev (Issues #347 and #350): what tests/markdown.cjs reads in
+// The pages of the folders of Markdown, in Chromium against hermet dev (Issues #347 and #350): what tests/markdown.mjs reads in
 // the generated files, as a browser applies it under the policy the pages are served with.
 //  - /blog/ (the standard page with a layout.html and a style.css): the <style> of layout.html styles the layout's
 //    own elements, the folder's style.css styles the page, and the Client Island whose element the layout holds
@@ -11,11 +11,11 @@
 // Exits with status 1 if a check fails.
 //
 // Usage, in examples/markdown after hermet build:
-//   sh ../../scripts/with-hermet-dev.sh 8809 / default node tests/browser.cjs http://127.0.0.1:8809
-const { chromium } = require("playwright");
+//   sh ../../scripts/with-hermet-dev.sh 8809 / default node tests/browser.mjs http://127.0.0.1:8809
+import { chromium } from "../../../scripts/playwright.mjs";
 
 const base = process.argv[2];
-if (!base) { console.error("usage: node tests/browser.cjs <base URL>"); process.exit(2); }
+if (!base) { console.error("usage: node tests/browser.mjs <base URL>"); process.exit(2); }
 
 let failed = 0;
 const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`); if (!ok) failed++; };

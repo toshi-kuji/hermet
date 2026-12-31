@@ -2,9 +2,9 @@
 # Runs the checks that write (posting, review and publishing) against this sample served by hermet dev, with local
 # storage only: nothing reaches Cloudflare, and nothing is written to the public demo. hermet dev needs neither Node.js
 # nor Wrangler: it runs the build on workerd, with local stand-ins for D1, KV and the Shared Renderer's cache and purge.
-# (The checks need Node.js; tests/posting-browser.cjs, in the default run, needs Playwright too.)
+# (The checks need Node.js; tests/posting-browser.mjs, in the default run, needs Playwright too.)
 # Usage, in examples/knowledge-base after `hermet build`:
-#   sh tests/local.sh            # tests/posting.mjs, tests/publishing.mjs, tests/posting-browser.cjs
+#   sh tests/local.sh            # tests/posting.mjs, tests/publishing.mjs, tests/posting-browser.mjs
 #   sh tests/local.sh <command>  # another command; it gets the base URL in KB_BASE and the editor's name in KB_EDITOR
 #   KB_MODE=local-checks sh tests/local.sh node tests/only-for.mjs   # the checks build (after hermet build --mode local-checks)
 # Each run starts from empty local storage with the tables and sample rows of db/migrations/DB. The editor's name is a
@@ -24,6 +24,6 @@ if [ "${KB_MODE:-default}" = default ]; then
   export KB_FRESH_BASE="$KB_BASE"
 fi
 if [ "$#" -eq 0 ]; then
-  set -- sh -c 'node tests/posting.mjs "$KB_BASE" && node tests/publishing.mjs "$KB_BASE" && node tests/posting-browser.cjs "$KB_BASE"'
+  set -- sh -c 'node tests/posting.mjs "$KB_BASE" && node tests/publishing.mjs "$KB_BASE" && node tests/posting-browser.mjs "$KB_BASE"'
 fi
 exec sh ../../scripts/with-hermet-dev.sh "$port" / "${KB_MODE:-default}" "$@"

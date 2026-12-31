@@ -7,7 +7,7 @@ use crate::components::NoteView;
 
 pub struct Doc {
     title: &'static str,
-    /// tests/offline.cjs changes this word to make a deploy with another page
+    /// tests/offline.mjs changes this word to make a deploy with another page
     edition: &'static str,
     mark: Url,
     note: Markup,

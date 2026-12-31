@@ -1,4 +1,4 @@
-//! A test site, not a sample (Issue #53): how a Client Island's JS reaches the browser, for tests/loading.cjs.
+//! A test site, not a sample (Issue #53): how a Client Island's JS reaches the browser, for tests/loading.mjs.
 //!
 //! - A library in `src/modules/` (uPlot, a chart library: one ES module file, as its authors publish it), loaded by a
 //!   Client Island with `await import("uplot")`. The policy stays as it is: scripts by hash only, and Trusted Types.

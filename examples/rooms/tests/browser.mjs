@@ -1,6 +1,6 @@
 // The rooms sample in a browser: the Client Island opens the connection and shows what arrives. Needs Playwright.
 // Usage (in examples/rooms, with hermet dev running, after tests/local.mjs or on its own):
-//   node tests/browser.cjs http://127.0.0.1:8807
+//   node tests/browser.mjs http://127.0.0.1:8807
 //
 //  1. Two windows on one room connect, under the page's policy (connect-src 'self'): no error in the console
 //  2. A word sent in one window appears in both, and not in a window on another room
@@ -11,7 +11,7 @@
 //  7. From the home page, the link leads to a room that connects
 //  8. A bell that is not rung (the site answers 503, or cannot be reached): the page says so, and no bell arrives
 //  9. The message log is keyboard focusable, named, scrollable with ArrowDown/PageDown, and preserves scroll when scrolled up
-const { chromium } = require("playwright");
+import { chromium } from "../../../scripts/playwright.mjs";
 
 const base = (process.argv[2] || "http://127.0.0.1:8807").replace(/\/$/, "");
 // Rooms of this run, so that the test finds them empty after tests/local.mjs or a run before

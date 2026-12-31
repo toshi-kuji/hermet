@@ -25,21 +25,25 @@
 // center and a data center holds more than one copy, so each URL is requested several times on both sides.
 //
 // Usage and recovery: see ../README.md. Only the main thread owns cleanup.
-const { isMainThread } = require("node:worker_threads");
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { isMainThread } from "node:worker_threads";
+import { runToEnd, request, check, sleep, failures, checkStop } from "./http.mjs";
+import { run } from "./worker.mjs";
 if (isMainThread) {
-  require("./worker.cjs").run(__filename).catch(error => {
+  try {
+    await run(import.meta.filename);
+  } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
-  });
-  return;
+  }
+  // The rest of this file is the thread's
+  process.exit();
 }
 
-const { randomBytes } = require("node:crypto");
-const fs = require("fs");
-const path = require("path");
-const { runToEnd, request, check, sleep, failures, checkStop } = require("./http.cjs");
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const hermet = process.env.HERMET || "hermet";
 const template = path.join(root, "src", "pages", "stamp.html");
 const CACHED = ["/kept", "/framed", "/timed", "/fixed", "/stamp.txt"];

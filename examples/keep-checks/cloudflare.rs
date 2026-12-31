@@ -1,4 +1,4 @@
-// The default mode is for tests/local.cjs on hermet dev.
+// The default mode is for tests/local.mjs on hermet dev.
 use hermet_config::*;
 
 pub fn site() -> Site {
@@ -19,7 +19,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
     ))
 }
 
-// tests/deploys.cjs uses a fresh name and marks every upload, including the first.
+// tests/deploys.mjs uses a fresh name and marks every upload, including the first.
 // The purge secret is set separately on the newly created Worker.
 fn check(ctx: &Ctx) -> Result<Config, ConfigError> {
     let name = format!("hermet-keep-checks-{}", ctx.require_env("KEEP_CHECK_ID")?);

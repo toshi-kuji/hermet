@@ -15,12 +15,13 @@
 //      built once, stops with the manifest's message and writes no build record. They are in a separate test
 //      site (examples/prerender-refusals), so the sample's build stays as a site's would
 //
-// Usage (in examples/prerender-worker): node tests/prerender.cjs [output JSON]
-const { spawn, spawnSync } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+// Usage (in examples/prerender-worker): node tests/prerender.mjs [output JSON]
+import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const pub = path.join(root, ".hermet/public");
 const URL_PATH = "/notes/hello/";
 const BODY_MARK = "HERMET_PRERENDER_WORKER_BODY";
@@ -86,7 +87,7 @@ const parseHeaders = (text) => {
   check("the temporary directory is removed", !fs.existsSync(path.join(root, ".hermet/prerender")));
   const js = (pageText.match(/<script type="module" src="([^"]+)" integrity="([^"]+)"/) || []);
   const jsFile = js[1] ? path.join(pub, js[1]) : "";
-  const fileHash = jsFile && fs.existsSync(jsFile) ? "sha256-" + require("crypto").createHash("sha256").update(fs.readFileSync(jsFile)).digest("base64") : "";
+  const fileHash = jsFile && fs.existsSync(jsFile) ? "sha256-" + crypto.createHash("sha256").update(fs.readFileSync(jsFile)).digest("base64") : "";
   check("the page loads the Client Island's JS from the public directory, with its hash as integrity", !!js[1] && js[1].startsWith("/assets/greet.") && fileHash === js[2], `${js[1]} ${js[2]} / file ${fileHash}`);
   const csp = (parseHeaders(fs.readFileSync(path.join(pub, "_headers"), "utf8"))[URL_PATH] || {})["content-security-policy"] || "";
   // Only that script: the sample has no Server Island placeholder, so the build puts no hermet-patch in {hermet:head}
