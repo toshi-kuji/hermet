@@ -169,7 +169,7 @@ jobs:
         run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
       - name: Dependency allowlist (plan 3.3)
         run: node scripts/check-deps.cjs
       - name: Pinned contrast pairs of the examples
@@ -240,7 +240,7 @@ jobs:
       # the pages lead somewhere; URLs that were not generated are 404. Node.js runs the test script only
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
       - name: The generated guide on hermet dev (tests/dev.cjs)
         run: sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.cjs http://127.0.0.1:8786
 
@@ -264,7 +264,7 @@ jobs:
       # Node.js runs the test scripts only
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
       # Always check the production build first. The manual input can deliberately give the test the wrong
       # expectation, but it still reads the D1 of the running Worker.
       - name: Shop - Server Islands and 404s for all check pages in the default build
@@ -556,7 +556,7 @@ jobs:
           fhl: "true"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
       # Every check of this job uses a browser
       - name: Playwright and Chromium
         run: |
@@ -737,7 +737,7 @@ jobs:
       # Needs no external repository or browser
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
       # The sample is configured in cloudflare.rs (no wrangler.toml): the test generates with `hermet build` and serves with
       # `hermet dev --no-build`. hermet is on PATH (hermet-tools)
       - name: Static generation sample (examples/prerender-worker) - generate one page natively, serve it, and check it

@@ -81,7 +81,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         with:
-          node-version: 22
+          node-version: 26
       # The time limit itself on this system: a command with processes under it (a native program among them) that
       # reaches its limit is ended with all of them and exits 124, the log says what and after how long, a process
       # that is not the command's keeps running, and a command that ends in time keeps its exit status. Not run under
