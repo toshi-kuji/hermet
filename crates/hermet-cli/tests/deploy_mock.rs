@@ -1155,6 +1155,41 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
             "\"assets\":{{\"jwt\":\"{UPLOAD_JWT}\",\"config\":{{}}}}"
         ))
     );
+
+    // 1c. The same site under a base path (Issue #625): the files keep their paths, and Cloudflare is told where they are served.
+    //     The build is for that place: it is not sent to another one
+    let config = fs::read_to_string(plain.join("cloudflare.rs")).unwrap();
+    let place = |path: &str| {
+        let new = format!("Config::new().base_path(\"{path}\")");
+        fs::write(
+            plain.join("cloudflare.rs"),
+            config.replacen("Config::new()", &new, 1),
+        )
+        .unwrap();
+    };
+    place("/blog");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&plain, None, &mock);
+    assert!(ok && out.contains("workers.dev/blog/"), "{out}");
+    let session = mock.find("POST /workers/scripts/plain/assets-upload-session")[0].text();
+    assert!(
+        session.contains("\"/static/logo.") && !session.contains("blog"),
+        "{session}"
+    );
+    let sent = metadata(&mock.find("PUT /workers/scripts/plain")[0]);
+    assert!(
+        sent.contains("\"base_path\":\"/blog\"")
+            && sent.contains("/blog/static/*\\n")
+            && !sent.contains("\\n/static/"),
+        "{sent}"
+    );
+    place("/products/blog");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy_with(&plain, None, &["--no-build"], &mock);
+    assert!(
+        !ok && out.contains("No Cloudflare API was called") && mock.routes().is_empty(),
+        "{out}"
+    );
     let _ = fs::remove_dir_all(&base);
 
     // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev

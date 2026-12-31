@@ -21,7 +21,7 @@ customElements.define("x-search", class extends HTMLElement {
       const found = word ? pages.filter((page) => page.text.includes(word)) : [];
       list.replaceChildren(...found.map((page) => {
         const item = document.createElement("li"), link = document.createElement("a");
-        link.href = page.url;
+        link.href = hermet.siteUrl(page.url);
         link.textContent = page.title;
         item.append(link);
         return item;

@@ -80,6 +80,8 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     if SW_REGISTER.contains("</") {
         return Err("pwa/sw-register.js contains </ (it cannot go into an inline script)".into());
     }
+    // Static generation passes the mode's base path (Config::base_path). Without one, the site is at the root of its host
+    let base = std::env::var("HERMET_BASE_PATH").unwrap_or_default();
     let mds = list_md(content)?;
     if mds.is_empty() {
         return Err(format!("no Markdown in {}", content.display()));
@@ -141,7 +143,7 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
             build: "hermet-guide",
         };
         hermet::write_prerendered(out, hermet::generated!(), &url, &frame)?;
-        built.insert(url.clone(), pwa_head(out, &url)?);
+        built.insert(url.clone(), pwa_head(out, &url, &base)?);
     }
     // Static generation passes the mode's public origin (HERMET_PUBLIC_ORIGIN). Without one, this writes nothing
     hermet::write_sitemap(
@@ -150,8 +152,8 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
         &urls.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
 
-    let version = write_sw(out, &built)?;
-    fix_headers(out, &built)?;
+    let version = write_sw(out, &built, &base)?;
+    fix_headers(out, &built, &base)?;
     Ok(format!("wrote {} pages (including the index) and placed /sw.js (version {version}); unlinked {unlinked} links to pages not copied", built.len()))
 }
 
@@ -453,9 +455,15 @@ fn unescape(html: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// The text with the site's base path (`/blog`) before every path of the site in quotes. This program adds the head parts of the
+/// PWA itself, after Hermet has written the page, so it adds the base path to them too
+fn under(text: &str, base: &str) -> String {
+    text.replace("\"/", &format!("\"{base}/"))
+}
+
 /// Add the icon and manifest links and the Service Worker registration to the head of a page Hermet has written.
 /// Returns the finished HTML
-fn pwa_head(out: &Path, url: &str) -> Result<String, String> {
+fn pwa_head(out: &Path, url: &str, base: &str) -> Result<String, String> {
     let file = out.join(&url[1..]).join("index.html");
     let frame =
         fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
@@ -465,7 +473,11 @@ fn pwa_head(out: &Path, url: &str) -> Result<String, String> {
     }
     let html = frame.replacen(
         "</head>",
-        &format!("{PWA_HEAD}<script>{SW_REGISTER}</script>\n</head>"),
+        &format!(
+            "{}<script>{}</script>\n</head>",
+            under(PWA_HEAD, base),
+            under(SW_REGISTER, base)
+        ),
         1,
     );
     fs::write(&file, &html).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
@@ -473,7 +485,7 @@ fn pwa_head(out: &Path, url: &str) -> Result<String, String> {
 }
 
 /// `/sw.js`: the version is derived from the generated pages and sw.js (when a page changes, /sw.js changes, and the browser fetches the update)
-fn write_sw(out: &Path, built: &BTreeMap<String, String>) -> Result<String, String> {
+fn write_sw(out: &Path, built: &BTreeMap<String, String>, base: &str) -> Result<String, String> {
     let mut seed = SW_SOURCE.to_string();
     for (url, html) in built {
         seed.push_str(&format!("\n{url}\n{html}"));
@@ -483,7 +495,7 @@ fn write_sw(out: &Path, built: &BTreeMap<String, String>) -> Result<String, Stri
         "[{}]",
         built
             .keys()
-            .map(|u| format!("\"{u}\""))
+            .map(|u| format!("\"{base}{u}\""))
             .collect::<Vec<_>>()
             .join(",")
     );
@@ -502,8 +514,11 @@ fn write_sw(out: &Path, built: &BTreeMap<String, String>) -> Result<String, Stri
 /// `_headers`: fix the CSP of the generated pages (the registration script's hash, `worker-src 'self'`, the Trusted Types policy
 /// `hermet-sw`) and add the `/sw.js` rule. Hermet adds `img-src 'self'` for the icons and `manifest-src 'self'` for the manifest
 /// (`[package.metadata.hermet] images` and `manifest` in render/Cargo.toml; since 2026-11-22. Before that, they were added here)
-fn fix_headers(out: &Path, built: &BTreeMap<String, String>) -> Result<(), String> {
-    let script_hash = format!("'sha256-{}'", base64(&sha256(SW_REGISTER.as_bytes())));
+fn fix_headers(out: &Path, built: &BTreeMap<String, String>, base: &str) -> Result<(), String> {
+    let script_hash = format!(
+        "'sha256-{}'",
+        base64(&sha256(under(SW_REGISTER, base).as_bytes()))
+    );
     let file = out.join("_headers");
     let text = fs::read_to_string(&file).map_err(|e| format!("cannot read _headers: {e}"))?;
     let mut rule = "";
@@ -511,7 +526,8 @@ fn fix_headers(out: &Path, built: &BTreeMap<String, String>) -> Result<(), Strin
     let mut lines = Vec::new();
     for line in text.split('\n') {
         if !line.is_empty() && !line.starts_with(char::is_whitespace) {
-            rule = line.trim();
+            // A rule names the URL a browser asks for, which has the base path
+            rule = line.trim().strip_prefix(base).unwrap_or_default();
         }
         let trimmed = line.trim_start();
         let is_csp =
@@ -540,6 +556,7 @@ fn fix_headers(out: &Path, built: &BTreeMap<String, String>) -> Result<(), Strin
     if !joined.is_empty() && !joined.ends_with('\n') {
         joined.push('\n');
     }
+    joined.push_str(base);
     joined.push_str("/sw.js\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: default-src 'none'; connect-src 'self'\n");
     fs::write(&file, joined).map_err(|e| format!("cannot write _headers: {e}"))
 }
@@ -587,6 +604,53 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parts this program adds itself are under the base path, as the page and the rules Hermet writes are
+    #[test]
+    fn the_pwa_is_under_the_base_path() {
+        for base in ["", "/blog"] {
+            let out = std::env::temp_dir().join(format!(
+                "hermet-guide-base{}-{}",
+                base.replace('/', "-"),
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&out);
+            fs::create_dir_all(out.join("a")).unwrap();
+            fs::write(out.join("a/index.html"), "<html><head></head></html>").unwrap();
+            let rule = format!(
+                "{base}/a/\n  Content-Security-Policy: script-src 'none'; trusted-types 'none'\n"
+            );
+            fs::write(out.join("_headers"), rule).unwrap();
+            let page = pwa_head(&out, "/a/", base).unwrap();
+            let built = BTreeMap::from([("/a/".to_string(), page.clone())]);
+            write_sw(&out, &built, base).unwrap();
+            fix_headers(&out, &built, base).unwrap();
+            for part in [
+                format!("href=\"{base}/icons/apple-touch-icon.png\""),
+                format!("href=\"{base}/manifest.webmanifest\""),
+                format!("createScriptURL(\"{base}/sw.js\")"),
+                format!("{{ scope: \"{base}/\" }}"),
+            ] {
+                assert!(page.contains(&part), "{part}: {page}");
+            }
+            let read = |name: &str| fs::read_to_string(out.join(name)).unwrap();
+            assert!(read("sw.js").contains(&format!("const PAGES = [\"{base}/a/\"];")));
+            let script = page
+                .split("<script>")
+                .nth(1)
+                .unwrap()
+                .split("</script>")
+                .next()
+                .unwrap();
+            let headers = read("_headers");
+            assert!(
+                headers.contains(&base64(&sha256(script.as_bytes())))
+                    && headers.contains(&format!("\n{base}/sw.js\n")),
+                "{headers}"
+            );
+            let _ = fs::remove_dir_all(&out);
+        }
+    }
 
     #[test]
     fn conversion_uses_only_its_own_staging_directory() {
