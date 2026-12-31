@@ -23,3 +23,9 @@ updates:
         group-by: dependency-name
         patterns:
           - "*"
+  # The YAML parser of check-action-pins.mjs, the one npm package of the scripts. The Action pins workflow runs its test
+  # on the pull request
+  - package-ecosystem: "npm"
+    directory: "/.github/scripts"
+    schedule:
+      interval: "weekly"
