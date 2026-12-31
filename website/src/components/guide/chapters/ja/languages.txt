@@ -128,7 +128,7 @@ When the words are used in more places, or there are more of them, move the `mat
 複数の場所で使う言葉や、数が多い言葉は、`match`を言語の型のメソッドに移し、言語がわかる場所から呼び出します。
 
 **Write no `_ =>` arm.** Then a language added to the type (`Lang::Fr`) is a compile error (`E0004`, non-exhaustive patterns) at each `match` that has no words for it, until they are written. With a `_` arm the site compiles, and shows another language's words in French. The compiler checks that every language has its words, not that they are a good translation.
-**`_ =>`のアームは書かないでください。** こうしておくと、型に言語を加えたとき（`Lang::Fr`）、その言葉がない`match`ごとに、書き終わるまでコンパイルエラー（`E0004`、non-exhaustive patterns）になります。`_`のアームがあるとコンパイルは通り、フランス語のページに別の言語の言葉が表示されます。コンパイラが確認するのは、すべての言語に言葉があることです。良い訳かどうかは確認しません。
+**`_ =>`のアームは書かないでください。** こうしておくと、型に言語を加えたとき（`Lang::Fr`）、その言葉がない`match`ごとに、書き終わるまでコンパイルエラー（`E0004`、{en:non-exhaustive patterns}）になります。`_`のアームがあるとコンパイルは通り、フランス語のページに別の言語の言葉が表示されます。コンパイラが確認するのは、すべての言語に言葉があることです。良い訳かどうかは確認しません。
 
 The language is the same value everywhere: `ctx.locale()` in a page, a Server Island, a form's handler and the functions of a login (below). The reasons Hermet gives for a field of a form are put in the site's words with `FormState::worded` (below).
 言語は、どこでも同じ値です。ページ、Server Island、フォームのハンドラー、ログインの関数（下で説明します）の`ctx.locale()`です。フォームのフィールドについてHermetが示す理由は、`FormState::worded`でサイトの言葉に変えます（下で説明します）。
@@ -470,7 +470,7 @@ Changing the declaration by hand
 `hermet new`に、言語を選ぶオプションはありません。`--template i18n`で作ったサイトでは、3か所を変えます。enum、言葉、`content/`のフォルダです。
 
 **To add a language**, such as French: add `Fr` to the enum in `src/lang.rs`. The site stops compiling at each `match` that has no French words (`E0004`, `Lang::Fr` not covered) until you write them. Then write the pages in `content/fr/`, starting with `index.md`. They are at `/fr/…`. An article that is not in French yet is a 404 there, and the build names it in a warning.
-**言語を加えるには**（例: フランス語）、`src/lang.rs`のenumに`Fr`を加えます。フランス語の言葉がない`match`ごとに、書き終わるまでコンパイルが止まります（`E0004`、`Lang::Fr` not covered）。次に、`index.md`から順に、`content/fr/`にページを書きます。URLは`/fr/…`です。まだフランス語にしていない記事は404になり、ビルドが警告で名前を挙げます。
+**言語を加えるには**（例: フランス語）、`src/lang.rs`のenumに`Fr`を加えます。フランス語の言葉がない`match`ごとに、書き終わるまでコンパイルが止まります（`E0004`、{en:`Lang::Fr` not covered}）。次に、`index.md`から順に、`content/fr/`にページを書きます。URLは`/fr/…`です。まだフランス語にしていない記事は404になり、ビルドが警告で名前を挙げます。
 
 **To use another language in place of Japanese**, such as Korean: rename the variant to `Ko` and the folder to `content/ko/`, and write the words and the pages in Korean. The pages move to `/ko/…`. The first page in English links to `/ja/`, written as a URL: change it to `/ko/`.
 **日本語の代わりに別の言語を使うには**（例: 韓国語）、バリアントの名前を`Ko`に、フォルダを`content/ko/`に変え、言葉とページを韓国語で書きます。ページは`/ko/…`に移ります。英語の最初のページには、`/ja/`へのリンクがURLで書いてあるので、`/ko/`に変えてください。
@@ -632,7 +632,7 @@ At run time, before any Island of that page runs
 実行時。そのページのIslandが動く前
 
 The full rules are in "Serving a site in its languages" in the README.
-すべての規則は、READMEの「Serving a site in its languages」（英語）にあります。
+すべての規則は、READMEの「{en:Serving a site in its languages}」（英語）にあります。
 
 # with Markdown: ["markdown", "locales"]
 # Markdownも使うとき: ["markdown", "locales"]

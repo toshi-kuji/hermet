@@ -74,7 +74,7 @@ Look at the Worker's log. If the error is about a Server Island placeholder, mat
 Workerのログを見ます。Server Islandのプレースホルダーについてのエラーなら、HTMLの`data-island`の名前と、テンプレートの`islands { … }`の名前を1対1で合わせてください。同じ名前のIslandが2回登録されたと出ているなら、`.map`で続けて組み合わせた2つの文書のどちらかで、プレースホルダーの名前を変えます。
 
 "Could not load." is shown where a component should be
-コンポーネントの場所に「Could not load.」と表示される
+コンポーネントの場所に「{en:Could not load.}」と表示される
 
 In the Worker's log, look for `island <name>: …`. Check whether it was an error or a timeout.
 Workerのログで`island <name>: …`を探し、エラーなのかタイムアウトなのかを確認します。
@@ -104,7 +104,7 @@ The site builds with another version of Hermet than the `hermet` command you run
 サイトが使うHermetのバージョンと、実行している`hermet`コマンドのバージョンが違います。どちらかにそろえてください。`hermet update`でサイトをコマンドのバージョンに上げるか（[今後変わること](/guide/changes)をご覧ください）、サイトのバージョンの`hermet`をインストールします。インストールされているバージョンは、`hermet --version`でわかります。これは警告なので、コマンドはそのまま動きます。
 
 The local site answers 403: "hermet dev answers requests for localhost, 127.0.0.1 and \[::1] only"
-ローカルのサイトが403を返す: 「hermet dev answers requests for localhost, 127.0.0.1 and \[::1] only」
+ローカルのサイトが403を返す: 「{en:hermet dev answers requests for localhost, 127.0.0.1 and \[::1] only}」
 
 You opened the local site under another host name (a name in the hosts file, a tunnel, a phone through a proxy). `hermet dev` answers only this machine's own names, so that a page on another site cannot reach your local site under a name of its own. Start it with the name allowed: `hermet dev --allow-host dev.example.test`. The option takes a host name only, without a port, and may be repeated.
 ローカルのサイトを、別のホスト名（hostsファイルの名前、トンネル、プロキシを通したスマートフォンなど）で開きました。`hermet dev`が応答するのは、このマシン自身の名前だけです。別のサイトのページが、自分の名前を使ってローカルのサイトにアクセスできないようにするためです。名前を許可して起動してください: `hermet dev --allow-host dev.example.test`。このオプションには、ポートを付けずにホスト名だけを書きます。何回でも書けます。
@@ -116,7 +116,7 @@ On `hermet dev`, start it with a person: `hermet dev --access-email clerk@exampl
 `hermet dev`では、人を指定して起動します: `hermet dev --access-email clerk@example.com`。Cloudflareでは、開いたURLがAccessアプリケーションの対象になっていること、コードに書いたチーム名とAUDタグがそのアプリケーションのものであることを確認します。通さなかった理由は、ログに出ます。[Cloudflare Accessで保護するページ、フォーム、API](/guide/members#cloudflare-access)をご覧ください。
 
 `hermet dev` stops with "port 8787 … is in use"
-`hermet dev`が「port 8787 … is in use」で止まる
+`hermet dev`が「{en:port 8787 … is in use}」で止まる
 
 Another `hermet dev` or another program is using that port. Stop it, or choose another port number with `--port`.
 別の`hermet dev`か、別のプログラムが、そのポートを使っています。それを止めるか、`--port`で別のポート番号を選んでください。
@@ -173,7 +173,7 @@ After updating to 0.3.0, `cloudflare.rs` does not compile. The compiler says `no
 0.3.0に更新したら、`cloudflare.rs`がコンパイルできない。0.2.1の設定について、コンパイラが`no method named …`と表示する。`Config`の`compatibility_date`、`compatibility_flags`、`observability`、`assets`、`Worker`の`d1`、`kv`、`r2`、`var`、`var_json`、`crons`、`Assets`の`binding`。または、`D1Db`、`KvNs`、`R2Bucket`が見つからない
 
 The settings were renamed in 0.3.0 to follow Cloudflare's own configuration file. The four of `Config` are now on the Worker (`Worker::new("my-site").compatibility_date("…")`). Storage and values are `.env(DB, bindings::d1().id("…"))` and `.env("NAME", bindings::text("…"))`, the assets binding is `.env("ASSETS", bindings::assets())`, and cron is `.triggers([triggers::scheduled("…")])`. The README has the full table under "The settings, and how they follow Cloudflare's `cloudflare.config.ts`". What is sent to Cloudflare does not change.
-Cloudflare自身の設定ファイルに合わせて、0.3.0で設定の名前が変わりました。`Config`の4つは、Workerに移りました（`Worker::new("my-site").compatibility_date("…")`）。ストレージと値は`.env(DB, bindings::d1().id("…"))`と`.env("NAME", bindings::text("…"))`、アセットのバインディングは`.env("ASSETS", bindings::assets())`、cronは`.triggers([triggers::scheduled("…")])`です。すべての対応表は、READMEの「The settings, and how they follow Cloudflare's `cloudflare.config.ts`」（英語）にあります。Cloudflareに送る内容は変わりません。
+Cloudflare自身の設定ファイルに合わせて、0.3.0で設定の名前が変わりました。`Config`の4つは、Workerに移りました（`Worker::new("my-site").compatibility_date("…")`）。ストレージと値は`.env(DB, bindings::d1().id("…"))`と`.env("NAME", bindings::text("…"))`、アセットのバインディングは`.env("ASSETS", bindings::assets())`、cronは`.triggers([triggers::scheduled("…")])`です。すべての対応表は、READMEの「{en:The settings, and how they follow Cloudflare's `cloudflare.config.ts`}」（英語）にあります。Cloudflareに送る内容は変わりません。
 
 On your own domain, the browser console says `Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/…' violates the following Content Security Policy directive`
 自分のドメインで、ブラウザのコンソールに`Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/…' violates the following Content Security Policy directive`と出る
@@ -263,4 +263,4 @@ A Worker built and deployed in another way stops at its first request: the reque
 別の方法でビルドしてデプロイしたWorkerは、最初のリクエストで止まります。マニフェストを組み立てるリクエストが500を返し、理由がログに出ます。止まったマニフェストは残らないので、次のリクエストでもう一度組み立てます。
 
 To find out more, see `hermet check --format json` (error codes and how to fix them), the "Local vs. production" table in the README (how local runs differ from production), and `docs/verification.md` (verification records and edge-case rules).
-もっと調べるには、`hermet check --format json`（エラーコードと直し方）、READMEの「Local vs. production」の表（英語。ローカルと本番の違い）、`docs/verification.md`（英語。検証の記録と、特殊な場合の規則）をご覧ください。
+もっと調べるには、`hermet check --format json`（エラーコードと直し方）、READMEの「{en:Local vs. production}」の表（英語。ローカルと本番の違い）、`docs/verification.md`（英語。検証の記録と、特殊な場合の規則）をご覧ください。

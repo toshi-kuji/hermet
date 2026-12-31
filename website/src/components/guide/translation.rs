@@ -288,7 +288,7 @@ fn marks(node: &Node, out: &mut String) -> Result<bool, String> {
     let (tag, attrs, children) = match node {
         Node::Text(text) => {
             for c in text.chars() {
-                if matches!(c, '\\' | '`' | '*' | '[') {
+                if matches!(c, '\\' | '`' | '*' | '[' | '{') {
                     out.push('\\');
                 }
                 out.push(c);

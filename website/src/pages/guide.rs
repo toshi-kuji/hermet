@@ -154,6 +154,7 @@ pub struct Index {
     client_text: &'static str,
     chapters: &'static str,
     foot: &'static str,
+    foot_version: &'static str,
     foot_end: &'static str,
     og_locale: &'static str,
     og_alt: &'static str,
@@ -221,6 +222,7 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
         shared: lang.pick("Shared HTML", "共有HTML"),
         chapters: lang.pick("Chapters", "章の一覧"),
         foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
+        foot_version: lang.pick(" (version 0.15.0)", "（バージョン0.15.0）"),
         foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
         description: text.description,
         title: text.title,
@@ -254,6 +256,7 @@ pub struct ChapterPage {
     chapters: &'static str,
     start: &'static str,
     foot: &'static str,
+    foot_version: &'static str,
     foot_end: &'static str,
     description: String,
     toc: Markup,
@@ -322,6 +325,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         guide_url: index,
         chapters: lang.pick("Chapters", "前後の章"),
         foot: lang.pick("Hermet: Getting started · The sources are the README and samples of ", "Hermetガイド · "),
+        foot_version: lang.pick(" (version 0.15.0)", "（バージョン0.15.0）"),
         foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
         description: text.summary.replace('`', ""),
         toc: toc(lang, Some(here.slug)),
@@ -378,7 +382,11 @@ mod tests {
         fn parts(nodes: &[crate::llms::Node], blocks: &mut Vec<String>, inline: &mut Vec<String>) {
             for node in nodes {
                 let crate::llms::Node::Element { tag, attrs, children } = node else { continue };
-                let attrs: String = attrs.iter().filter(|(name, _)| name != "data-label" && name != "aria-label").map(|(name, value)| match name.as_str() {
+                if tag == "span" && attrs.len() == 1 && attrs[0].0 == "lang" {
+                    parts(children, blocks, inline);
+                    continue;
+                }
+                let attrs: String = attrs.iter().filter(|(name, _)| !matches!(name.as_str(), "data-label" | "aria-label" | "lang" | "hreflang")).map(|(name, value)| match name.as_str() {
                     "data-file" => " data-file".to_string(), // the CSS reads that it is there, not its value
                     _ => format!(" {name}={}", value.strip_prefix("/ja").unwrap_or(value)),
                 }).collect();
