@@ -60,7 +60,7 @@ on:
   workflow_dispatch:
     inputs:
       shop_islands_build:
-        description: "The build the shop's tests/islands.cjs is told it runs against (BUILD). For the default build, local-checks must make the job fail: run with it to see a failing end-to-end check fail CI"
+        description: "The build the shop's tests/islands.mjs is told it runs against (BUILD). For the default build, local-checks must make the job fail: run with it to see a failing end-to-end check fail CI"
         type: choice
         options: [default, local-checks]
         default: default
@@ -273,22 +273,22 @@ jobs:
         env:
           BUILD: ${{ inputs.shop_islands_build || 'default' }}
           HERMET_DEV_MODE: default
-        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/islands.cjs && node ../../scripts/check-sample-limits.mjs'
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/islands.mjs && node ../../scripts/check-sample-limits.mjs'
       # A body over 64 KiB gets 413 with a length and without one (chunked)
-      - name: Shop - the body limit (tests/body-limit.cjs)
+      - name: Shop - the body limit (tests/body-limit.mjs)
         working-directory: examples/shop
-        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/body-limit.cjs
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/body-limit.mjs
       # A session written back to KV after a logout stays refused; a shorter TTL applies to the sessions from before it
-      - name: Shop - a session after a logout and after a shorter TTL (tests/session-race.cjs, tests/session-ttl.cjs)
+      - name: Shop - a session after a logout and after a shorter TTL (tests/session-race.mjs, tests/session-ttl.mjs)
         working-directory: examples/shop
-        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/session-race.cjs && node tests/session-ttl.cjs'
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/session-race.mjs && node tests/session-ttl.mjs'
       - name: Shop - duplicate Islands and the forms of a page's load in the local-checks build
         working-directory: examples/shop
         env:
           BUILD: local-checks
         run: |
           hermet build --mode local-checks
-          sh ../../scripts/with-hermet-dev.sh 8788 /products local-checks sh -c 'node tests/islands.cjs && node tests/direct.cjs'
+          sh ../../scripts/with-hermet-dev.sh 8788 /products local-checks sh -c 'node tests/islands.mjs && node tests/direct.mjs'
       # The public files are those of the Worker after builds of other kinds (Issue #495): on a small site with the shop's
       # bundle feature, hermet build after hermet check --full, after a build of another mode, after cargo build, and with
       # another HERMET_FONT_CSS; the same build again compiles nothing; a file that is missing stops hermet build with its
@@ -309,7 +309,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/fonts
           key: law-fonts-${{ hashFiles('examples/law/tools/fonts.sh') }}
-      - name: Law - Server Islands in a running Worker (tests/islands.cjs; article, contents and list pages, guest and reader)
+      - name: Law - Server Islands in a running Worker (tests/islands.mjs; article, contents and list pages, guest and reader)
         working-directory: examples/law
         run: |
           sh tools/fonts.sh "$RUNNER_TEMP/fonts/noto-serif-jp.tgz"
@@ -317,7 +317,7 @@ jobs:
           # hermet dev (workerd alone; 2026-11-29: it has a stand-in for the sample's R2 bucket). The statute's data goes in
           # with hermet dev d1 --file once it is up. The probe is /login, a page without the data: a page of the data asked
           # for before the data is there would stay in the Shared Renderer's cache stand-in
-          sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node tests/islands.cjs http://127.0.0.1:8789 && node ../../scripts/check-sample-limits.mjs'
+          sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node tests/islands.mjs http://127.0.0.1:8789 && node ../../scripts/check-sample-limits.mjs'
       # The read and write boundary of a shared-data KV (App::shared_kv; 2026-11-27), in the test site
       # examples/shared-kv-checks, on hermet dev (workerd alone; 2026-11-29): tests/shared-kv.mjs starts and stops hermet dev
       # itself, seeds local KV with hermet dev kv and runs the scheduled job with hermet dev cron. The two orders of
@@ -448,9 +448,9 @@ jobs:
         run: node tests/watch.mjs
       # The same with a new version that cannot start: a migration file that fails is added to the shop while hermet dev
       # runs. Nothing is served and hermet dev says so; the file made right is built, migrated and served
-      - name: Shop - hermet dev, a rebuild whose new version cannot start (tests/watch-migration.cjs)
+      - name: Shop - hermet dev, a rebuild whose new version cannot start (tests/watch-migration.mjs)
         working-directory: examples/shop
-        run: node tests/watch-migration.cjs
+        run: node tests/watch-migration.mjs
       # The knowledge base (examples/knowledge-base): the search words and the CSV as plain Rust, and the build. The checks
       # that write (posting, review and publishing) run here against hermet dev with local storage (tests/local.sh;
       # nothing reaches Cloudflare): workerd alone, no Node.js and no Wrangler, with local stand-ins for D1, KV and the
@@ -591,11 +591,11 @@ jobs:
       # The shop's forms, Origin checks, and in-place "Add to cart" updates (examples/shop), in Chromium against hermet dev:
       # PRG without JS, 403 on cross-site and same-site other-origin submits, quantity counter, JSON API add-to-cart without
       # reloading, and the polite status live region in buy.html
-      - name: Shop - forms, Origin checks, and in-place cart updates in Chromium (tests/forms.cjs)
+      - name: Shop - forms, Origin checks, and in-place cart updates in Chromium (tests/forms.mjs)
         working-directory: examples/shop
         run: |
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/forms.cjs http://127.0.0.1:8788
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/forms.mjs http://127.0.0.1:8788
       # How a Client Island's JS reaches the browser (examples/client-loading, Issue #53), in Chromium against hermet dev:
       # a library in src/modules/ (uPlot) loaded with import(), JS loaded on the first hover, keyboard focus or touch
       # (load="hover"), when its element comes on screen (load="visible") or a media query matches (load="media …"),

@@ -1930,7 +1930,7 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
     fs::remove_file(dir.join("src/pages/doc_table.html")).unwrap();
     // Two documents composed one after the other that wire the same name compile: each .map adds the Islands of the document
     // it makes, and .layout's build-time check compares only a page with its layout. The Gate stops that page at run time,
-    // before any Island starts (the shop's tests/islands.cjs, /checks/island-twice)
+    // before any Island starts (the shop's tests/islands.mjs, /checks/island-twice)
     write(
         PAGE,
         &page_rs(

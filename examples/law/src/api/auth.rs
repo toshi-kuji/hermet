@@ -35,7 +35,7 @@ pub const EXTERNAL_DECLARED: &str =
 pub const EXTERNAL_UNDECLARED: &str = "https://example.com/checkout?demo=1";
 
 /// `POST /checks/go-external`: for checks. Redirects 303 to an external target chosen by the site (stands in for a payment page etc.) (`Redirect::external`).
-/// The target is a constant in the code and is never built from user input (tests/form-redirect.cjs).
+/// The target is a constant in the code and is never built from user input (tests/form-redirect.mjs).
 pub async fn go_external(_ctx: context::Form, _form: FormData) -> Result<Redirect, Reject> {
     let to = hermet::ExternalUrl::https(EXTERNAL_DECLARED).ok_or(Reject::BadRequest)?;
     Ok(Redirect::external(to))

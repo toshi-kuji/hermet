@@ -3,7 +3,7 @@
 //! On every Range request, Hermet checks the normal session and only_for before calling this.
 use hermet::{context, File, FileKind, Reject, Result};
 
-/// Entry point for checks (tests/audio.cjs): `/checks/private-default`. A `logged_in(…)` route, for any member type.
+/// Entry point for checks (tests/audio.mjs): `/checks/private-default`. A `logged_in(…)` route, for any member type.
 /// Returns a small CSV to logged-in users. For guests, Hermet returns 401 without calling this (login is required by default).
 pub async fn private_default(
     ctx: context::LoggedInApiGet,

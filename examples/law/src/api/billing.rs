@@ -19,7 +19,7 @@ use super::favorites::DB;
 /// Secret name of the signing secret (`hermet secret put DEMO_WEBHOOK_SECRET` in production; `.dev.vars` locally).
 pub const SECRET: &str = "DEMO_WEBHOOK_SECRET";
 /// For checks: a name registered only in `.or()` (/webhooks/or-only). Its value is given only to the Worker for local tests,
-/// in `.dev.vars` for `hermet dev --mode local-checks` (never set in production; tests/webhook-or-only.cjs)
+/// in `.dev.vars` for `hermet dev --mode local-checks` (never set in production; tests/webhook-or-only.mjs)
 pub const OR_ONLY: &str = "DEMO_OR_ONLY";
 /// For checks: a variable registered nowhere (control). Its value is given only to the Worker for local tests
 pub const PLAIN: &str = "DEMO_PLAIN_VAR";
@@ -176,7 +176,7 @@ pub async fn subscription_changed(ctx: context::Webhook, body: WebhookBody) -> R
     Ok(())
 }
 
-/// Entry point for checks only (tests/webhook.cjs): `POST /webhooks/check-unlocked`. A version that does not process one at a time.
+/// Entry point for checks only (tests/webhook.mjs): `POST /webhooks/check-unlocked`. A version that does not process one at a time.
 /// It exists to reproduce stale state left behind when another run interleaves between re-fetching and writing. Do not copy it.
 pub async fn subscription_changed_unlocked(
     ctx: context::Webhook,
@@ -207,7 +207,7 @@ pub async fn subscription_changed_unlocked(
     Ok(())
 }
 
-/// Entry point for checks only (tests/webhook.cjs): `POST /webhooks/check-per-user`. Processes one at a time, but writes the state
+/// Entry point for checks only (tests/webhook.mjs): `POST /webhooks/check-per-user`. Processes one at a time, but writes the state
 /// as one row per user (the pattern of the earlier README). It exists to reproduce how, when a resubscription changes the subscription ID,
 /// a late cancellation of the old subscription removes the new subscription's entitlement. Do not copy it. Read the result with `GET /api/plan?view=per-user`.
 pub async fn subscription_changed_per_user(
@@ -288,7 +288,7 @@ pub struct SecretCheck {
     plain: bool,
 }
 
-/// `GET /checks/webhook-secret`: for checks (tests/api-get.cjs). Tries to read the webhook signing secret (set in production) from a normal
+/// `GET /checks/webhook-secret`: for checks (tests/api-get.mjs). Tries to read the webhook signing secret (set in production) from a normal
 /// handler's `Bindings`. Hermet refuses, so both are false (no values are returned).
 pub async fn webhook_secret_check(ctx: context::ApiGet) -> Result<SecretCheck, Reject> {
     let b = ctx.bindings();
@@ -302,7 +302,7 @@ pub async fn webhook_secret_check(ctx: context::ApiGet) -> Result<SecretCheck, R
 }
 
 /// `POST /webhooks/or-only`: for checks. Returns 200 doing nothing once the signature passes. A signature passing with the secret registered only in `.or()`
-/// confirms that the test Worker really has that value (tests/webhook-or-only.cjs).
+/// confirms that the test Worker really has that value (tests/webhook-or-only.mjs).
 #[cfg(feature = "local-checks")]
 pub async fn noop(_ctx: context::Webhook, _body: WebhookBody) -> Result<(), Reject> {
     Ok(())
