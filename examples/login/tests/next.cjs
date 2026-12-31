@@ -1,8 +1,8 @@
 // The page to go back to (`next`), carried through the login pages by a browser. Needs Playwright.
-// Usage (in examples/login, with hermet dev --mode local running, after tests/local.py or on its own):
+// Usage (in examples/login, with hermet dev --mode local running, after tests/local.mjs or on its own):
 //   node tests/next.cjs http://127.0.0.1:8801
 //
-// tests/local.py posts `next` itself. Here the browser does what a visitor does:
+// tests/local.mjs posts `next` itself. Here the browser does what a visitor does:
 //  1. A guest opens a members-only page with a query and is sent to the login page, with that page in ?next=
 //  2. The login page's form has it in its hidden field
 //  3. Something that is not an address: the page shown again (422, no query in its URL) still has it

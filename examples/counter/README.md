@@ -13,8 +13,8 @@ Nothing a visitor types is stored or shown: the form has one button.
 | `src/manifest.rs` | The page `/` and `Form::at("/", counter::add)` |
 | `src/lib.rs` | The entries of the Worker (the Gate and the Shared Renderer). The class needs no entry of its own: `#[durable_object]` has the Worker export it |
 | `src/pages/` | The page. Its HTML is shared and cached; the number is a Server Island, which asks the object on each request |
-| `tests/local.py` | The flow on `hermet dev`, with 20 forms sent at once |
-| `tests/kept.py` | The number across two runs of `hermet dev`, and `--fresh` |
+| `tests/local.mjs` | The flow on `hermet dev`, with 20 forms sent at once |
+| `tests/kept.mjs` | The number across two runs of `hermet dev`, and `--fresh` |
 
 ## What happens
 
@@ -39,8 +39,8 @@ The Server Island can, because it runs for the request and its HTML is not share
 cargo test --locked -p hermet-counter    # the paths the class answers (1 test)
 hermet build
 hermet dev --no-build                    # http://127.0.0.1:8787
-sh ../../scripts/with-hermet-dev.sh 8802 / default python3 tests/local.py   # 7 checks, on fresh local storage
-python3 tests/kept.py                    # 6 checks: starts hermet dev three times, on port 8803
+sh ../../scripts/with-hermet-dev.sh 8802 / default node tests/local.mjs   # 7 checks, on fresh local storage
+node tests/kept.mjs                    # 6 checks: starts hermet dev three times, on port 8803
 ```
 
 `hermet dev` runs the class in the same local Worker as the site and says so when it starts:

@@ -18,12 +18,12 @@ hermet dev
 curl http://localhost:8787/api/status -H 'Authorization: Bearer a-long-random-value' -H 'Content-Type: application/json' -d '{}'
 ```
 
-`tests/local.py` calls the three routes on `hermet dev`:
+`tests/local.mjs` calls the three routes on `hermet dev`:
 
 ```sh
 printf 'STATUS_TOKEN=status-new\nSTATUS_TOKEN_OLD=status-old\n' > .dev.vars
 hermet build
-sh ../../scripts/with-hermet-dev.sh 8815 / default python3 tests/local.py 8815
+sh ../../scripts/with-hermet-dev.sh 8815 / default node tests/local.mjs 8815
 ```
 
 The sample is not deployed: its database is a local one.
