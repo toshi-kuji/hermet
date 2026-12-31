@@ -7,7 +7,7 @@
 </style>
 <script type="module" for="x-note" load="hover">
 // Not loaded with the page: load="hover" loads this file when the pointer or the keyboard focus first reaches an
-// <x-note>. tests/offline.cjs changes the word in data-state to make a deploy with another file.
+// <x-note>. tests/offline.mjs changes the word in data-state to make a deploy with another file.
 customElements.define("x-note", class extends HTMLElement {
   connectedCallback() {
     if (this.dataset.state) return;

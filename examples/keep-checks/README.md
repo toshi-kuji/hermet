@@ -1,7 +1,7 @@
 # Checking pages kept across deploys
 
-Run `node --test tests/cleanup.cjs` offline to check Worker cleanup. For the cache checks on
-`hermet dev`, see [tests/local.cjs](tests/local.cjs).
+Run `node --test tests/cleanup.mjs` offline to check Worker cleanup. For the cache checks on
+`hermet dev`, see [tests/local.mjs](tests/local.mjs).
 For two versions of the Worker at once, as while a deploy spreads, see [tests/versions.mjs](tests/versions.mjs).
 
 ## Seven deployments on Cloudflare
@@ -17,7 +17,7 @@ curl and hermet on PATH (or set `HERMET` to its path). Start with a clean checko
 run one check at a time per checkout. It edits `src/pages/stamp.html` temporarily.
 
 ```sh
-node tests/deploys.cjs
+node tests/deploys.mjs
 ```
 
 Keep the printed Worker name and `KEEP_CHECK_RUN` marker. On success or failure the runner

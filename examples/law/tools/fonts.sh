@@ -1,6 +1,6 @@
 #!/bin/sh
 # Puts the serif typeface for the body text (Noto Serif JP, 400) into assets/fonts/ (plan 11.2). Uses neither Node.js nor npm
-# (since 2026-11-22; before that, tools/fonts.cjs copied the files from npm's node_modules).
+# (since 2026-11-22; before that, tools/fonts.mjs copied the files from npm's node_modules).
 #   - Fetches the @fontsource/noto-serif-jp tarball from the npm registry and checks its SHA-512 (same value as the integrity in the old package-lock.json)
 #   - Extracts into assets/fonts/ only the woff2 files referenced by the @font-face rules in src/global.css (/* fonts:begin */ … /* fonts:end */)
 # The fonts are under the SIL Open Font License 1.1. They are not committed (assets/fonts/ is in .gitignore).

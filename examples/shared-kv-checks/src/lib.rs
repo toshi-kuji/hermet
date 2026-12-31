@@ -1,4 +1,4 @@
-//! A test site, not a sample (2026-11-27): the read and write boundary of a shared-data KV, for tests/shared-kv.cjs.
+//! A test site, not a sample (2026-11-27): the read and write boundary of a shared-data KV, for tests/shared-kv.mjs.
 //!
 //! - `App::shared_kv(NOTICES)`: the Shared Renderer's loads read it through `Shared::kv_text`, `kv_json`, `kv_bytes`, `kv_html`
 //! - The Gate (a form, an API, a Server Island) gets the same KV from `Bindings::kv(NOTICES)` (since 2026-11-28; refused
@@ -34,7 +34,7 @@ mod manifest {
             Some("sessions_first") => app.sessions(Sessions::kv(SESSIONS)).shared_kv(SESSIONS),
             _ => app.sessions(Sessions::kv(SESSIONS)).shared_kv(NOTICES),
         };
-        // The login page, written with a trailing / on purpose: the page and its form are at /login (tests/shared-kv.cjs, part 7)
+        // The login page, written with a trailing / on purpose: the page and its form are at /login (tests/shared-kv.mjs, part 7)
         app.guest_redirect("/login/")
             .page(Page::at("/login", pages::login::load).until_deploy())
             .form(Form::at("/login", gate::login))

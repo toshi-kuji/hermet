@@ -3,7 +3,7 @@ name = "hermet-prerender-refusals"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for examples/prerender-worker/tests/prerender.cjs: pages that cannot be prerendered (a Server Island, only_for), kept apart from the sample so their placeholder does not change the sample's build"
+description = "Test site for examples/prerender-worker/tests/prerender.mjs: pages that cannot be prerendered (a Server Island, only_for), kept apart from the sample so their placeholder does not change the sample's build"
 
 [lib]
 crate-type = ["cdylib"]

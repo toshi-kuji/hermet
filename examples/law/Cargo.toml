@@ -20,7 +20,7 @@ serde_json = "1"
 # paint on a first visit was faster than with external)
 [features]
 # A check-only route (/webhooks/or-only), used only by the Worker for local tests. Off by default; not in production builds.
-# Enabled by the build of mode local-checks in cloudflare.rs (hermet build --mode local-checks; tests/webhook-or-only.cjs)
+# Enabled by the build of mode local-checks in cloudflare.rs (hermet build --mode local-checks; tests/webhook-or-only.mjs)
 local-checks = []
 
 [package.metadata.hermet]

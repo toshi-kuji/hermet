@@ -31,7 +31,7 @@
 //    user's record keeps; and that a cookie the site did not issue (a made-up ID, tag or MAC) is no session's
 //    cookie: its logout reaches neither the session KV nor the record
 //  - a logout form as a site writes it: a logout that fails sends the browser to the site's own page and deletes
-//    no cookie (tests/logout.cjs follows it in a browser)
+//    no cookie (tests/logout.mjs follows it in a browser)
 //  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
 //    and the rooms (the stopped mode is started on the storage the default mode left), also on a build whose
 //    manifest registers no route any more

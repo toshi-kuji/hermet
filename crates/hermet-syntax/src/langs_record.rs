@@ -260,7 +260,7 @@ mod tests {
     }
 
     /// The bytes of one record, as they are: the Worker's reader (hermet-build's langs.js) is tested on the same bytes
-    /// (crates/hermet-build/tests/langs_js.cjs), so that the writer and that reader agree on the form
+    /// (crates/hermet-build/tests/langs_js.mjs), so that the writer and that reader agree on the form
     #[test]
     fn the_form_of_a_record() {
         let bytes = write(2, &entries(&[("/posts/a", 0b01), ("", 0b11)])).unwrap();

@@ -5,7 +5,7 @@ pub fn middleware() -> Middleware {
     Middleware::new().before(home).before(external_checks)
 }
 
-/// For checks (tests/form-redirect.cjs): redirect to an external site from middleware (`Flow::RedirectExternal`).
+/// For checks (tests/form-redirect.mjs): redirect to an external site from middleware (`Flow::RedirectExternal`).
 /// Form submissions (POST, navigation) get a 303. A declared target (form_redirects) is followed; for an undeclared one Hermet returns 500.
 async fn external_checks(req: Incoming, _env: Bindings) -> Result<Flow> {
     let to = match req.path() {

@@ -1,4 +1,4 @@
-//! A test site, not a sample (Issue #39): the site's Service Worker, for tests/offline.cjs.
+//! A test site, not a sample (Issue #39): the site's Service Worker, for tests/offline.mjs.
 //!
 //! - `/`, `/docs/a/` and `/docs/b/` are generated at build time. The Service Worker stores them and what they need:
 //!   the font CSS file and its font (`font_css = "external"`), an image of `assets/`, two images of `public/` at fixed URLs (one only

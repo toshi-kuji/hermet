@@ -523,8 +523,8 @@ src/components/mod.rs（抜粋）
 src/manifest.rs (excerpt)
 src/manifest.rs（抜粋）
 
-When you open an article, the header and favorite Islands arrive once each. The law sample's `tests/islands.cjs` counts them to check this.
-条文を開くと、headerとfavoriteのIslandが1つずつ届きます。法令のサンプルの`tests/islands.cjs`は、その数を数えて確認します。
+When you open an article, the header and favorite Islands arrive once each. The law sample's `tests/islands.mjs` counts them to check this.
+条文を開くと、headerとfavoriteのIslandが1つずつ届きます。法令のサンプルの`tests/islands.mjs`は、その数を数えて確認します。
 
 The layout in the manifest
 マニフェストに書くレイアウト
