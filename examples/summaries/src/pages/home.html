@@ -14,7 +14,8 @@
 <p class="supporting">The form saves the post and answers at once. A consumer in the same Worker then asks a model of Workers AI for a summary. A call that fails is made again, and after three calls the post is given up.</p>
 <form method="post" action="/">
 <label for="text">Post (up to 2000 characters)</label>
-<textarea id="text" name="text" maxlength="2000" required></textarea>
+<textarea id="text" name="text" maxlength="2000" required aria-invalid="{text_invalid}" aria-describedby="{text_described_by}">{text}</textarea>
+{error}
 <p class="actions"><button class="button filled" type="submit">Post</button></p>
 </form>
 <h2>The latest posts</h2>
