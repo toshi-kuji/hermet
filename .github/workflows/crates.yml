@@ -173,7 +173,11 @@ jobs:
             cat <<EOF
           The newest versions that the \`Cargo.toml\` files allow, from \`cargo update\` ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). No \`Cargo.toml\` changes.
 
-          The workflow starts CI and Website on this branch separately. Check those runs for the latest commit even if GitHub shows pull request workflows waiting for approval. For the CLI on macOS and Windows, run \`cli-os.yml\` on this branch by hand.
+          <!-- crates-results -->
+          Verification — starting for $SHA
+          <!-- /crates-results -->
+
+          The table follows the checks of the latest commit. GitHub can also say that some checks are waiting for approval: they are the same checks again, and need no approval. When a crate that depends on the operating system changes, run \`cli-os.yml\` on this branch too (macOS and Windows).
 
           EOF
             cat "$RUNNER_TEMP/update/report.md"
@@ -221,3 +225,5 @@ jobs:
             fi
             echo "[$workflow for $EXPECTED_SHA]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/$workflow?query=branch%3A$BRANCH)" >> "$GITHUB_STEP_SUMMARY"
           done
+          # Writes their results into the pull request
+          gh workflow run crates-results.yml --ref main -f branch="$BRANCH"

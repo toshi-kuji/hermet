@@ -1,0 +1,70 @@
+name: Show the results in the crates pull request
+
+# Keeps a table of the check results in the pull request of crates.yml, for its latest commit, until no check is running
+# (.github/scripts/crates-results.mjs says why GitHub does not show them itself).
+#
+# crates.yml starts it with the checks. It does not rely on workflow_run for those: GitHub documents that a token of a
+# workflow starts other workflows by workflow_dispatch, and does not say that the end of such a run is an event. The other
+# events are for what a person does: a check started or run again by hand, or a commit pushed to the branch.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: The branch of the pull request
+        type: string
+        required: true
+  workflow_run:
+    workflows: ["CI", "Website", "CLI on macOS and Windows"]
+    types: [requested, completed]
+    branches: ["automation/crates-*"]
+  push:
+    branches: ["automation/crates-*"]
+  # A change to this file or its script: the test only
+  pull_request:
+    paths:
+      - ".github/workflows/crates-results.yml"
+      - ".github/scripts/crates-results*.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node --test .github/scripts/crates-results.test.mjs
+
+  results:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    # The newest event takes over: it reads everything again
+    concurrency:
+      group: crates-results-${{ inputs.branch || github.event.workflow_run.head_branch || github.ref_name }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          # A branch name is text that others choose. The script checks it
+          BRANCH: ${{ inputs.branch || github.event.workflow_run.head_branch || github.ref_name }}
+        run: node .github/scripts/crates-results.mjs "$BRANCH"
