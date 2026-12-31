@@ -13,13 +13,14 @@
 //! this can keep files of its own in a folder of that name, and updating Hermet publishes none of them. A site without
 //! `static/` publishes none of them either, because nothing in it names one.
 //!
-//! Three things a build decides before compiling, when the references in Rust are not known yet:
-//! - **The Content-Security-Policy** allows the site's own images when a Rust file has the word `asset_url`, and its own
-//!   fonts when one also has `.woff` ([`Allows`]). A file nobody names changes neither. A reference that those two words
-//!   do not tell stops the build ([`publish`]), so a page never names an image its policy blocks.
-//! - **Whether the site has public files at all**: the same.
-//! - **`Generated::html_key`**, under which a page is kept across deploys: [`publish`] puts the references into it, in
-//!   the built Wasm ([`with_references`]).
+//! Two things that a build script writes before compiling depend on the files `asset_url!` names, which are not known yet.
+//! [`publish`] writes them into the built Wasm ([`settled`]), so a file nobody names changes neither:
+//! - **The Content-Security-Policy**, which allows the site's own images or fonts when it names one
+//!   ([`hermet_syntax::ASSETS_POLICY_MARK`]). The headers of generated pages get the same ([`publish_rendered`]).
+//! - **`Generated::html_key`**, under which a page is kept across deploys, which has the references in it.
+//!
+//! One thing cannot wait: whether the configuration serves the public directory. For `asset_url!` that goes by the text of
+//! the source ([`has_macro`]). A reference it does not tell stops the build; the text alone gives an empty directory.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -154,44 +155,47 @@ pub(crate) fn named_in_css(
     }
 }
 
-/// What the policy allows for the files that Rust names, decided before compiling.
+/// Whether a Rust file of the site has the word `asset_url`: the site may name a file of `assets/`, so the configuration has
+/// to serve the public directory. Nothing is published, and no policy is decided, by this.
+pub(crate) fn has_macro(source: &str) -> bool {
+    let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
+    source.match_indices("asset_url").any(|(at, word)| {
+        !source[..at].ends_with(part_of_name)
+            && !source[at + word.len()..].starts_with(part_of_name)
+    })
+}
+
+/// The kinds of files that `asset_url!` names.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Allows {
-    pub(crate) images: bool,
-    pub(crate) fonts: bool,
+struct Kinds {
+    images: bool,
+    fonts: bool,
 }
 
-impl Allows {
-    /// Takes in one Rust file of the site.
-    pub(crate) fn see(&mut self, source: &str) {
-        let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
-        self.images |= source.match_indices("asset_url").any(|(at, word)| {
-            !source[..at].ends_with(part_of_name)
-                && !source[at + word.len()..].starts_with(part_of_name)
-        });
-        self.fonts |= source.contains(".woff");
-    }
-
-    /// What was seen, for a site that uses `assets/` ([`in_use`]) or does not.
-    pub(crate) fn decide(self, in_use: bool) -> Self {
-        Self {
-            images: in_use && self.images,
-            fonts: in_use && self.images && self.fonts,
+impl Kinds {
+    fn of<'a>(rels: impl Iterator<Item = &'a String>) -> Self {
+        let mut kinds = Self::default();
+        for rel in rels {
+            match hermet_syntax::static_kind(rel) {
+                Some((StaticKind::Image, _)) => kinds.images = true,
+                Some((StaticKind::Font, _)) => kinds.fonts = true,
+                None => {}
+            }
         }
+        kinds
     }
 }
 
-/// What the build script writes for `hermet::generated!()` to put into the section: the files the CSS names, what the
-/// policy allows, and the key. Empty on a site that does not use `assets/`.
-pub(crate) fn section(css: &[StaticFile], images: bool, fonts: bool, key: &str) -> String {
+/// What the build script writes for `hermet::generated!()` to put into the section: the files the CSS names, the
+/// length of the policy, whether the public directory is served, and the key. Empty on a site that does not use `assets/`.
+pub(crate) fn section(css: &[StaticFile], policy: usize, serves: bool, key: &str) -> String {
     let mut text: String = css
         .iter()
         .map(|f| format!("css {}\t{}\n", f.rel, f.url))
         .collect();
-    for (allowed, line) in [(images, "allows image\n"), (fonts, "allows font\n")] {
-        if allowed {
-            text.push_str(line);
-        }
+    text.push_str(&format!("policy {policy}\n"));
+    if serves {
+        text.push_str("serves\n");
     }
     text.push_str(&format!("key {key}\n"));
     text
@@ -204,8 +208,9 @@ struct Named {
     rust: BTreeSet<(String, String)>,
     /// The same, from the CSS
     css: BTreeSet<(String, String)>,
-    images: bool,
-    fonts: bool,
+    /// The length of the policy the build script wrote
+    policy: usize,
+    serves: bool,
     key: Option<String>,
 }
 
@@ -223,12 +228,9 @@ impl Named {
                 Some(("css", rest)) => file(rest).map(|f| {
                     self.css.insert(f);
                 }),
-                Some(("allows", "image")) => {
-                    self.images = true;
-                    Some(())
-                }
-                Some(("allows", "font")) => {
-                    self.fonts = true;
+                Some(("policy", bytes)) => bytes.parse().ok().map(|n| self.policy = n),
+                None if line == "serves" => {
+                    self.serves = true;
                     Some(())
                 }
                 Some(("key", key)) => {
@@ -300,7 +302,7 @@ pub fn publish(root: &Path, main: &str) -> Result<(), String> {
     for path in &wasm {
         let e = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
         let bytes = fs::read(path).map_err(e)?;
-        if let Some(new) = with_references(&bytes)? {
+        if let Some(new) = settled(&bytes)? {
             fs::write(path, new).map_err(e)?;
         }
     }
@@ -366,14 +368,26 @@ fn publish_from(root: &Path, wasm: &[std::path::PathBuf]) -> Result<Named, Strin
         let file = named_file(root, rel, url)?;
         files.insert(file.url.clone(), file);
     }
-    let rust: Vec<&StaticFile> = named
-        .rust
+    if let (Some((rel, _)), false) = (named.rust.first(), named.serves) {
+        return Err(format!("{ASSETS_DIR}/{rel} is named with asset_url!, and the site's configuration does not serve files: Hermet adds that when a .rs file under src/ has the text asset_url. Write the asset_url! in a file under src/"));
+    }
+    // The build script checked its own policy (check_csp_size). Here the files of asset_url! are added to it
+    let kinds = Kinds::of(named.rust.iter().map(|(rel, _)| rel));
+    let css = Kinds::of(named.css.iter().map(|(rel, _)| rel));
+    let length = named.policy
+        + [
+            (kinds.images && !css.images, "; img-src 'self'"),
+            (kinds.fonts && !css.fonts, "; font-src 'self'"),
+        ]
         .iter()
-        .filter_map(|(_, url)| files.get(url))
-        .collect();
-    allowed(&rust, named.images, named.fonts)?;
-    // The policy, and with it the setting that serves the folder, may be there for a site that names nothing in the end
-    if named.images {
+        .filter(|(added, _)| *added)
+        .map(|(_, text)| text.len())
+        .sum::<usize>();
+    if length > hermet_syntax::CSP_LIMIT {
+        return Err(format!("the CSP header is {length} bytes with the files of {ASSETS_DIR}/ that asset_url! names, over the limit of {} bytes. Merge <style> elements to reduce the number of hashes", hermet_syntax::CSP_LIMIT));
+    }
+    // The setting that serves the folder may be there for a site that names nothing in the end
+    if named.serves {
         let public = root.join(PUBLIC_DIR);
         fs::create_dir_all(&public)
             .map_err(|e| format!("cannot create {}: {e}", public.display()))?;
@@ -383,13 +397,22 @@ fn publish_from(root: &Path, wasm: &[std::path::PathBuf]) -> Result<Named, Strin
 }
 
 /// The files the render program of static generation named (`list`: [`hermet_syntax::PRERENDER_ASSETS_ENV`]), published
-/// beside the ones of the Worker. `main` as for [`publish`].
-pub(crate) fn publish_rendered(root: &Path, main: &str, list: &Path) -> Result<(), String> {
+/// beside the ones of the Worker. `main` as for [`publish`]. `out` is what the program wrote: the policy of its pages is
+/// completed there.
+pub(crate) fn publish_rendered(
+    root: &Path,
+    main: &str,
+    list: &Path,
+    out: &Path,
+) -> Result<(), String> {
     let text = match fs::read_to_string(list) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("cannot read {}: {e}", list.display())),
     };
+    if !in_use(root) && text.is_empty() {
+        return Ok(());
+    }
     let site = fs::canonicalize(root).ok();
     let mut files = Vec::new();
     for line in text.lines() {
@@ -406,13 +429,44 @@ pub(crate) fn publish_rendered(root: &Path, main: &str, list: &Path) -> Result<(
         }
         files.push(named_file(root, rel, url)?);
     }
+    write(root, files.iter())?;
+    // What the generated pages may load: the files the program named, and the ones of the Worker, whose Server Islands
+    // are put into these pages
     let mut named = Named::default();
     for path in wasm_files(root, main)? {
         let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         named.take(&bytes)?;
     }
-    allowed(&files.iter().collect::<Vec<_>>(), named.images, named.fonts)?;
-    write(root, files.iter())
+    let rels = files.iter().map(|file| &file.rel);
+    allow_in_headers(
+        &out.join("_headers"),
+        Kinds::of(rels.chain(named.rust.iter().map(|(rel, _)| rel))),
+    )
+}
+
+/// Adds `kinds` to every Content-Security-Policy of the `_headers` that the render program wrote.
+fn allow_in_headers(path: &Path, kinds: Kinds) -> Result<(), String> {
+    if kinds == Kinds::default() || !path.is_file() {
+        return Ok(());
+    }
+    let e = |e: std::io::Error| format!("cannot change {}: {e}", path.display());
+    let text = fs::read_to_string(path).map_err(e)?;
+    let mut new = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        match line.split_once(':') {
+            Some((name, policy))
+                if line.starts_with([' ', '\t'])
+                    && name.trim().eq_ignore_ascii_case("content-security-policy") =>
+            {
+                let policy =
+                    hermet_syntax::csp_with_files(policy.trim(), kinds.images, kinds.fonts);
+                crate::check_csp_size(&policy)?;
+                new.push_str(&format!("{name}: {policy}\n"));
+            }
+            _ => new.push_str(line),
+        }
+    }
+    fs::write(path, new).map_err(e)
 }
 
 /// The file of `assets/` at `rel`, which has to be the one the code was compiled with (`url` has the hash of its contents).
@@ -422,20 +476,6 @@ fn named_file(root: &Path, rel: &str, url: &str) -> Result<StaticFile, String> {
         Some(_) => Err(format!("{ASSETS_DIR}/{rel} is not the file the site was compiled with: it changed during the build (run the command again), or another package has a file of that name (asset_url! can only be used in the site's own package)")),
         None => Err(format!("{ASSETS_DIR}/{rel} is named with asset_url! and is not in the site's {ASSETS_DIR}/: it was removed during the build, or asset_url! is in another package (it can only be used in the site's own package)")),
     }
-}
-
-/// Stops when the policy, decided before compiling, does not allow a file the compiled code names.
-fn allowed(files: &[&StaticFile], images: bool, fonts: bool) -> Result<(), String> {
-    for file in files {
-        let (ok, need) = match file.kind {
-            StaticKind::Image => (images, "the text asset_url"),
-            StaticKind::Font => (fonts, "the texts asset_url and .woff"),
-        };
-        if !ok {
-            return Err(format!("{ASSETS_DIR}/{} is named with asset_url!, and the site's Content-Security-Policy does not allow it: Hermet adds that when a .rs file under src/ has {need}. Write the asset_url! in a file under src/, with the path as it is", file.rel));
-        }
-    }
-    Ok(())
 }
 
 /// Removes the files under `/static/` in the public directory that are not in `keep` (URLs).
@@ -491,13 +531,15 @@ fn write<'a>(root: &Path, files: impl Iterator<Item = &'a StaticFile>) -> Result
     Ok(())
 }
 
-/// The Wasm with the references of `asset_url!` in its `Generated::html_key`, so that a page kept across deploys is
-/// rendered again when a file it can name has changed. `None` when there is nothing to change.
+/// The Wasm with what the compiler decided about `asset_url!`. `None` when there is nothing to change.
+/// - The kinds of files it names, for the policy ([`hermet_syntax::ASSETS_POLICY_MARK`])
+/// - The references in `Generated::html_key`, so that a page kept across deploys is rendered again when a file it can name
+///   has changed
 ///
 /// The build script gives the key before the site is compiled, and says which it gave (the `key` line). The new key is a
 /// hash of that one and of the URLs, which have the hash of each file's contents in them. It has the same length, so it is
 /// written over the first one where the module's data has it, and nothing else in the Wasm moves.
-fn with_references(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
+fn settled(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let mut named = Named::default();
     named.take(wasm)?;
     let Some(key) = named.key.as_ref().filter(|_| !named.rust.is_empty()) else {
@@ -514,20 +556,38 @@ fn with_references(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
                 .to_string(),
         );
     }
+    let kinds = Kinds::of(named.rust.iter().map(|(rel, _)| rel));
+    let digit = |on: bool| if on { b'1' } else { b'0' };
+    let mark = hermet_syntax::ASSETS_POLICY_MARK.as_bytes();
+    let digits = [digit(kinds.images), b' ', digit(kinds.fonts)];
     let mut out = wasm.to_vec();
-    let mut changed = false;
+    let mut marked = false;
     for range in target::data_ranges(wasm).unwrap_or_default() {
-        let mut at = range.start;
-        while let Some(i) = wasm[at..range.end]
-            .windows(key.len())
-            .position(|w| w == key.as_bytes())
-        {
-            out[at + i..at + i + key.len()].copy_from_slice(new.as_bytes());
-            at += i + key.len();
-            changed = true;
+        for at in places(&wasm[range.clone()], key.as_bytes()) {
+            let at = range.start + at;
+            out[at..at + key.len()].copy_from_slice(new.as_bytes());
+        }
+        for at in places(&wasm[range.clone()], mark) {
+            let at = range.start + at + mark.len();
+            if at + digits.len() <= range.end {
+                out[at..at + digits.len()].copy_from_slice(&digits);
+                marked = true;
+            }
         }
     }
-    Ok(changed.then_some(out))
+    if !marked {
+        return Err(format!("the built Worker does not say where its Content-Security-Policy takes the files of {ASSETS_DIR}/. Use the same version of hermet and hermet-build in Cargo.toml"));
+    }
+    Ok((out != wasm).then_some(out))
+}
+
+/// Where `bytes` has `text`.
+fn places(bytes: &[u8], text: &[u8]) -> Vec<usize> {
+    bytes
+        .windows(text.len())
+        .enumerate()
+        .filter_map(|(at, window)| (window == text).then_some(at))
+        .collect()
 }
 
 #[cfg(test)]
@@ -598,7 +658,7 @@ mod tests {
             fs::write(self.0.join("build/index.js"), "").unwrap();
             fs::write(
                 self.0.join("build/index_bg.wasm"),
-                wasm(&named, &read("hermet_gen.rs")),
+                wasm(&named, &data(&read("hermet_gen.rs"))),
             )
             .unwrap();
         }
@@ -625,12 +685,36 @@ mod tests {
             found
         }
 
-        fn key(&self) -> String {
+        fn data(&self) -> String {
             let wasm = fs::read(self.0.join("build/index_bg.wasm")).unwrap();
             let data = target::data_ranges(&wasm).unwrap().remove(0);
-            let text = String::from_utf8_lossy(&wasm[data]).into_owned();
-            text.split("html_key: \"").nth(1).unwrap()[..32].to_string()
+            String::from_utf8_lossy(&wasm[data]).into_owned()
         }
+
+        fn key(&self) -> String {
+            self.data().split("html_key: \"").nth(1).unwrap()[..32].to_string()
+        }
+
+        /// The policy the Worker sends: `Generated::csp`, with what `hermet::__generated` reads in the data.
+        fn policy(&self) -> String {
+            let data = self.data();
+            let csp = data.split("csp: \"").nth(1).unwrap();
+            let kinds = data
+                .split(hermet_syntax::ASSETS_POLICY_MARK)
+                .nth(1)
+                .unwrap()
+                .as_bytes();
+            hermet_syntax::csp_with_files(
+                &csp[..csp.find('"').unwrap()],
+                kinds[0] == b'1',
+                kinds[2] == b'1',
+            )
+        }
+    }
+
+    /// The data of a Worker: its generated values, and the place for the kinds of files as `hermet` has it.
+    fn data(generated: &str) -> String {
+        format!("{generated}{}0 0;", hermet_syntax::ASSETS_POLICY_MARK)
     }
 
     fn number(mut n: usize) -> Vec<u8> {
@@ -701,10 +785,10 @@ mod tests {
                     ),
                     (
                         hermet_syntax::ASSETS_SECTION,
-                        section(&[], true, false, &"0".repeat(32)).as_bytes(),
+                        section(&[], 100, true, &"0".repeat(32)).as_bytes(),
                     ),
                 ],
-                "",
+                &data(""),
             ),
         )
         .unwrap();
@@ -789,13 +873,10 @@ mod tests {
         let (given, first) = build(&["a.png"]);
         assert_ne!(given, first);
         let (code, lines) = site.generate().unwrap();
+        let policy = site.policy();
         assert!(
-            code.contains("img-src 'self'") && !code.contains("font-src"),
-            "{code}"
-        );
-        assert!(
-            lines.contains("allows image\n") && !lines.contains("allows font"),
-            "{lines}"
+            policy.contains("img-src 'self'") && !policy.contains("font-src"),
+            "{policy}"
         );
         // A file nobody names: added, then changed
         for text in ["new", "changed"] {
@@ -803,6 +884,7 @@ mod tests {
             site.put("assets/other.woff2", text);
             assert_eq!(site.generate().unwrap(), (code.clone(), lines.clone()));
             assert_eq!(build(&["a.png"]), (given.clone(), first.clone()));
+            assert_eq!(site.policy(), policy);
         }
         // One that asset_url! names, then one that the CSS names
         site.put("assets/a.png", "a2");
@@ -812,9 +894,90 @@ mod tests {
         site.put("assets/css.png", "css2");
         let (other, _) = build(&["a.png"]);
         assert_ne!(other, given);
-        // A font
-        site.put("src/lib.rs", "hermet::asset_url!(\"other.woff2\")");
-        assert!(site.generate().unwrap().0.contains("font-src 'self'"));
+        // Both kinds, then the font alone
+        build(&["a.png", "other.woff2"]);
+        assert!(site.policy().contains("img-src 'self'; font-src 'self'; "));
+        site.put("src/global.css", "");
+        build(&["other.woff2"]);
+        let policy = site.policy();
+        assert!(
+            policy.contains("font-src 'self'") && !policy.contains("img-src"),
+            "{policy}"
+        );
+    }
+
+    /// The word in a comment is not a reference (the review of #735): the first file that nobody names changes neither the
+    /// policy nor the key.
+    #[test]
+    fn the_word_in_a_comment_changes_nothing() {
+        let site = Folder::new("comment");
+        site.put("src/lib.rs", "// hermet::asset_url!(\"later.woff2\")");
+        site.compile(&[]);
+        let before = (site.policy(), site.key());
+        assert!(
+            !before.0.contains("img-src") && !before.0.contains("font-src"),
+            "{}",
+            before.0
+        );
+        for name in ["draft.png", "later.woff2"] {
+            site.put(&format!("assets/{name}"), "draft");
+            site.compile(&[]);
+            site.publish().unwrap();
+            assert_eq!((site.policy(), site.key()), before);
+            assert_eq!(site.public(), [] as [String; 0]);
+        }
+        // Named by the compiled code, it changes both
+        site.compile(&["draft.png"]);
+        site.publish().unwrap();
+        assert!(site.policy().contains("img-src 'self'"));
+        assert_ne!(site.key(), before.1);
+    }
+
+    /// The kind of a file does not depend on the case of its extension, and neither does the policy (the review of #735).
+    #[test]
+    fn a_font_with_an_uppercase_extension_is_allowed() {
+        let site = Folder::new("uppercase");
+        site.put("assets/Title.WOFF2", "font");
+        site.put("src/lib.rs", "hermet::asset_url!(\"Title.WOFF2\")");
+        site.compile(&["Title.WOFF2"]);
+        site.publish().unwrap();
+        assert_eq!(site.public(), [site.url("Title.WOFF2")]);
+        assert!(site.policy().contains("font-src 'self'"));
+    }
+
+    /// The limit counts what the named files add, and a Worker without the place for them is not sent with a policy that
+    /// blocks them.
+    #[test]
+    fn the_policy_has_to_hold_the_named_files() {
+        let site = Folder::new("limit");
+        site.put("assets/a.png", "a");
+        let publish = |policy: usize, data: &str| {
+            fs::create_dir_all(site.0.join("build")).unwrap();
+            fs::write(site.0.join("build/index.js"), "").unwrap();
+            fs::write(
+                site.0.join("build/index_bg.wasm"),
+                wasm(
+                    &[
+                        (hermet_syntax::ASSETS_SECTION, site.line("a.png").as_bytes()),
+                        (
+                            hermet_syntax::ASSETS_SECTION,
+                            section(&[], policy, true, &"0".repeat(32)).as_bytes(),
+                        ),
+                    ],
+                    data,
+                ),
+            )
+            .unwrap();
+            site.publish()
+        };
+        let most = hermet_syntax::CSP_LIMIT - "; img-src 'self'".len();
+        publish(most, &data("")).unwrap();
+        assert!(publish(most + 1, &data(""))
+            .unwrap_err()
+            .contains("over the limit"));
+        assert!(publish(most, "")
+            .unwrap_err()
+            .contains("the same version of hermet and hermet-build"));
     }
 
     #[test]
@@ -867,7 +1030,7 @@ mod tests {
             e
         };
         // No .rs file under src/ has the word
-        assert!(stops("a.png", &|| ()).contains("Content-Security-Policy does not allow it"));
+        assert!(stops("a.png", &|| ()).contains("does not serve files"));
         site.put("src/lib.rs", "hermet::asset_url!(\"a.png\")");
         assert!(stops("a.png", &|| site.put("assets/a.png", "changed"))
             .contains("is not the file the site was compiled with"));
@@ -888,25 +1051,44 @@ mod tests {
         site.compile(&["a.png"]);
         site.publish().unwrap();
         let list = site.0.join("list");
+        let out = site.0.join("rendered");
+        let headers = || fs::read_to_string(out.join("_headers")).unwrap();
+        // Two pages, one with a policy of its own that allows its images already
+        let rules = "/a/\n  content-security-policy: default-src 'none'; connect-src 'self'; form-action 'self'\n  referrer-policy: x\n/b/\n  content-security-policy: default-src 'none'; img-src https://i.example\n";
+        site.put("rendered/_headers", rules);
+        site.put("assets/native.woff2", "native");
         // The program named nothing
-        publish_rendered(&site.0, "build/index.js", &list).unwrap();
+        publish_rendered(&site.0, "build/index.js", &list, &out).unwrap();
         assert_eq!(site.public(), [site.url("a.png")]);
+        // What the Worker names is in the pages with its Server Islands
+        let images = rules.replace("connect-src 'self';", "connect-src 'self'; img-src 'self';");
+        assert_eq!(headers(), images);
         let line = |package: &Path| {
-            format!(
-                "{}\tnative.png\t{}\n",
-                package.display(),
-                site.url("native.png")
-            )
+            ["native.png", "native.woff2"]
+                .map(|rel| format!("{}\t{rel}\t{}\n", package.display(), site.url(rel)))
+                .concat()
         };
         fs::write(&list, line(&site.0)).unwrap();
-        publish_rendered(&site.0, "build/index.js", &list).unwrap();
-        assert_eq!(site.public(), [site.url("a.png"), site.url("native.png")]);
+        publish_rendered(&site.0, "build/index.js", &list, &out).unwrap();
+        assert_eq!(
+            site.public(),
+            ["a.png", "native.png", "native.woff2"].map(|rel| site.url(rel))
+        );
+        assert_eq!(
+            headers(),
+            images
+                .replace("img-src 'self';", "img-src 'self'; font-src 'self';")
+                .replace(
+                    "img-src https://i.example",
+                    "img-src https://i.example; font-src 'self'"
+                )
+        );
         // The next build starts from what the Worker names
         site.publish().unwrap();
         assert_eq!(site.public(), [site.url("a.png")]);
         // Another package has another assets/
         fs::write(&list, line(&site.0.join("src"))).unwrap();
-        assert!(publish_rendered(&site.0, "build/index.js", &list)
+        assert!(publish_rendered(&site.0, "build/index.js", &list, &out)
             .unwrap_err()
             .contains("render package of its own"));
         assert_eq!(site.public(), [site.url("a.png")]);

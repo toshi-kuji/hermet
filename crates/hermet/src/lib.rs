@@ -231,6 +231,42 @@ pub fn set_head(head: &'static str) {
     let _ = HEAD.set(head);
 }
 
+/// What the build decided, with the policy the site's `asset_url!` ask for. Which files they name is known once the site is
+/// compiled, after the policy was written: the build writes the answer into the Wasm
+/// ([`hermet_syntax::ASSETS_POLICY_MARK`]). On the build machine the policy is the written one, and static generation adds
+/// the same to the headers of the generated pages. Not an API.
+#[doc(hidden)]
+pub fn __generated(generated: &'static Generated) -> &'static Generated {
+    #[cfg(not(target_arch = "wasm32"))]
+    return generated;
+    #[cfg(target_arch = "wasm32")]
+    {
+        const MARK: &str = hermet_syntax::ASSETS_POLICY_MARK;
+        static KINDS: [u8; MARK.len() + 3] = {
+            let mut text = [b'0'; MARK.len() + 3];
+            let mut i = 0;
+            while i < MARK.len() {
+                text[i] = MARK.as_bytes()[i];
+                i += 1;
+            }
+            text[MARK.len() + 1] = b' ';
+            text
+        };
+        static WITH_FILES: OnceLock<Generated> = OnceLock::new();
+        // SAFETY: a reference to a static is valid to read. Volatile, so that the compiler does not take the digits it sees
+        // for the ones that will be there
+        let kinds = unsafe { std::ptr::read_volatile(&KINDS) };
+        let (images, fonts) = (kinds[MARK.len()] == b'1', kinds[MARK.len() + 2] == b'1');
+        if !images && !fonts {
+            return generated;
+        }
+        WITH_FILES.get_or_init(|| Generated {
+            csp: hermet_syntax::csp_with_files(generated.csp, images, fonts).leak(),
+            ..*generated
+        })
+    }
+}
+
 /// A file of `assets/` that code on the build machine names (`asset_url!`): told to the build when this is the render
 /// program of static generation, which publishes it ([`hermet_syntax::PRERENDER_ASSETS_ENV`]). Not an API.
 #[doc(hidden)]
@@ -277,7 +313,7 @@ macro_rules! generated {
             static NAMED: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets")).len()] = *include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets"));
         };
         static GENERATED: $crate::Generated = include!(concat!(env!("OUT_DIR"), "/hermet_gen.rs"));
-        &GENERATED
+        $crate::__generated(&GENERATED)
     }};
 }
 

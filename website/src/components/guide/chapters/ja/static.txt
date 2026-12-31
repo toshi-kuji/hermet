@@ -16,8 +16,8 @@ Images and fonts (assets/)
 Site folder
 サイトのフォルダ
 
-**Only the files that the site names are published.** A file is named with `hermet::asset_url!` in Rust, or with `url("…")` in the site's CSS. The other files in `assets/` stay out, and need no setting. `hermet check --full` lists them.
-**公開されるのは、サイトから参照したファイルだけです。** 参照には、Rustでは`hermet::asset_url!`、サイトのCSSでは`url("…")`を使います。`assets/`のほかのファイルは、設定しなくても公開されません。どのファイルが参照されていないかは、`hermet check --full`で確認できます。
+**Only the files that the site names are published.** A file is named with `hermet::asset_url!` in Rust, or with `url("…")` in the site's CSS. The other files in `assets/` stay out, and need no setting. `hermet check --full` lists them. If your site generates pages at build time, the list can also have files that only those pages use, and those are published. Do not delete a file only because it is in the list.
+**公開されるのは、サイトから参照したファイルだけです。** 参照には、Rustでは`hermet::asset_url!`、サイトのCSSでは`url("…")`を使います。`assets/`のほかのファイルは、設定しなくても公開されません。どのファイルが参照されていないかは、`hermet check --full`で確認できます。ビルド時にページを生成するサイトでは、生成するページだけが使うファイルもこの一覧に出ることがあります。そのファイルは公開されるので、一覧にあるという理由だけで削除しないでください。
 
 Name **only files that anyone may see**. They are served without going through the Gate, so do not name members-only images.
 参照するのは、**誰が見てもよいファイルだけ**にしてください。Gateを通らずに配信されるので、会員限定の画像は参照しないでください。
@@ -61,8 +61,8 @@ If the site already has an `assets/` folder, first look at what is in it, and mo
 Rename `static/` to `assets/`, and replace `static_url!` with `asset_url!`. The CSS and the served URLs (`/static/…`) stay as they are.
 `static/`を`assets/`に改名し、`static_url!`を`asset_url!`に置き換えます。CSSと、配信されるURL（`/static/…`）は変わりません。
 
-Every file in `static/` was published. In `assets/`, only the named ones are. Run `hermet check --full` to see which are not named. If one is used by its URL from outside the site, put it in `public/`.
-`static/`のファイルはすべて公開されていましたが、`assets/`では参照したものだけが公開されます。参照されていないファイルは、`hermet check --full`で確認できます。サイトの外からURLで使われているファイルは、`public/`に置いてください。
+Every file in `static/` was published. In `assets/`, only the named ones are. Run `hermet check --full` to see which are not named. (If your site generates pages at build time, some files in the list may be used by those pages.) If one is used by its URL from outside the site, put it in `public/`.
+`static/`のファイルはすべて公開されていましたが、`assets/`では参照したものだけが公開されます。参照されていないファイルは、`hermet check --full`で確認できます（ビルド時にページを生成するサイトでは、生成するページが使うファイルも一覧に出ることがあります）。サイトの外からURLで使われているファイルは、`public/`に置いてください。
 
 Images in several sizes (`srcset`)
 複数のサイズの画像（`srcset`）

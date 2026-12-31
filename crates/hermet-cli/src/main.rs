@@ -306,12 +306,14 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
             (0, Some(false)) => println!("No problems in the configuration or templates, but cargo build failed{target}"),
             (0, _) => {
                 if !unnamed.is_empty() {
-                    println!("Files in assets/ that no asset_url! or CSS names, so they are not published ({}):", unnamed.len());
+                    // The render program of static generation is not run here, so what it names is not known
+                    if evaluated_prerender {
+                        println!("Files in assets/ that the Worker's code and the CSS do not name ({}). The program that renders pages at build time may name some of them, and this command does not run it: do not take this for a list of unused files. hermet build puts every file it publishes in {}/static/:", unnamed.len(), hermet_build::PUBLIC_DIR);
+                    } else {
+                        println!("Files in assets/ that no asset_url! or CSS names, so they are not published ({}):", unnamed.len());
+                    }
                     for rel in &unnamed {
                         println!("  assets/{}", hermet_syntax::display_text(rel));
-                    }
-                    if evaluated_prerender {
-                        println!("  A file that only the render program of static generation names is listed here too, and hermet build publishes it.");
                     }
                 }
                 println!("No problems{target}. Warnings: {warnings}")

@@ -1139,7 +1139,7 @@ assets/
   img/logo.png
 ```
 
-- **Naming a file is what publishes it.** The build publishes the files named by `hermet::asset_url!("…")` in Rust or by `url("…")` in the site's CSS, and no other file of `assets/`: the source of a drawing or a photo not used yet can stay beside the finished image. There is nothing to configure, and a file that nothing names is not an error. `hermet check --full` lists the files that nothing names.
+- **Naming a file is what publishes it.** The build publishes the files named by `hermet::asset_url!("…")` in Rust or by `url("…")` in the site's CSS, and no other file of `assets/`: the source of a drawing or a photo not used yet can stay beside the finished image. There is nothing to configure, and a file that nothing names is not an error. `hermet check --full` lists the files that nothing names. On a site with static generation, it lists the files that the Worker's code and the CSS do not name, and it cannot tell which of them the render program names, because it does not run that program: do not delete a file because it is in that list. `hermet build` does run it, and what it published is in `.hermet/public/static/`.
   - What counts is what the compiler compiles, not what runs. `asset_url!` in a function that is never called can publish its file too, and Hermet does not promise to leave it out. Code taken out by `cfg`, and a comment, publish nothing.
   - An `asset_url!` in code that only the render program of static generation compiles (`#[cfg(not(target_arch = "wasm32"))]`) publishes its file when the program reaches it.
 - **Only for files that are public without authentication.** A request that matches a file is answered without going through the Gate, so do not name a members-only image or a private document.
@@ -1163,7 +1163,7 @@ assets/
   - A font: only inside a top-level `@font-face` in `global.css`, for example `url("fonts/serif-0.woff2")`.
   - An image: anywhere else, in the CSS of a component or a page and in `global.css`, for example `background: url("img/pattern.png")`.
   - Any other `url()` stops the build: another site, `data:`, a path that starts with `/`, a URL without quotes.
-- If the site names images, the CSP gets `img-src 'self'`; if it names fonts, `font-src 'self'`. Images and fonts from other sites cannot be loaded. The CSP is written before the site is compiled, so for `asset_url!` the build goes by the text of the `.rs` files under `src/`: `asset_url` for images, and `.woff` beside it for fonts. Which files are published does not depend on this.
+- If the site names images, the CSP gets `img-src 'self'`; if it names fonts, `font-src 'self'`. Images and fonts from other sites cannot be loaded. What counts is what the compiler compiles, as for publishing: a file that nothing names, or an `asset_url!` in a comment, does not change the policy.
 - Choose where the `@font-face` CSS goes with `[package.metadata.hermet] font_css` in Cargo.toml. Japanese fonts are split into many files, each with its own character range, so the CSS for one typeface approaches 100 KB (measured in `examples/law`).
   - `"inline"` (default): included in each page's `<style>` with the rest of the CSS, so it is sent with every HTML response.
   - `"external"`: only the `@font-face` rules go into a content-hashed `/static/fonts.<hash>.css`, which browsers cache for a long time. It is loaded with `<link rel="stylesheet">`, so on a first visit the first paint waits for this file. `'self'` is added to `style-src` in the CSP.
@@ -1182,7 +1182,7 @@ To move a site:
 1. If the site already has an `assets/` directory, look at what is in it, and move what is not for the site to a directory of another name.
 2. Rename `static/` to `assets/`.
 3. Replace `static_url!` with `asset_url!`. `url("…")` in CSS stays as it is.
-4. Run `hermet check --full`. It lists the files of `assets/` that nothing names, which are no longer published. If one is used by its URL from outside the site, put it in `public/` ([Files at a fixed URL](#files-at-a-fixed-url-public)).
+4. Run `hermet check --full`. It lists the files of `assets/` that nothing names, which are no longer published (with static generation, the list can have files that the render program names, which are published). If one is used by its URL from outside the site, put it in `public/` ([Files at a fixed URL](#files-at-a-fixed-url-public)).
 
 The URLs do not change: a file keeps `/static/<name>.<hash>.<extension>`.
 

@@ -1745,11 +1745,11 @@ fn try_generate_parts_into(
         problems.push(Diagnostic::new("site.unreadable", "src", e));
         return Err(problems);
     }
-    let mut allows = assets::Allows::default();
+    let mut names_assets = false;
     for file in &rust_files {
         match fs::read_to_string(file) {
             Ok(src) => {
-                allows.see(&src);
+                names_assets |= assets::has_macro(&src);
                 if let Some(problem) = check_rust_source(&src) {
                     problems.push(Diagnostic::new(
                         "rust.hand_written_template",
@@ -1932,7 +1932,6 @@ fn try_generate_parts_into(
         Err(found) => problems.extend(found),
     }
 
-    let allows = allows.decide(assets::in_use(root));
     if !uses_static {
         match assets::named_in_css(root, &extracted_templates) {
             Ok(found) => {
@@ -1971,6 +1970,11 @@ fn try_generate_parts_into(
     let has_client_js =
         assets.iter().any(|a| a.kind == Kind::Module) || !modules.is_empty() || !later.is_empty();
 
+    // Whether the configuration serves the public directory has to be known before the site is compiled, so for asset_url!
+    // the text of the source says it. A site where no asset_url! is compiled in the end serves an empty directory
+    names_assets &= assets::in_use(root);
+    let mut serves = !statics.is_empty() || !fixed.is_empty() || names_assets || has_client_js;
+
     // The Rust configuration: one resolved environment. Whether the site has public files is known only here (static/ files,
     // Client Island JS, or a static generation build), so the public directory is added here, and then the configuration
     // checks run on this one environment
@@ -1991,8 +1995,9 @@ fn try_generate_parts_into(
                         Err(e) => problems.push(Diagnostic::new("site.prerender", "Cargo.toml", e).key("package.metadata.hermet.prerender")),
                     }
                 }
-                let has_files = !statics.is_empty() || !fixed.is_empty() || allows.images;
+                let has_files = !statics.is_empty() || !fixed.is_empty() || names_assets;
                 let public_files = has_files || has_client_js || prerender;
+                serves = public_files;
                 match target::Resolved::from_config_json(text, public_files) {
                     Err(e) => problems.push(config_problem(e)),
                     Ok(env) => {
@@ -2268,11 +2273,11 @@ fn try_generate_parts_into(
     };
     // If the public files include images, allow img-src, and if they include fonts, font-src, for the same site only (plan 11.2).
     // img-src is also added when the site declares images in Cargo.toml (icons placed at fixed URLs, etc.)
-    // Of assets/, the images and fonts the CSS names are known here, and the ones asset_url! names are not yet (assets::Allows)
+    // Of assets/, the images and fonts the CSS names are known here, and the ones asset_url! names are added once the site is compiled (assets::publish)
     let mut media = String::new();
     // Images and a web app manifest in public/ are allowed the same way (the build sees them, so no declaration is needed)
-    let static_images = allows.images || statics.iter().any(|f| f.kind == StaticKind::Image);
-    let static_fonts = allows.fonts || statics.iter().any(|f| f.kind == StaticKind::Font);
+    let static_images = statics.iter().any(|f| f.kind == StaticKind::Image);
+    let static_fonts = statics.iter().any(|f| f.kind == StaticKind::Font);
     if images_src || static_images || fixed.iter().any(|f| f.kind == FixedKind::Image) {
         media.push_str("; img-src 'self'");
     }
@@ -2414,7 +2419,7 @@ fn try_generate_parts_into(
         page_styles.join(", "),
     );
     let assets = if assets::in_use(root) {
-        assets::section(&statics, static_images, static_fonts, &html_key)
+        assets::section(&statics, csp.len(), serves, &html_key)
     } else {
         String::new()
     };

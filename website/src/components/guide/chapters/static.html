@@ -2,7 +2,7 @@
 <p>Images, fonts, and HTML that you made as files in advance can be served from Cloudflare Static Assets. Requests for these files are answered without going through the Worker.</p><h2 id="images-and-fonts-static">Images and fonts (assets/)</h2><x-code class="doc-code doc-diagram" data-file><span class="doc-file">Site folder</span><pre class="highlight" data-lang="text"><code class="language-text">assets/
   fonts/serif-0.woff2
   img/logo.png</code></pre></x-code><ul>
-<li><strong>Only the files that the site names are published.</strong> A file is named with <code>hermet::asset_url!</code> in Rust, or with <code>url("…")</code> in the site's CSS. The other files in <code>assets/</code> stay out, and need no setting. <code>hermet check --full</code> lists them.</li>
+<li><strong>Only the files that the site names are published.</strong> A file is named with <code>hermet::asset_url!</code> in Rust, or with <code>url("…")</code> in the site's CSS. The other files in <code>assets/</code> stay out, and need no setting. <code>hermet check --full</code> lists them. If your site generates pages at build time, the list can also have files that only those pages use, and those are published. Do not delete a file only because it is in the list.</li>
 <li>Name <strong>only files that anyone may see</strong>. They are served without going through the Gate, so do not name members-only images.</li>
 <li>Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) can be named.</li>
 <li>In templates, use <code>hermet::asset_url!("img/logo.png")</code>. A missing file is a compile error.</li>
@@ -16,7 +16,7 @@
 <li>When a site has both folders, <code>static/</code> is used and <code>assets/</code> is not. <code>asset_url!</code> then stops the build.</li>
 <li>If the site already has an <code>assets/</code> folder, first look at what is in it, and move what is not for the site to a folder of another name.</li>
 <li>Rename <code>static/</code> to <code>assets/</code>, and replace <code>static_url!</code> with <code>asset_url!</code>. The CSS and the served URLs (<code>/static/…</code>) stay as they are.</li>
-<li>Every file in <code>static/</code> was published. In <code>assets/</code>, only the named ones are. Run <code>hermet check --full</code> to see which are not named. If one is used by its URL from outside the site, put it in <code>public/</code>.</li>
+<li>Every file in <code>static/</code> was published. In <code>assets/</code>, only the named ones are. Run <code>hermet check --full</code> to see which are not named. (If your site generates pages at build time, some files in the list may be used by those pages.) If one is used by its URL from outside the site, put it in <code>public/</code>.</li>
 </ul><h3 id="images-in-several-sizes-srcset">Images in several sizes (<code>srcset</code>)</h3><p>A template can offer one image in several sizes, and the browser fetches the one that fits its screen. The URL of each file goes in a field of type <code>SrcsetUrl</code>.</p><x-code class="doc-code" data-file><span class="doc-file">The view (Rust)</span><pre><code>pub struct Header {
     pub logo_1x: SrcsetUrl,
     pub logo_2x: SrcsetUrl,

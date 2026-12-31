@@ -30,6 +30,11 @@ fn never_called() -> Url {
     hermet::asset_url!("unused_fn.png")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn font() -> Url {
+    hermet::asset_url!("Title.WOFF2")
+}
+
 #[cfg(any())]
 fn taken_out() -> Url {
     hermet::asset_url!("taken_out.png")
@@ -42,14 +47,14 @@ pub async fn now(_: context::BundledPage) -> Result<Option<HomeView>> {
 
 pub async fn load(_: context::BundledPage) -> Result<Option<HomeView>> {
     #[cfg(not(target_arch = "wasm32"))]
-    let image = picture!("native.png");
+    let (image, _) = (picture!("native.png"), font());
     #[cfg(target_arch = "wasm32")]
     let image = picture!("alias.png");
     Ok(Some(HomeView { image }))
 }
 "#;
 
-/// The files served under `/static/`, without their hashes.
+/// The files served under `/static/`, without their hashes. The URL has the extension in lowercase.
 fn served(site: &Path) -> BTreeSet<String> {
     fn list(base: &Path, dir: &Path, out: &mut BTreeSet<String>) {
         for entry in fs::read_dir(dir).into_iter().flatten() {
@@ -153,6 +158,7 @@ fn only_what_the_site_names_is_published() {
         "private.png",
         "drawing.psd",
         "Not a name.png",
+        "Title.WOFF2",
     ] {
         put(&format!("assets/{name}"), name);
     }
@@ -164,6 +170,7 @@ fn only_what_the_site_names_is_published() {
         "native.png",
         "css.png",
         "unused_fn.png",
+        "Title.woff2",
     ]);
     let text = builds();
     assert_eq!(served(&site), named, "{text}");
@@ -173,8 +180,18 @@ fn only_what_the_site_names_is_published() {
     );
     assert!(home().contains("<img src=\"/static/native."), "{}", home());
     let before = wasm();
-    let csp = |wasm: &[u8]| String::from_utf8_lossy(wasm).contains("img-src 'self'");
-    assert!(csp(&before));
+    // The policy: the Worker is told of the images it names, and the generated page also of the render program's font
+    let kinds = |wasm: &[u8]| {
+        let text = String::from_utf8_lossy(wasm).into_owned();
+        let at = text.find(hermet_syntax::ASSETS_POLICY_MARK).unwrap();
+        text[at + hermet_syntax::ASSETS_POLICY_MARK.len()..][..3].to_string()
+    };
+    assert_eq!(kinds(&before), "1 0");
+    let headers = fs::read_to_string(site.join(".hermet/public/_headers")).unwrap();
+    assert!(
+        headers.contains("; img-src 'self'; font-src 'self'; "),
+        "{headers}"
+    );
 
     // Files nobody names: added and changed, they compile nothing and the Worker is the same, with its key of the kept HTML
     put("assets/private.png", "changed");
@@ -213,13 +230,31 @@ fn only_what_the_site_names_is_published() {
         &HOME.replace("\"unused_fn.png\"", "\"css.png\""),
     );
     builds();
-    let fewer = names(&["img/worker.png", "alias.png", "native.png", "css.png"]);
+    let fewer = names(&[
+        "img/worker.png",
+        "alias.png",
+        "native.png",
+        "css.png",
+        "Title.woff2",
+    ]);
     assert_eq!(served(&site), fewer);
 
-    // check --full lists what nothing names
+    // check --full lists what the Worker and the CSS do not name. The render program names native.png, so the list does not
+    // say that its files are unused
     let (code, text) = hermet("check --full");
     assert_eq!(code, Some(0), "{text}");
-    for name in ["private.png", "drawing.psd", "Not a name.png", "new.woff2"] {
+    assert!(
+        text.contains("do not take this for a list of unused files")
+            && !text.contains("they are not published"),
+        "{text}"
+    );
+    for name in [
+        "native.png",
+        "private.png",
+        "drawing.psd",
+        "Not a name.png",
+        "new.woff2",
+    ] {
         assert!(
             text.contains(&format!("  assets/{name}\n")),
             "{name}: {text}"

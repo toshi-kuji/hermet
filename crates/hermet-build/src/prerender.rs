@@ -426,7 +426,8 @@ fn steps(
         .collect();
     command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
     if let Some(main) = resolved.main() {
-        crate::assets::publish_rendered(root, main, &assets_list).map_err(at(Step::Render))?;
+        crate::assets::publish_rendered(root, main, &assets_list, &out)
+            .map_err(at(Step::Render))?;
     }
 
     // 4. Assemble the site

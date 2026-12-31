@@ -4130,11 +4130,42 @@ pub const PUBLIC_FILES_SECTION: &str = "hermet_public_files";
 /// - `rust <rel>\t<url>`: written by each `hermet::asset_url!` where it is expanded, so the compiler decides which there
 ///   are (an alias, `cfg`, a call from another macro). One in a function that is never called is there too
 /// - `css <rel>\t<url>`: a `url(…)` of the site's CSS, from the build script (`hermet::generated!()` writes it)
-/// - `allows image`, `allows font`: what the Content-Security-Policy allows, from the build script
+/// - `policy <bytes>`: the length of the Content-Security-Policy the build script wrote, before the references were known
+/// - `serves`: the configuration serves the public directory
 /// - `key <html_key>`: the value the build script gave `Generated::html_key`, before the references were known
 ///
 /// Empty, so not there, on a site that does not use `assets/`.
 pub const ASSETS_SECTION: &str = "hermet_assets";
+
+/// Where a built Worker reads which kinds of files `asset_url!` names, in the data of its Wasm: this text, then `0` or `1`
+/// for images, a space, and `0` or `1` for fonts. The commands that build the site write the digits after the compiler
+/// ([`ASSETS_SECTION`]), and the Worker adds what they say to its policy ([`csp_with_files`]).
+pub const ASSETS_POLICY_MARK: &str = "hermet asset_url! names images, fonts: ";
+
+/// The Content-Security-Policy with the images or the fonts of the same site allowed, for the files that `asset_url!`
+/// names. A directive that is there already is left as it is.
+pub fn csp_with_files(csp: &str, images: bool, fonts: bool) -> String {
+    let mut parts: Vec<&str> = csp.split("; ").collect();
+    let name = |part: &str| part.split(' ').next().unwrap_or("").to_ascii_lowercase();
+    // Where the build writes them: after connect-src, images first
+    for (add, directive, policy, after) in [
+        (images, "img-src", "img-src 'self'", &["connect-src"][..]),
+        (
+            fonts,
+            "font-src",
+            "font-src 'self'",
+            &["img-src", "connect-src"][..],
+        ),
+    ] {
+        if add && !parts.iter().any(|part| name(part) == directive) {
+            let at = after
+                .iter()
+                .find_map(|before| parts.iter().position(|part| name(part) == *before));
+            parts.insert(at.map_or(parts.len(), |at| at + 1), policy);
+        }
+    }
+    parts.join("; ")
+}
 
 /// The environment variable with the file in which the render program of static generation writes the files of `assets/`
 /// it named (`hermet::asset_url!`), one line each: the package's folder, the path in `assets/`, and the URL, separated
