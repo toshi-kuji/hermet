@@ -30,14 +30,68 @@ const KEPT = 1000;
 // A batch starts this long after its first message, so that what one handler sends is delivered together
 const LINGER_MS = 20;
 
-const queues = new Map(); // queue -> the messages waiting, in order
-const watched = new Map(); // id -> { deliveries, end } of a message put by hermet dev queue, until it is read
+const queues = new Map(); // queue -> { items, head, bytes }
+const watched = new Map(); // id -> { deliveries, end, done, resolve } of a message put by hermet dev queue, until it is read
 let draining = false;
 
-function waiting(queue) {
-  let list = queues.get(queue);
-  if (!list) queues.set(queue, (list = []));
-  return list;
+function queueState(queue) {
+  let state = queues.get(queue);
+  if (!state) queues.set(queue, (state = { items: [], head: 0, bytes: 0 }));
+  return state;
+}
+
+function compact(state) {
+  if (state.head === state.items.length) {
+    state.items = [];
+    state.head = 0;
+  } else if (state.head >= 1024 && state.head * 2 >= state.items.length) {
+    state.items = state.items.slice(state.head);
+    state.head = 0;
+  }
+}
+
+function queueLength(queue) {
+  const state = queues.get(queue);
+  return state ? state.items.length - state.head : 0;
+}
+
+function peekOldest(queue) {
+  const state = queues.get(queue);
+  return state && state.head < state.items.length ? state.items[state.head] : undefined;
+}
+
+function enqueue(queue, message) {
+  const state = queueState(queue);
+  state.items.push(message);
+  state.bytes += size(message.body);
+  return state;
+}
+
+function dequeueOne(queue) {
+  const state = queues.get(queue);
+  if (!state || state.head >= state.items.length) return undefined;
+  const message = state.items[state.head];
+  state.items[state.head] = undefined;
+  state.head++;
+  state.bytes -= size(message.body);
+  compact(state);
+  return message;
+}
+
+function dequeueBatch(queue, max) {
+  const state = queues.get(queue);
+  if (!state || state.head >= state.items.length || max <= 0) return [];
+  const count = Math.min(max, state.items.length - state.head);
+  const batch = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const message = state.items[state.head];
+    state.items[state.head] = undefined;
+    state.head++;
+    state.bytes -= size(message.body);
+    batch[i] = message;
+  }
+  compact(state);
+  return batch;
 }
 
 const newId = () => crypto.randomUUID().replaceAll("-", "");
@@ -54,12 +108,11 @@ const size = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith("==") ? 2
 // `from`: the message this one continues in a dead letter queue (it keeps its id and the time it was sent)
 function put(env, queue, format, body, delay, from) {
   const message = { id: from?.id ?? newId(), timestamp: from?.timestamp ?? Date.now(), attempts: 0, format, body };
-  const list = waiting(queue);
-  list.push(message);
+  enqueue(queue, message);
   if (delay > 0) console.log(`hermet dev: queue ${queue}: a delay of ${delay} s was asked for; it is not waited for here`);
   if (!env.CONSUMERS[queue]) {
-    if (list.length > KEPT) list.shift();
-    console.log(`hermet dev: queue ${queue}: message ${message.id} kept (this site has no consumer for the queue; ${list.length} kept)`);
+    if (queueLength(queue) > KEPT) dequeueOne(queue);
+    console.log(`hermet dev: queue ${queue}: message ${message.id} kept (this site has no consumer for the queue; ${queueLength(queue)} kept)`);
   }
   return message;
 }
@@ -79,7 +132,7 @@ function finished(answer, id) {
 }
 
 async function deliver(env, queue, consumer) {
-  const batch = waiting(queue).splice(0, consumer.maxBatchSize);
+  const batch = dequeueBatch(queue, consumer.maxBatchSize);
   for (const message of batch) message.attempts++;
   let answer;
   try {
@@ -101,6 +154,7 @@ async function deliver(env, queue, consumer) {
       if (!watch) return;
       watch.end = how;
       watched.delete(message.id);
+      watch.resolve();
     };
     if (watch) watch.deliveries = message.attempts;
     if (finished(answer, message.id)) {
@@ -108,7 +162,7 @@ async function deliver(env, queue, consumer) {
       end("done");
     } else if (message.attempts < tries) {
       console.log(consumer.retryDelay > 0 ? `${said}: retried (retry_delay ${consumer.retryDelay} s is not waited for here)` : `${said}: retried`);
-      waiting(queue).push(message);
+      enqueue(queue, message);
     } else if (consumer.deadLetterQueue) {
       console.log(`${said}: not done; moved to the dead letter queue ${consumer.deadLetterQueue}`);
       end("dead letter queue " + consumer.deadLetterQueue);
@@ -127,7 +181,7 @@ async function drain(env) {
   try {
     await scheduler.wait(LINGER_MS);
     for (;;) {
-      const queue = Object.keys(env.CONSUMERS).find((name) => waiting(name).length > 0);
+      const queue = Object.keys(env.CONSUMERS).find((name) => queueLength(name) > 0);
       if (!queue) break;
       await deliver(env, queue, env.CONSUMERS[queue]);
     }
@@ -147,11 +201,20 @@ export default {
       const queue = Object.keys(env.CONSUMERS).find((name) => env.CONSUMERS[name].consumer === consumer);
       if (!queue) return new Response("no such consumer\n", { status: 404 });
       const message = put(env, queue, "json", base64(new TextEncoder().encode(JSON.stringify(body))), 0);
-      const watch = { deliveries: 0, end: null };
+      let resolve;
+      const done = new Promise((r) => {
+        resolve = r;
+      });
+      const watch = { deliveries: 0, end: null, done, resolve };
       watched.set(message.id, watch);
+      const ownsDrain = !draining;
       ctx.waitUntil(drain(env));
-      // Looked at from this request's own timer: the loop that finishes the message may run in another request
-      while (watch.end === null) await scheduler.wait(20);
+      if (ownsDrain) {
+        await watch.done;
+      } else {
+        // Looked at from this request's own timer: the loop that finishes the message may run in another request
+        while (watch.end === null) await Promise.race([watch.done, scheduler.wait(20)]);
+      }
       return Response.json({ queue, id: message.id, deliveries: watch.deliveries, end: watch.end });
     }
 
@@ -178,8 +241,12 @@ export default {
       return new Response("not found\n", { status: 404 });
     }
     ctx.waitUntil(drain(env));
-    const list = waiting(queue);
-    const metrics = { backlogCount: list.length, backlogBytes: list.reduce((sum, m) => sum + size(m.body), 0), oldestMessageTimestamp: list[0]?.timestamp ?? 0 };
+    const state = queues.get(queue);
+    const metrics = {
+      backlogCount: queueLength(queue),
+      backlogBytes: state?.bytes ?? 0,
+      oldestMessageTimestamp: peekOldest(queue)?.timestamp ?? 0,
+    };
     return Response.json(pathname === "/metrics" ? metrics : { metadata: { metrics } });
   },
 };
