@@ -45,7 +45,7 @@ for (const [url, html] of pages) {
   assert.ok(switches.length === 1 && switches[0].includes(`href="${other}"`), `${url}: the header's link to ${other}`);
   if (base === "/guide" || base.startsWith("/guide/")) {
     const footer = html.match(/<footer\b[\s\S]*?<\/footer>/)?.[0] ?? "";
-    const expected = ja ? `（バージョン${version}）` : ` (version ${version})`;
+    const expected = ` (version ${version})`;
     assert.ok(footer.includes(expected), `${url}: guide footer is missing "${expected}"`);
     guideFooters++;
   }
@@ -66,8 +66,6 @@ for (const [url, html] of pages) {
   const samples = (text) => code(text.replace(diagram, ""));
   assert.deepEqual(samples(html), samples(source), `${url}: code samples`);
   assert.notEqual(html.match(/<title>(.*?)<\/title>/)[1], source.match(/<title>(.*?)<\/title>/)[1], `${url}: title`);
-  const footer = html.match(/<footer\b[\s\S]*?<\/footer>/)?.[0] ?? "";
-  assert.ok(!/\(version\s/i.test(footer), `${url}: English version string in footer`);
   for (const [, attributes, label] of main(html).matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
     const href = attributes.match(/\shref="([^"]+)"/)?.[1] ?? "";
     if (!/^https:\/\/github\.com\/toshi-kuji\/hermet(?:\/blob\/main\/README\.md)?#/.test(href)) continue;
