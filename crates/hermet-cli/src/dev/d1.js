@@ -56,7 +56,8 @@ export class Database extends DurableObject {
     for (const sql of found.length > 0 ? found : [text]) {
       const bytes = new TextEncoder().encode(sql).length;
       if (bytes > STATEMENT_MAX) throw new Error(`statement too long: a statement of ${bytes} bytes is over D1's limit of ${STATEMENT_MAX} bytes for one statement: ${sql.slice(0, 60)}...`);
-      this.ctx.storage.sql.exec(sql);
+      // Read every row: a statement that gives rows runs only as far as they are read, and an error can come at a later one
+      for (const _row of this.ctx.storage.sql.exec(sql).raw()) { /* not used */ }
     }
   }
 

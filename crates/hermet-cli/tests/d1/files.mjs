@@ -53,6 +53,31 @@ test("a migration and its record: both or neither", async () => {
   assert.equal(await tables("unrecorded"), 0);
 });
 
+test("a statement that gives rows runs to its last row", async () => {
+  // The JSON of the second row is wrong: the SELECT fails only when that row is read
+  const sql = (table) => `CREATE TABLE ${table} (v TEXT);
+INSERT INTO ${table} VALUES ('{}'), ('bad');
+SELECT json_extract(v, '$.name') FROM ${table};`;
+  const answer = await file(sql("rows_file"));
+  assert.equal(answer.success, false);
+  assert.match(answer.error, /malformed JSON/);
+  assert.equal(await tables("rows_file"), 0);
+
+  const failed = await apply("rows", sql("rows_migration"));
+  assert.equal(failed.success, false);
+  assert.match(failed.error, /malformed JSON/);
+  assert.equal(await tables("rows_migration"), 0);
+  assert.deepEqual(await query("SELECT name FROM history WHERE name = 'rows'"), []);
+
+  const returning = (table) => `CREATE TABLE ${table} (id INTEGER PRIMARY KEY);
+INSERT INTO ${table} VALUES (1), (2), (3) RETURNING id;
+ALTER TABLE ${table} ADD COLUMN v TEXT;`;
+  assert.equal((await loaded(returning("returned"))).changes, 3);
+  assert.deepEqual(await query("SELECT count(*) AS n FROM returned"), [{ n: 3 }]);
+  assert.deepEqual(await apply("returning", returning("returned_migration")), { success: true });
+  assert.deepEqual(await query("SELECT count(*) AS n FROM returned_migration"), [{ n: 3 }]);
+});
+
 test("a ; in a string, a quoted name or a comment", async () => {
   await loaded(`\uFEFF-- a comment; with 'one quote
 /* another; "one */ CREATE TABLE "semi;colon" ("a;""b" TEXT, [c;d] TEXT, \`e;f\` TEXT); ;;
