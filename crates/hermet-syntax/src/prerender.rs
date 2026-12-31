@@ -96,34 +96,93 @@ pub fn xml_rule() -> String {
 
 /// Matches a normalized path or segment against a pattern (`*` matches any characters, `:name` matches one non-empty segment without `/`).
 fn wildcard_matches(pattern: &str, path: &str) -> bool {
-    if pattern.is_ascii() && path.is_ascii() {
-        fn go_ascii(p: &[u8], s: &[u8]) -> bool {
-            match p.first() {
-                None => s.is_empty(),
-                Some(b'*') => (0..=s.len()).rev().any(|i| go_ascii(&p[1..], &s[i..])),
-                Some(b':') if p.get(1).is_some_and(|c| c.is_ascii_alphabetic()) => {
-                    let name = 1 + p[2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
-                    let seg = s.iter().take_while(|c| **c != b'/').count();
-                    (1..=seg).rev().any(|i| go_ascii(&p[1 + name..], &s[i..]))
+    trait PatternUnit: Copy + Eq {
+        const STAR: Self;
+        const COLON: Self;
+        const SLASH: Self;
+        fn is_ident_start(self) -> bool;
+        fn is_ident_continue(self) -> bool;
+    }
+    impl PatternUnit for u8 {
+        const STAR: Self = b'*';
+        const COLON: Self = b':';
+        const SLASH: Self = b'/';
+        fn is_ident_start(self) -> bool {
+            self.is_ascii_alphabetic()
+        }
+        fn is_ident_continue(self) -> bool {
+            self.is_ascii_alphanumeric() || self == b'_'
+        }
+    }
+    impl PatternUnit for char {
+        const STAR: Self = '*';
+        const COLON: Self = ':';
+        const SLASH: Self = '/';
+        fn is_ident_start(self) -> bool {
+            self.is_ascii_alphabetic()
+        }
+        fn is_ident_continue(self) -> bool {
+            self.is_ascii_alphanumeric() || self == '_'
+        }
+    }
+    fn matches_dp<T: PatternUnit>(p: &[T], s: &[T]) -> bool {
+        let n = s.len();
+        let mut curr = vec![false; n + 1];
+        let mut next = vec![false; n + 1];
+        curr[0] = true;
+        let mut pi = 0;
+        while pi < p.len() {
+            let mut any_reachable = false;
+            if p[pi] == T::STAR {
+                while pi < p.len() && p[pi] == T::STAR {
+                    pi += 1;
                 }
-                Some(c) => s.first() == Some(c) && go_ascii(&p[1..], &s[1..]),
+                let mut seen = false;
+                for (dst, &src) in next.iter_mut().zip(curr.iter()) {
+                    seen |= src;
+                    *dst = seen;
+                }
+                any_reachable = seen;
+            } else if p[pi] == T::COLON && p.get(pi + 1).is_some_and(|c| c.is_ident_start()) {
+                pi += 2;
+                while pi < p.len() && p[pi].is_ident_continue() {
+                    pi += 1;
+                }
+                next[0] = false;
+                let mut open = false;
+                for ((&ch, &prev), dst) in s.iter().zip(curr.iter()).zip(next[1..].iter_mut()) {
+                    if ch == T::SLASH {
+                        open = false;
+                        *dst = false;
+                    } else {
+                        open |= prev;
+                        *dst = open;
+                        any_reachable |= open;
+                    }
+                }
+            } else {
+                let c = p[pi];
+                pi += 1;
+                next[0] = false;
+                for ((&ch, &prev), dst) in s.iter().zip(curr.iter()).zip(next[1..].iter_mut()) {
+                    let hit = prev && ch == c;
+                    *dst = hit;
+                    any_reachable |= hit;
+                }
             }
-        }
-        return go_ascii(pattern.as_bytes(), path.as_bytes());
-    }
-    fn go(p: &[char], s: &[char]) -> bool {
-        match p.first() {
-            None => s.is_empty(),
-            Some('*') => (0..=s.len()).rev().any(|i| go(&p[1..], &s[i..])),
-            Some(':') if p.get(1).is_some_and(|c| c.is_ascii_alphabetic()) => {
-                let name = 1 + p[2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count();
-                let seg = s.iter().take_while(|c| **c != '/').count();
-                (1..=seg).rev().any(|i| go(&p[1 + name..], &s[i..]))
+            if !any_reachable {
+                return false;
             }
-            Some(c) => s.first() == Some(c) && go(&p[1..], &s[1..]),
+            std::mem::swap(&mut curr, &mut next);
         }
+        curr[n]
     }
-    go(&pattern.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
+    if pattern.is_ascii() && path.is_ascii() {
+        return matches_dp(pattern.as_bytes(), path.as_bytes());
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    let s: Vec<char> = path.chars().collect();
+    matches_dp(&p, &s)
 }
 
 /// Whether a `_headers` rule URL pattern matches the path (same rules as Cloudflare serving: `*` matches any number of characters,
@@ -3577,5 +3636,150 @@ https://two.example/docs/v:ver/:file.html
         });
         assert_eq!(visited, 2);
         assert_eq!(result, ControlFlow::Break("/p".to_string()));
+    }
+
+    fn ref_wildcard_matches(pattern: &str, path: &str) -> bool {
+        fn go(p: &[char], s: &[char]) -> bool {
+            match p.first() {
+                None => s.is_empty(),
+                Some('*') => (0..=s.len()).rev().any(|i| go(&p[1..], &s[i..])),
+                Some(':') if p.get(1).is_some_and(|c| c.is_ascii_alphabetic()) => {
+                    let name = 1 + p[2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count();
+                    let seg = s.iter().take_while(|c| **c != '/').count();
+                    (1..=seg).rev().any(|i| go(&p[1 + name..], &s[i..]))
+                }
+                Some(c) => s.first() == Some(c) && go(&p[1..], &s[1..]),
+            }
+        }
+        go(&pattern.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn wildcard_matches_edge_cases_and_equivalence() {
+        let cases: &[(&str, &str, bool)] = &[
+            // Empty pattern and empty path
+            ("", "", true),
+            ("", "a", false),
+            ("*", "", true),
+            ("***", "", true),
+            (":a", "", false),
+            // Consecutive wildcards
+            ("/**", "/", true),
+            ("/**", "/a/b/c", true),
+            ("/a***b", "/ab", true),
+            ("/a***b", "/ax/y/zb", true),
+            ("/a***b", "/ax/y/zc", false),
+            ("/**a**b**", "/xxayybzz", true),
+            ("/**a**b**", "/xxbyyazz", false),
+            // Adjacent placeholders and segment boundaries
+            ("/:a:b", "/", false),
+            ("/:a:b", "/x", false),
+            ("/:a:b", "/xy", true),
+            ("/:a:b", "/xyz", true),
+            ("/:a:b", "/x/y", false),
+            ("/:a_1:b2", "/ab", true),
+            ("/:a-b", "/x-b", true),
+            ("/:a-b", "/-b", false),
+            ("/:a-b", "/a-b-b", true),
+            ("prefix-:id.html", "prefix-42.html", true),
+            ("prefix-:id.html", "prefix-.html", false),
+            ("prefix-:id.html", "prefix-a/b.html", false),
+            // Wildcard + placeholder interactions
+            ("*:a", "/x", true),
+            ("*:a", "x/", false),
+            (":a*", "x/y", true),
+            (":a*", "/x", false),
+            // Bare ':' literals (not followed by ASCII letter)
+            (":", ":", true),
+            (":", "a", false),
+            ("/:", "/:", true),
+            ("/:", "/a", false),
+            ("/:1", "/:1", true),
+            ("/:1", "/x1", false),
+            ("/:_a", "/:_a", true),
+            ("/:_a", "/x", false),
+            ("/:/", "/:/", true),
+            ("/:/", "/a/", false),
+            ("/:*", "/:", true),
+            ("/:*", "/:abc/d", true),
+            ("/:*", "/abc", false),
+            ("/:é", "/:é", true),
+            ("/:é", "/x", false),
+            // Empty segments and '/' boundaries
+            ("//", "//", true),
+            ("//", "/", false),
+            ("/*/", "//", true),
+            ("/*/", "/a/b/", true),
+            ("/*/", "/a/b", false),
+            ("/:a//b", "/x//b", true),
+            ("/:a//b", "//b", false),
+            ("/a/:b/c", "/a//c", false),
+            ("/a/:b/c", "/a/x/c", true),
+            ("/a/:b/c", "/a/x/y/c", false),
+            // Multi-byte UTF-8 characters (1 char = 3 bytes must not satisfy 2 placeholders)
+            ("/:a:b", "/あ", false),
+            ("/:a:b", "/あい", true),
+            ("/:a:b", "/あ/い", false),
+            ("/café/:name", "/café/日本語", true),
+            ("/café/:name", "/café/日本/語", false),
+            ("/café/:name", "/cafe/日本語", false),
+            ("/日本語/*", "/日本語/あ/い", true),
+            ("/日本語/*", "/日本語/", true),
+            ("/日本語/*", "/日本語", false),
+        ];
+
+        for &(pattern, path, expected) in cases {
+            assert_eq!(wildcard_matches(pattern, path), expected, "dp mismatch for pattern={pattern:?} path={path:?}");
+            assert_eq!(ref_wildcard_matches(pattern, path), expected, "ref mismatch for pattern={pattern:?} path={path:?}");
+        }
+
+        // Verify rule_matches keeps the leading '/' host-prefix guard
+        assert!(!rule_matches("https://example.com/*", "/a"));
+        assert!(!rule_matches("static/*", "static/a.js"));
+        assert!(rule_matches("/static/*", "/static/a.js"));
+    }
+
+    #[test]
+    fn wildcard_matches_pathological_mismatches_complete_fast() {
+        let ascii_64 = format!("/{}", "a".repeat(64));
+        let ascii_param_64 = format!("/{}/y", "a".repeat(64));
+        let utf8_64 = format!("/{}", "あ".repeat(64));
+        let utf8_param_64 = format!("/{}/う", "あ".repeat(64));
+        let deep_pattern = format!("/{}*b", "*a".repeat(128));
+        let deep_path = format!("/{}", "a".repeat(128));
+
+        let start = std::time::Instant::now();
+        assert!(!rule_matches("/*a*a*a*a*a*b", &ascii_64));
+        assert!(!rule_matches("/:a:b:c:d:e:f/z", &ascii_param_64));
+        assert!(!rule_matches("/*あ*あ*あ*あ*あ*い", &utf8_64));
+        assert!(!rule_matches("/:a:b:c:d:e:f/い", &utf8_param_64));
+        assert!(!rule_matches(&deep_pattern, &deep_path));
+        let elapsed = start.elapsed();
+        assert!(elapsed < std::time::Duration::from_millis(500), "pathological wildcard_matches took {elapsed:?}");
+    }
+
+    /// Reproducible release benchmark comparing recursive backtracking vs iterative DP on pathological 64-character mismatches.
+    /// Run: `cargo test --release -p hermet-syntax wildcard_matches_dp_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn wildcard_matches_dp_bench() {
+        let cases = [
+            ("/*a*a*a*a*a*b", format!("/{}", "a".repeat(64))),
+            ("/:a:b:c:d:e:f/z", format!("/{}/y", "a".repeat(64))),
+        ];
+        for (pattern, path) in &cases {
+            let t_ref = std::time::Instant::now();
+            let r_ref = ref_wildcard_matches(pattern, path);
+            let ref_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
+
+            let t_dp = std::time::Instant::now();
+            let r_dp = wildcard_matches(pattern, path);
+            let dp_ms = t_dp.elapsed().as_secs_f64() * 1000.0;
+
+            assert_eq!(r_dp, r_ref);
+            assert!(!r_dp);
+            let speedup = ref_ms / dp_ms.max(0.0001);
+            eprintln!("[wildcard_matches] pattern={pattern:16} len={} ref={ref_ms:8.3} ms  dp={dp_ms:7.4} ms  speedup={speedup:8.1}x", path.len());
+        }
     }
 }
