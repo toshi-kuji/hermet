@@ -1376,7 +1376,8 @@ impl Worker {
     /// host you say that you trust everything that is served there:
     ///
     /// - every server behind the host receives the cookie, and its pages can send requests to this site as the visitor;
-    /// - another Hermet site at the host has a cookie of the same name, so a login on one ends the login on the other.
+    /// - another Hermet site at the host is sent the cookie too. Its own has another name when the two have different base
+    ///   paths ([`Config::base_path`]), and the same name otherwise, so that a login on one ends the login on the other.
     ///
     /// Without it, a site with sessions stops at `hermet check --deploy`, `hermet build` and `hermet deploy`, also when
     /// the sessions were added long after the route. A host in [`Worker::domains`] is this Worker's alone and is not named.
@@ -1409,6 +1410,7 @@ pub struct Config {
     assets: Assets,
     web_analytics: bool,
     public_origin: Option<String>,
+    base_path: Option<String>,
     service_worker: Option<ServiceWorker>,
 }
 
@@ -1498,6 +1500,7 @@ impl Config {
             assets: Assets::default(),
             web_analytics: false,
             public_origin: None,
+            base_path: None,
             service_worker: None,
         }
     }
@@ -1547,6 +1550,31 @@ impl Config {
     /// end). When the Worker lists custom domains ([`Worker::domains`]), the host is one of them.
     pub fn public_origin(mut self, origin: impl Into<String>) -> Self {
         self.public_origin = Some(origin.into());
+        self
+    }
+    /// Serves the whole site under a path of its host, beside a site that is already there: with `"/blog"`, the page
+    /// `/about` is at `https://example.com/blog/about`.
+    ///
+    /// ```ignore
+    /// Config::new()
+    ///     .base_path("/blog")
+    ///     .public_origin("https://example.com")
+    ///     .worker(Worker::new("blog").triggers([triggers::fetch("example.com/blog/*")]))
+    /// ```
+    ///
+    /// Nothing else of the site changes. Its routes, links, redirects and files are written as paths of the site
+    /// (`/about`), and Hermet adds the base path where it writes a URL. JavaScript of the site asks for it with
+    /// `hermet.siteUrl("/api/cart")`. A link to a page of the site around this one is written as a whole URL
+    /// (`https://example.com/cart`): `/cart` is this site's `/blog/cart`.
+    ///
+    /// The form is one `/` at the start and none at the end, in letters, digits, `-`, `_`, `.` and `~`, with as many
+    /// segments as needed (`"/products/blog"`). The routes of the Worker are under it (`example.com/blog/*`). `/blog` itself,
+    /// without the `/` at the end, is no path of the route: the site around it, or a redirect rule of Cloudflare, sends it to
+    /// `/blog/`.
+    ///
+    /// Without this, the site is at the root of its host.
+    pub fn base_path(mut self, path: impl Into<String>) -> Self {
+        self.base_path = Some(path.into());
         self
     }
     /// Gives the site a Service Worker: after a visitor's first visit, the pages generated at build time under the scope
@@ -2276,6 +2304,31 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             )));
         }
     }
+    // The base path: written into every URL of the site as it is, and the routes bring the requests under it
+    if let Some(base) = &config.base_path {
+        if is_placeholder(base) {
+            return Err(ConfigError::Placeholder(format!(
+                "the base path \"{base}\" is still a placeholder (<…>)"
+            )));
+        }
+        if base.is_empty() || base == "/" {
+            return Err(ConfigError::Invalid(format!("the base path {base:?} is the root of the host, where a site is without Config::base_path. Take the call out")));
+        }
+        if !base_path_ok(base) {
+            return Err(ConfigError::Invalid(format!("the base path {base:?} is not a path a site can be placed under. Write it with / at the start and none at the end (\"/blog\", \"/products/blog\"), in letters, digits, -, _, . and ~")));
+        }
+        if base.split('/').nth(1) == Some("cdn-cgi") {
+            return Err(ConfigError::Invalid(format!("the base path {base:?} is under /cdn-cgi/, which Cloudflare answers itself on every host")));
+        }
+        if let Some(route) = worker.routes.iter().find(|r| {
+            r.find('/')
+                .and_then(|at| r[at..].strip_prefix(base.as_str()))
+                .is_none_or(|rest| !rest.starts_with('/'))
+        }) {
+            let host = route.split('/').next().unwrap_or_default();
+            return Err(ConfigError::Invalid(format!("the route {route:?} is not under the base path {base:?}, so the site would answer its requests with 404. Write \"{host}{base}/*\"")));
+        }
+    }
     // The Service Worker: its scope is written into /sw.js and into every page, and what it stores is what static generation wrote
     if let Some(service_worker) = &config.service_worker {
         if let Some(scope) = service_worker.scope_path() {
@@ -2530,6 +2583,18 @@ fn route_problem(pattern: &str) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// Whether a path has the form of a base path ([`Config::base_path`]). The same rule as `hermet_syntax::base_path::check`.
+fn base_path_ok(base: &str) -> bool {
+    base.strip_prefix('/').is_some_and(|rest| {
+        rest.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+        })
+    })
 }
 
 /// Still the sample placeholder (a spot to replace, such as `<your-name>`). The same test as today's `deploy.placeholder`.
@@ -2799,6 +2864,10 @@ impl Resolved {
     /// The site's public origin (`https://example.com`), as written in [`Config::public_origin`].
     pub fn public_origin(&self) -> Option<&str> {
         self.config.public_origin.as_deref()
+    }
+    /// The path the site is served under (`/blog`), as written in [`Config::base_path`].
+    pub fn base_path(&self) -> Option<&str> {
+        self.config.base_path.as_deref()
     }
     /// The site's Service Worker, as written in [`Config::service_worker`].
     pub fn service_worker(&self) -> Option<&ServiceWorker> {
@@ -3132,6 +3201,8 @@ impl Resolved {
             ("binding", &a.binding),
             ("html_handling", &a.html_handling),
             ("not_found_handling", &a.not_found_handling),
+            // The files stay at the root of the directory, and Cloudflare serves them under the path
+            ("base_path", &self.config.base_path),
         ];
         let mut out = String::new();
         Json::Obj(
@@ -3161,6 +3232,12 @@ impl Resolved {
             .public_origin
             .as_ref()
             .map(|o| format!(",\"public_origin\":{}", json_string(o)))
+            .unwrap_or_default();
+        let base_path = self
+            .config
+            .base_path
+            .as_ref()
+            .map(|base| format!(",\"base_path\":{}", json_string(base)))
             .unwrap_or_default();
         // "service_worker" likewise: {"scope":"/"} for a Service Worker, {"removed":true} for its removal
         let service_worker = match self
@@ -3202,7 +3279,7 @@ impl Resolved {
             list("shared_session_hosts", &self.worker.shared_session_hosts)
         );
         // The record of revocations has no key here: its class and its binding in "wrangler" say all of it
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}{routes}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{base_path}{service_worker}{websockets}{routes}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -5621,6 +5698,81 @@ mod tests {
                 .to_string(),
             "the domain \"a.example.com\" is listed twice"
         );
+    }
+
+    #[test]
+    fn a_base_path_and_the_routes_under_it() {
+        thread_local! { static CASE: RefCell<(Option<&'static str>, Vec<&'static str>)> = const { RefCell::new((None, Vec::new())) }; }
+        fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
+            let (path, routes) = CASE.with(|c| c.borrow().clone());
+            let config = base().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .triggers(routes.into_iter().map(triggers::fetch)),
+            );
+            Ok(match path {
+                Some(path) => config.base_path(path),
+                None => config,
+            })
+        }
+        let eval = |path: Option<&'static str>, routes: &[&'static str]| {
+            CASE.with(|c| *c.borrow_mut() = (path, routes.to_vec()));
+            evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
+        };
+        // None: nothing says so anywhere
+        let r = eval(None, &["example.com/blog/*"]).unwrap();
+        assert!(r.base_path().is_none() && !r.to_json().contains("base_path"));
+        for (path, route) in [
+            ("/blog", "example.com/blog/*"),
+            ("/products/blog", "example.com/products/blog/*"),
+            ("/blog", "example.com/blog/docs/*"),
+        ] {
+            let r = eval(Some(path), &[route]).unwrap();
+            assert_eq!(r.base_path(), Some(path));
+            assert_eq!(r.assets_json(), format!("{{\"base_path\":\"{path}\"}}"));
+            assert!(r
+                .to_json()
+                .contains(&format!("}},\"base_path\":\"{path}\"")));
+            // Not a key of the Worker itself
+            assert!(!r.wrangler_json().contains("base_path"));
+        }
+        assert!(eval(Some("/blog"), &[]).is_ok());
+        for (path, routes, why) in [
+            ("/", vec![], "is the root of the host"),
+            ("", vec![], "is the root of the host"),
+            ("blog", vec![], "is not a path a site can be placed under"),
+            ("/blog/", vec![], "is not a path a site can be placed under"),
+            (
+                "/a/../b",
+                vec![],
+                "is not a path a site can be placed under",
+            ),
+            ("/<path>", vec![], "still a placeholder"),
+            ("/cdn-cgi/a", vec![], "Cloudflare answers itself"),
+            (
+                "/blog",
+                vec!["example.com/blog/*", "example.com/api/*"],
+                "Write \"example.com/blog/*\"",
+            ),
+            (
+                "/blog",
+                vec!["example.com/blog*"],
+                "is not under the base path",
+            ),
+            (
+                "/blog",
+                vec!["example.com/blogger/*"],
+                "is not under the base path",
+            ),
+            (
+                "/blog",
+                vec!["example.com/blog"],
+                "is not under the base path",
+            ),
+        ] {
+            let found = eval(Some(path), &routes).unwrap_err().to_string();
+            assert!(found.contains(why), "{path}: {found}");
+        }
     }
 
     #[test]

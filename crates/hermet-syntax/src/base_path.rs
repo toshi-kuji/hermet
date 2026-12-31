@@ -57,10 +57,30 @@ pub fn site_path<'a>(base: &str, path: &'a str) -> Option<&'a str> {
         .filter(|rest| base.is_empty() || rest.starts_with('/'))
 }
 
+/// The path of a file of the site as the URL of the file has it, without the `/` at the start: `blog/about.html` for
+/// `about.html` of a site at `/blog`. The files are at the root of the public directory wherever the site is.
+pub fn mounted<'a>(base: &str, rel: &'a str) -> Cow<'a, str> {
+    match base.strip_prefix('/') {
+        Some(folder) => Cow::Owned(format!("{folder}/{rel}")),
+        None => Cow::Borrowed(rel),
+    }
+}
+
+/// The other way ([`mounted`]). `None` for a path outside the site.
+pub fn unmounted<'a>(base: &str, path: &'a str) -> Option<&'a str> {
+    match base.strip_prefix('/') {
+        Some(folder) => path.strip_prefix(folder)?.strip_prefix('/'),
+        None => Some(path),
+    }
+}
+
 /// Where the base path goes into the value of an attribute that takes a URL: the start of a path of the site, after the
 /// whitespace a browser skips.
 pub(crate) fn place_in_url(value: &str) -> Option<usize> {
-    let start = value.len() - value.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+    let start = value.len()
+        - value
+            .trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .len();
     is_site_path(&value[start..]).then_some(start)
 }
 
@@ -159,8 +179,21 @@ mod tests {
             assert_eq!(check(ok), Ok(()), "{ok:?}");
         }
         for bad in [
-            "/", "blog", "/blog/", "//blog", "/a//b", "/a/../b", "/./a", "/a b", "/ブログ", "/a%20b", "/a?b",
-            "/a#b", "/a*", "https://example.com/blog", "/<path>",
+            "/",
+            "blog",
+            "/blog/",
+            "//blog",
+            "/a//b",
+            "/a/../b",
+            "/./a",
+            "/a b",
+            "/ブログ",
+            "/a%20b",
+            "/a?b",
+            "/a#b",
+            "/a*",
+            "https://example.com/blog",
+            "/<path>",
         ] {
             assert!(check(bad).is_err(), "{bad:?}");
         }
@@ -198,6 +231,11 @@ mod tests {
             assert_eq!(site_path("/blog", request), path, "{request:?}");
             assert_eq!(site_path("", request), Some(request));
         }
+        for (base, path) in [("/a/b", "a/b/index.html"), ("", "index.html")] {
+            assert_eq!(mounted(base, "index.html"), path);
+            assert_eq!(unmounted(base, path), Some("index.html"));
+        }
+        assert_eq!(unmounted("/a", "ab/index.html"), None);
     }
 
     #[test]
@@ -215,7 +253,10 @@ mod tests {
             "/b/a.png 1x, https://x.example/b.png 2x,/b/c,d.png 3x"
         );
         let ping = " /a  https://x.example/ /b";
-        assert_eq!(put(ping, places_in_words(ping)), " /b/a  https://x.example/ /b/b");
+        assert_eq!(
+            put(ping, places_in_words(ping)),
+            " /b/a  https://x.example/ /b/b"
+        );
         for (content, with) in [
             ("5; url=/next", "5; url=/b/next"),
             ("0;URL='/next'", "0;URL='/b/next'"),
@@ -226,7 +267,10 @@ mod tests {
             ("0; url=//x.example/", "0; url=//x.example/"),
             ("0; é", "0; é"),
         ] {
-            assert_eq!(put(content, place_in_refresh(content).into_iter().collect()), with);
+            assert_eq!(
+                put(content, place_in_refresh(content).into_iter().collect()),
+                with
+            );
         }
         assert_eq!(place_in_url(" /a"), Some(1));
         assert_eq!(place_in_url("a"), None);
@@ -255,6 +299,9 @@ mod tests {
         assert_eq!(of("/blog").len(), 17);
         assert_ne!(of("/a/b"), of("/a-b"));
         // Written out: a change of it would log every visitor out
-        assert_eq!(of("/blog"), format!("-{}", &crate::hex(&crate::sha256(b"/blog"))[..16]));
+        assert_eq!(
+            of("/blog"),
+            format!("-{}", &crate::hex(&crate::sha256(b"/blog"))[..16])
+        );
     }
 }

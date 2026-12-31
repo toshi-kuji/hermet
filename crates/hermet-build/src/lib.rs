@@ -295,7 +295,7 @@ pub fn build_site(
 pub const CHECK_ONLY_ENV: &str = "HERMET_CHECK_ONLY";
 
 /// What `hermet::generated!()` reads when the site's own checks found problems and only its code is checked.
-const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\", websocket_classes: None, page_styles: &[], lazy_head: None }";
+const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, base_path: \"\", page_scripts: &[], files: &[], html_key: \"\", websocket_classes: None, page_styles: &[], lazy_head: None }";
 
 /// The build script under [`CHECK_ONLY_ENV`]: writes `hermet_gen.rs` and the constants of the bindings, and nothing else.
 /// The mode being compiled may have no problem itself (the command lists every mode, and the compiler takes one): then
@@ -499,11 +499,12 @@ fn build(
         return Ok(resolved);
     }
     watch_rebuild_stamp(root);
-    let contents = public_contents(&parts.statics, &parts.fixed, &public_files);
+    let base_path = resolved.as_ref().map_or("", |env| env.base_path.as_str());
+    let contents = public_contents(&parts.statics, &parts.fixed, &public_files, base_path);
     forget_public_contents(root)?;
     // Write the public files to .hermet/public/ (served by Static Assets): static/ under hashed names, public/ under their own names.
     // On a site with assets/, the files its CSS names. The ones its Rust names are known, and written, once it is compiled (assets::publish)
-    write_static(root, &parts.statics, &parts.fixed).map_err(|e| {
+    write_static(root, &parts.statics, &parts.fixed, base_path).map_err(|e| {
         format!(
             "cannot write the {}/ and {FIXED_DIR}/ files: {e}",
             assets::folder(root)
@@ -511,6 +512,8 @@ fn build(
     })?;
     fs::write(root.join(PUBLIC_BUILT_WITH), &folders)
         .map_err(|e| format!("cannot write {PUBLIC_BUILT_WITH}: {e}"))?;
+    write_base_path(root, base_path)
+        .map_err(|e| format!("cannot write {PUBLIC_BASE_PATH}: {e}"))?;
     // If @font-face is configured to go in a separate file, write that too
     if let Some((url, css)) = font_css {
         let to = root.join(PUBLIC_DIR).join(url.trim_start_matches('/'));
@@ -526,7 +529,7 @@ fn build(
     }
     // Write the Client Island JS so it is served from Static Assets (the default since 2026-11-21; plan 9.2).
     // (Not written in a native build, which already returned above)
-    write_island_js(root, &parts.island_js)
+    write_island_js(root, &parts.island_js, base_path)
         .map_err(|e| format!("cannot write the Client Island JS: {e}"))?;
     watch_public_contents(root, &contents)?;
     Ok(resolved)
@@ -535,7 +538,11 @@ fn build(
 /// Writes the Client Island JS (`/assets/<name>.<hash>.js`) to `.hermet/public/` and adds a `/assets/*` line to `_headers`
 /// (one-year cache, nosniff). Static Assets serves it before the Gate (the Gate does not return JS; since 2026-11-21, plan 9.2).
 /// The name contains a hash, so the URL changes when the contents change.
-fn write_island_js(root: &Path, files: &[(String, String)]) -> std::io::Result<()> {
+fn write_island_js(
+    root: &Path,
+    files: &[(String, String)],
+    base_path: &str,
+) -> std::io::Result<()> {
     if files.is_empty() {
         return Ok(());
     }
@@ -547,6 +554,8 @@ fn write_island_js(root: &Path, files: &[(String, String)]) -> std::io::Result<(
     }
     let headers = public.join("_headers");
     let mut text = fs::read_to_string(&headers).unwrap_or_default();
+    // A rule names a URL as the browser asks for it
+    text.push_str(base_path);
     text.push_str(prerender::ASSETS_RULE);
     fs::write(headers, text)
 }
@@ -1058,7 +1067,12 @@ fn collect_all(
 /// - `public/` files (`fixed`): written under their own names. No cache line (the name does not change with the content, so the
 ///   browser asks again each time; Static Assets answers with an ETag). nosniff, by one rule per file
 /// - SVG and XML, from either folder: the SVG rule and the XML rule (a CSP and nosniff), one rule each for any number of files
-pub fn write_static(root: &Path, files: &[StaticFile], fixed: &[FixedFile]) -> std::io::Result<()> {
+pub fn write_static(
+    root: &Path,
+    files: &[StaticFile],
+    fixed: &[FixedFile],
+    base_path: &str,
+) -> std::io::Result<()> {
     let public = root.join(PUBLIC_DIR);
     if public.exists() {
         fs::remove_dir_all(&public)?;
@@ -1073,6 +1087,7 @@ pub fn write_static(root: &Path, files: &[StaticFile], fixed: &[FixedFile]) -> s
         fs::write(to, &f.bytes)?;
     }
     if !files.is_empty() {
+        headers.push_str(base_path);
         headers.push_str(assets::HEADERS_RULE);
     }
     for f in fixed {
@@ -1081,6 +1096,7 @@ pub fn write_static(root: &Path, files: &[StaticFile], fixed: &[FixedFile]) -> s
         fs::write(to, &f.bytes)?;
         // SVG and XML get nosniff from their own rule below
         if !f.rel.ends_with(".svg") && f.kind != FixedKind::Xml {
+            headers.push_str(base_path);
             headers.push_str(&fixed_rule(f));
         }
     }
@@ -1410,6 +1426,12 @@ const PUBLIC_FOLDERS: [&str; 2] = ["static", FIXED_DIR];
 /// package may not have either folder, and one put there must stop the next build, whoever starts it. It reruns its
 /// build script on every build, as before.
 fn watch_sources(always: bool) {
+    if always {
+        println!(
+            "cargo:rerun-if-env-changed={}",
+            hermet_syntax::base_path::BASE_PATH_ENV
+        );
+    }
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-env-changed=HERMET_FONT_CSS");
@@ -1505,7 +1527,12 @@ pub const PUBLIC_CONTENTS: &str = ".hermet/public-contents";
 
 /// The name in [`PUBLIC_CONTENTS`] of what a build writes to the public directory. The URLs of the files in `static/` and
 /// of the JS and CSS have the hash of the contents in them; those of the files in `public/` do not.
-fn public_contents(statics: &[StaticFile], fixed: &[FixedFile], js_and_css: &[&str]) -> String {
+fn public_contents(
+    statics: &[StaticFile],
+    fixed: &[FixedFile],
+    js_and_css: &[&str],
+    base_path: &str,
+) -> String {
     let mut lines: Vec<String> = statics
         .iter()
         .map(|f| f.url.clone())
@@ -1516,7 +1543,24 @@ fn public_contents(statics: &[StaticFile], fixed: &[FixedFile], js_and_css: &[&s
             .iter()
             .map(|f| format!("{} {}", f.url, hex(&sha256(&f.bytes)))),
     );
+    // The rules of _headers have it
+    lines.extend((!base_path.is_empty()).then(|| format!("base path {base_path}")));
     hex(&sha256(lines.join("\n").as_bytes()))[..32].to_string()
+}
+
+/// Where a build that wrote the public directory writes down the base path of the site, when it has one (path relative to the
+/// site folder): `hermet check-public` looks at the directory alone, and reads no configuration.
+pub const PUBLIC_BASE_PATH: &str = ".hermet/public-base-path";
+
+fn write_base_path(root: &Path, base_path: &str) -> std::io::Result<()> {
+    let file = root.join(PUBLIC_BASE_PATH);
+    if !base_path.is_empty() {
+        return fs::write(file, base_path);
+    }
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Empties [`PUBLIC_CONTENTS`]: until a build has written every file, the public directory is no build's.
@@ -1688,6 +1732,36 @@ fn try_generate_parts_into(
     let mut web_analytics = false;
     // Config::public_origin(…) of the mode being built; none when there is no configuration to read
     let mut public_origin: Option<String> = None;
+    // Config::base_path(…) of the mode being built: read before the JS and the CSS, which have URLs of the site in them. A
+    // render package of its own reads no configuration, and the build of the site tells it (hermet_syntax::base_path)
+    let base_path = match (config, site) {
+        (ConfigSource::Resolved(text), Site::Worker) => {
+            // What cannot be read is reported below, with the other problems of the configuration
+            target::Resolved::from_config_json(text, false)
+                .map(|env| env.base_path)
+                .unwrap_or_default()
+        }
+        _ if site == Site::Static => {
+            let given = std::env::var(hermet_syntax::base_path::BASE_PATH_ENV).unwrap_or_default();
+            if let Err(why) = hermet_syntax::base_path::check(&given) {
+                problems.push(Diagnostic::new(
+                    "config.base_path",
+                    hermet_syntax::base_path::BASE_PATH_ENV,
+                    why,
+                ));
+            }
+            given
+        }
+        _ => String::new(),
+    };
+    // A URL of a file Hermet serves, as the pages name it
+    let public = |path: &str| format!("{base_path}{path}");
+    // The JS of a file with hermet.siteUrl defined, if it calls it
+    let with_site_url = |js: &str, what: &str| {
+        hermet_syntax::js::with_site_url(js, &base_path)
+            .map(|js| js.into_owned())
+            .map_err(|why| format!("{what}{why}"))
+    };
     // Which of Hermet's two classes the mode's Worker exports: the rooms and the record (Worker::websockets,
     // Worker::revocation_record)
     let mut hermet_classes = [None, None];
@@ -1862,6 +1936,14 @@ fn try_generate_parts_into(
                     continue;
                 }
             };
+            let script = match with_site_url(script, "the <script>, ") {
+                Ok(script) => script,
+                Err(problem) => {
+                    problems.push(Diagnostic::new("html.site_url", rel(file), problem));
+                    continue;
+                }
+            };
+            let script = script.as_str();
             if let Some(when) = loading.when {
                 // One bundle is one file: no part of it can load later
                 #[cfg(feature = "experimental-island-bundle")]
@@ -1925,7 +2007,14 @@ fn try_generate_parts_into(
                     );
                     continue;
                 }
-                let out = asset(&m.name, &m.body, Kind::Module);
+                let body = match with_site_url(&m.body, "") {
+                    Ok(body) => body,
+                    Err(problem) => {
+                        problems.push(Diagnostic::new("module.site_url", m.rel.clone(), problem));
+                        continue;
+                    }
+                };
+                let out = asset(&m.name, &body, Kind::Module);
                 modules.push((m.name, out));
             }
         }
@@ -2070,6 +2159,7 @@ fn try_generate_parts_into(
         &statics,
         font_css != FontCss::Inline,
         css_mode,
+        &base_path,
     ) {
         Ok(site) => site,
         Err(e) => {
@@ -2143,7 +2233,10 @@ fn try_generate_parts_into(
     let mut script_src = Vec::new();
     // When @font-face is in a separate file, load it under a hashed name and add 'self' to style-src
     // (external stylesheets cannot be allowed by hash. static/ cannot hold CSS, so these build-generated files are the only same-site CSS)
-    let font_link = site.font_css.as_deref().map(font_css_url);
+    let font_link = site
+        .font_css
+        .as_deref()
+        .map(|css| public(&font_css_url(css)));
     let mut style_src = style_src;
     if font_link.is_some() || (css_file && has_site_css) {
         style_src.insert(0, "'self'".to_string());
@@ -2157,17 +2250,19 @@ fn try_generate_parts_into(
     // alone: the loader below loads it by its URL with import(), which passes the policy the same way. The loader is a
     // small inline script, allowed by its hash, written after the import map; a site without load gets none
     let import_map = (!modules.is_empty() || !later.is_empty()).then(|| {
+        let urls: Vec<String> = modules.iter().map(|(_, m)| public(&m.path)).collect();
         let named: Vec<hermet_syntax::BuiltModule> = modules
             .iter()
-            .map(|(name, m)| hermet_syntax::BuiltModule {
+            .zip(&urls)
+            .map(|((name, m), path)| hermet_syntax::BuiltModule {
                 name,
-                path: &m.path,
+                path,
                 integrity: &m.integrity,
             })
             .collect();
-        client::import_map(&named, &later)
+        client::import_map(&named, &later, &base_path)
     });
-    let loader = (!later.is_empty()).then(|| client::loader(&later));
+    let loader = (!later.is_empty()).then(|| client::loader(&later, &base_path));
     let import_map_tag = import_map
         .as_ref()
         .map(|map| format!("<script type=\"importmap\">{map}</script>"));
@@ -2225,14 +2320,20 @@ fn try_generate_parts_into(
                 }
                 if css_file {
                     // css = "external": hashed stylesheets with SRI integrity; policy allows them with 'self'
-                    head.push_str(&hermet_syntax::stylesheet_link(&a.path, &a.integrity));
+                    head.push_str(&hermet_syntax::stylesheet_link(
+                        &public(&a.path),
+                        &a.integrity,
+                    ));
                 } else {
                     head.push_str(&format!("<style>{}</style>", a.body))
                 }
             }
             Kind::Module => {
                 // The one form of a Client Island's <script> (hermet-syntax): the Shared Renderer finds it in the head by it
-                head.push_str(&hermet_syntax::module_script(&a.path, &a.integrity));
+                head.push_str(&hermet_syntax::module_script(
+                    &public(&a.path),
+                    &a.integrity,
+                ));
                 script_src.push(format!("'sha256-{}'", a.integrity));
             }
             Kind::Inline => {
@@ -2257,9 +2358,9 @@ fn try_generate_parts_into(
         Some(target::ServiceWorker::Scope(scope)) => {
             head.push_str(&format!(
                 "<script>{}</script>",
-                service_worker::registration_script(scope)
+                service_worker::registration_script(scope, &base_path)
             ));
-            script_src.push(service_worker::registration_hash(scope));
+            script_src.push(service_worker::registration_hash(scope, &base_path));
             true
         }
         Some(target::ServiceWorker::Removed) | None => false,
@@ -2330,14 +2431,14 @@ fn try_generate_parts_into(
     // with the page: it allows every script of the site, as before
     let page_scripts: Vec<String> = for_elements
         .iter()
-        .filter_map(|(elements, path)| assets.iter().find(|a| a.path == *path).map(|a| format!("::hermet::ElementScript {{ elements: &{elements:?}, src: {:?}, integrity: {:?} }}", a.path, a.integrity)))
+        .filter_map(|(elements, path)| assets.iter().find(|a| a.path == *path).map(|a| format!("::hermet::ElementScript {{ elements: &{elements:?}, src: {:?}, integrity: {:?} }}", public(&a.path), a.integrity)))
         .collect();
     // Per-template scoped stylesheets (external mode): the Shared Renderer (or static generation after assemble) drops unused ones from
     // {hermet:head}, and the Gate prepends any needed by a streamed Server Island fragment. The shared base stylesheet is never listed here.
     let page_styles: Vec<String> = scoped_style_meta
         .iter()
         .map(|(classes, path, integrity)| {
-            let tag = hermet_syntax::stylesheet_link(path, integrity);
+            let tag = hermet_syntax::stylesheet_link(&public(path), integrity);
             format!("::hermet::PageStyle {{ classes: &{classes:?}, tag: {tag:?} }}")
         })
         .collect();
@@ -2402,11 +2503,12 @@ fn try_generate_parts_into(
         &head,
         &csp,
         public_origin.as_deref(),
+        &base_path,
         served,
         template_hashes,
     );
     let code = format!(
-        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {}, page_styles: &[{}], lazy_head: {lazy_head} }}",
+        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, base_path: {base_path:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {}, page_styles: &[{}], lazy_head: {lazy_head} }}",
         page_scripts.join(", "),
         carried.join(", "),
         // The reference is what puts the code that tells the record into the Worker: written only where the classes
@@ -2437,7 +2539,8 @@ fn try_generate_parts_into(
 /// hex characters) of
 /// - what Hermet writes at `{hermet:head}` (the inline CSS and JS, the tags of the JS and CSS files),
 /// - the Content-Security-Policy the Gate sends with the page,
-/// - the site's public origin (the page's `rel="canonical"` is written with it),
+/// - the site's public origin (the page's `rel="canonical"` is written with it), and its base path (every URL of the site in
+///   the page is),
 /// - every file the site serves, as (URL, hash of the contents): `static/` (of `assets/`, the files the site names; a file
 ///   nobody names is not in the value), `public/`, and the JS and CSS in `/assets/`,
 /// - every template under `src/`, as (path, hash of the file),
@@ -2455,6 +2558,7 @@ fn html_key(
     head: &str,
     csp: &str,
     public_origin: Option<&str>,
+    base_path: &str,
     mut served: Vec<(String, [u8; 32])>,
     mut templates: Vec<(String, [u8; 32])>,
 ) -> String {
@@ -2468,6 +2572,10 @@ fn html_key(
         hex(&sha256(csp.as_bytes())),
         public_origin
     );
+    // Only for a site that has one: the pages kept by a site without stay
+    if !base_path.is_empty() {
+        text.push_str(&format!("base path {base_path:?}\n"));
+    }
     for (kind, list) in [("file", &served), ("template", &templates)] {
         for (name, hash) in list {
             text.push_str(&format!("{kind} {name:?} {}\n", hex(hash)));
@@ -2859,7 +2967,7 @@ pub fn collect_site_css(root: &Path) -> Result<SiteCss, String> {
         build_counters::inc_html_parse();
         extracted_templates.push((rel, hermet_syntax::extract_scripts_mapped(&src)));
     }
-    collect_site_css_with(root, &extracted_templates, None, None, None)
+    collect_site_css_with(root, &extracted_templates, None, None, None, "")
 }
 
 fn collect_site_css_from(
@@ -2868,6 +2976,7 @@ fn collect_site_css_from(
     statics: &[StaticFile],
     font_css_external: bool,
     css_mode: SiteCssMode,
+    base_path: &str,
 ) -> Result<SiteCss, String> {
     collect_site_css_with(
         root,
@@ -2875,6 +2984,7 @@ fn collect_site_css_from(
         Some(statics),
         Some(font_css_external),
         Some(css_mode),
+        base_path,
     )
 }
 
@@ -2884,6 +2994,7 @@ fn collect_site_css_with(
     statics_in: Option<&[StaticFile]>,
     font_css_external_in: Option<bool>,
     css_mode_in: Option<SiteCssMode>,
+    base_path: &str,
 ) -> Result<SiteCss, String> {
     #[cfg(test)]
     build_counters::inc_css_collect_pass();
@@ -2942,8 +3053,10 @@ fn collect_site_css_with(
         statics
             .iter()
             .find(|f| f.rel == p && f.kind == kind)
-            .map(|f| f.url.clone())
+            .map(|f| format!("{base_path}{}", f.url))
     };
+    // Where every file a url() names is served, once it is rewritten
+    let served = format!("{base_path}/static/");
     for (rel, s) in &mut scoped {
         if s.css.to_ascii_lowercase().contains("url(") {
             // The line is one of the collected CSS, not of the file: leave it out
@@ -3007,7 +3120,7 @@ fn collect_site_css_with(
         {
             if let Some(u) = hermet_syntax::css::static_urls(piece)?
                 .into_iter()
-                .find(|u| !u.path.starts_with("/static/"))
+                .find(|u| !u.path.starts_with(&served))
             {
                 return Err(format!("url({:?}) is not a file in {folder}/", u.path));
             }
@@ -3023,7 +3136,7 @@ fn collect_site_css_with(
         // Nothing leaves the build with a url() that is not a served file
         if let Some(u) = hermet_syntax::css::static_urls(&css)?
             .into_iter()
-            .find(|u| !u.path.starts_with("/static/"))
+            .find(|u| !u.path.starts_with(&served))
         {
             return Err(format!("url({:?}) is not a file in {folder}/", u.path));
         }
@@ -3887,7 +4000,7 @@ binding = "HERMET_WORKER_VERSION"
                 && !code.contains("manifest-src"),
             "{code}"
         );
-        write_static(&root, &[], &[]).unwrap();
+        write_static(&root, &[], &[], "").unwrap();
         assert!(!root.join(PUBLIC_DIR).exists());
 
         fs::create_dir_all(root.join("public/.well-known")).unwrap();
@@ -3940,7 +4053,7 @@ binding = "HERMET_WORKER_VERSION"
         fs::remove_file(root.join("public/notes.txt")).unwrap();
 
         // Written under their own names; one nosniff rule per file, no cache line, no SVG or XML rule
-        write_static(&root, &[], &fixed).unwrap();
+        write_static(&root, &[], &fixed, "").unwrap();
         let public = root.join(PUBLIC_DIR);
         for f in &fixed {
             assert_eq!(fs::read(public.join(&f.rel)).unwrap(), f.bytes, "{}", f.rel);
@@ -3979,7 +4092,7 @@ binding = "HERMET_WORKER_VERSION"
             collect_static(&root).unwrap(),
             collect_fixed(&root).unwrap(),
         );
-        write_static(&root, &statics, &fixed).unwrap();
+        write_static(&root, &statics, &fixed, "").unwrap();
         let headers = fs::read_to_string(public.join("_headers")).unwrap();
         assert_eq!(
             (
@@ -4014,7 +4127,7 @@ binding = "HERMET_WORKER_VERSION"
         );
         // A file removed from public/ is not left in the public directory
         fs::remove_file(root.join("public/sitemap.xml")).unwrap();
-        write_static(&root, &statics, &collect_fixed(&root).unwrap()).unwrap();
+        write_static(&root, &statics, &collect_fixed(&root).unwrap(), "").unwrap();
         assert!(
             !public.join("sitemap.xml").exists()
                 && !fs::read_to_string(public.join("_headers"))
@@ -4191,7 +4304,7 @@ binding = "HERMET_WORKER_VERSION"
             code.contains(&font.url),
             "url() in global.css is rewritten to the served path: {code}"
         );
-        write_static(&root, &files, &[]).unwrap();
+        write_static(&root, &files, &[], "").unwrap();
         assert!(root
             .join(PUBLIC_DIR)
             .join(font.url.trim_start_matches('/'))
@@ -4275,7 +4388,7 @@ binding = "HERMET_WORKER_VERSION"
         )
         .unwrap();
         let with_svg = collect_static(&root).unwrap();
-        write_static(&root, &with_svg, &[]).unwrap();
+        write_static(&root, &with_svg, &[], "").unwrap();
         let headers = fs::read_to_string(root.join(PUBLIC_DIR).join("_headers")).unwrap();
         let svg = with_svg.iter().find(|f| f.rel == "img/mark.svg").unwrap();
         assert!(
@@ -4683,7 +4796,7 @@ binding = "HERMET_WORKER_VERSION"
         );
 
         let with = code(Some(ServiceWorker::scope("/guide/")));
-        let script = service_worker::registration_script("/guide/");
+        let script = service_worker::registration_script("/guide/", "");
         assert!(
             with.contains(&format!("<script>{script}</script>").replace('"', "\\\"")),
             "{with}"
@@ -4691,7 +4804,7 @@ binding = "HERMET_WORKER_VERSION"
         assert!(
             with.contains(&format!(
                 "script-src {};",
-                service_worker::registration_hash("/guide/")
+                service_worker::registration_hash("/guide/", "")
             )),
             "{with}"
         );
@@ -5414,12 +5527,15 @@ binding = "HERMET_WORKER_VERSION"
         // The import map: no name to import it by, only its integrity
         assert!(code.contains(&escaped(&format!("<script type=\"importmap\">{{\"imports\":{{}},\"integrity\":{{\"{menu_url}\":\"sha256-{menu_integrity}\"}}}}</script>"))), "{code}");
         // The loader, right after the import map and before the module scripts, with each element and the URL
-        let loader = client::loader(&[later_js(
-            &["x-menu", "x-menu-item"],
-            When::Hover,
-            "menu",
-            menu,
-        )]);
+        let loader = client::loader(
+            &[later_js(
+                &["x-menu", "x-menu-item"],
+                When::Hover,
+                "menu",
+                menu,
+            )],
+            "",
+        );
         assert!(
             loader.contains(&format!(
                 "const h=new Map([[\"x-menu\",\"{menu_url}\"],[\"x-menu-item\",\"{menu_url}\"]])"
@@ -5520,7 +5636,7 @@ binding = "HERMET_WORKER_VERSION"
             assert!(code.contains(&escaped(&part)), "{part}\n{code}");
         }
         // A visible/media-only loader (without hover) still builds a valid querySelector without referencing `h`, and contains no `</` or `<!--`
-        let vis_only = client::loader(&[later_js(&["x-seen"], When::Visible, "seen", seen)]);
+        let vis_only = client::loader(&[later_js(&["x-seen"], When::Visible, "seen", seen)], "");
         assert!(
             vis_only.contains("'[data-island],script[type=\"module\"]'")
                 && !vis_only.contains("h.keys()"),
@@ -5612,16 +5728,23 @@ binding = "HERMET_WORKER_VERSION"
         // The parts are told apart: the same text as the head or as the policy gives two values, and so do a file and a template of one name
         let hash = sha256(b"x");
         assert_ne!(
-            html_key("a", "b", None, Vec::new(), Vec::new()),
-            html_key("b", "a", None, Vec::new(), Vec::new())
+            html_key("a", "b", None, "", Vec::new(), Vec::new()),
+            html_key("b", "a", None, "", Vec::new(), Vec::new())
         );
         assert_ne!(
-            html_key("", "", None, vec![("a".into(), hash)], Vec::new()),
-            html_key("", "", None, Vec::new(), vec![("a".into(), hash)])
+            html_key("", "", None, "", vec![("a".into(), hash)], Vec::new()),
+            html_key("", "", None, "", Vec::new(), vec![("a".into(), hash)])
         );
         assert_ne!(
-            html_key("", "", None, Vec::new(), Vec::new()),
-            html_key("", "", Some("https://example.com"), Vec::new(), Vec::new())
+            html_key("", "", None, "", Vec::new(), Vec::new()),
+            html_key(
+                "",
+                "",
+                Some("https://example.com"),
+                "",
+                Vec::new(),
+                Vec::new()
+            )
         );
         // The order the files were found in does not matter
         assert_eq!(
@@ -5629,6 +5752,7 @@ binding = "HERMET_WORKER_VERSION"
                 "",
                 "",
                 None,
+                "",
                 vec![("a".into(), hash), ("b".into(), hash)],
                 Vec::new()
             ),
@@ -5636,6 +5760,7 @@ binding = "HERMET_WORKER_VERSION"
                 "",
                 "",
                 None,
+                "",
                 vec![("b".into(), hash), ("a".into(), hash)],
                 Vec::new()
             )

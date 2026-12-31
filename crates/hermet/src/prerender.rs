@@ -136,6 +136,7 @@ pub fn built_modules(
     generated: &crate::Generated,
     modules: &[(&str, &str)],
 ) -> Result<&'static crate::Generated, String> {
+    let base = generated.base_path;
     let mut files: Vec<(&'static str, &'static str)> = generated.files.to_vec();
     let mut added: Vec<(String, String, String)> = Vec::new();
     for (name, body) in modules {
@@ -143,7 +144,9 @@ pub fn built_modules(
             return Err(format!("module {name:?}: a module's name is lowercase letters, digits, - and _ (64 at most)"));
         }
         // The names in the import map, and the files served as /assets/<name>.<hash>.js (Client Island JS among them)
-        let taken = generated.head.contains(&format!("{name:?}:\"/assets/"))
+        let taken = generated
+            .head
+            .contains(&format!("{name:?}:\"{base}/assets/"))
             || files.iter().any(|(path, _)| {
                 path.strip_prefix("/assets/")
                     .and_then(|f| f.split('.').next())
@@ -155,9 +158,11 @@ pub fn built_modules(
         if let Some(found) = hermet_syntax::js::static_imports(body).first() {
             return Err(format!("module {name:?}, line {}: {} is a static import, and a module cannot have one: Safari stops the imported file under Hermet's Content-Security-Policy (scripts are allowed by hash only). Load it where it is used, with await import(\"<its name>\")", found.line, found.form));
         }
-        let (path, integrity) = hermet_syntax::module_asset(name, body);
-        files.push((path.clone().leak(), body.to_string().leak()));
-        added.push((name.to_string(), path, integrity));
+        let body = hermet_syntax::js::with_site_url(body, base)
+            .map_err(|why| format!("module {name:?}, {why}"))?;
+        let (path, integrity) = hermet_syntax::module_asset(name, &body);
+        added.push((name.to_string(), format!("{base}{path}"), integrity));
+        files.push((path.leak(), body.into_owned().leak()));
     }
     let list: Vec<hermet_syntax::BuiltModule> = added
         .iter()
@@ -227,11 +232,12 @@ pub(crate) fn with_folder(
     String,
 > {
     use hermet_syntax::client::{loader, Later};
+    let base = generated.base_path;
     let mut files = generated.files.to_vec();
     // The site's head as the templates write it (crate::head), not generated.head: the two are one in a render program
     let (mut head, mut csp) = (crate::head().to_string(), generated.csp.to_string());
     if let Some(css) = css {
-        let (with_css, policy, file) = hermet_syntax::add_folder_css(&head, &csp, css)
+        let (with_css, policy, file) = hermet_syntax::add_folder_css(&head, &csp, css, base)
             .map_err(|why| format!("the CSS: {why}"))?;
         (head, csp) = (with_css, policy);
         if let Some(path) = file {
@@ -241,17 +247,23 @@ pub(crate) fn with_folder(
     let mut own = None;
     let mut folder_has_lazy = false;
     if let Some(script) = script {
-        let (path, integrity) = hermet_syntax::folder_script_asset(&script.body);
-        let (path, integrity): (&'static str, &'static str) = (path.leak(), integrity.leak());
+        let body = hermet_syntax::js::with_site_url(&script.body, base)
+            .map_err(|why| format!("the JS, {why}"))?;
+        let (path, integrity) = hermet_syntax::folder_script_asset(&body);
         let later = script.loading.when.clone().map(|when| {
-            loader(&[Later {
+            let later = Later {
                 elements: script.loading.elements.clone(),
                 when,
-                path: path.to_string(),
-                integrity: integrity.to_string(),
+                path: path.clone(),
+                integrity: integrity.clone(),
                 body: String::new(),
-            }])
+            };
+            loader(&[later], base)
         });
+        files.push((path.clone().leak(), body.into_owned().leak()));
+        // As the pages name it
+        let (path, integrity): (&'static str, &'static str) =
+            (format!("{base}{path}").leak(), integrity.leak());
         folder_has_lazy = later.is_some();
         (head, csp) =
             hermet_syntax::add_folder_script(&head, &csp, path, integrity, later.as_deref())
@@ -270,7 +282,6 @@ pub(crate) fn with_folder(
                 integrity,
             });
         }
-        files.push((path, script.body.clone().leak()));
     }
     if csp.len() > hermet_syntax::CSP_LIMIT {
         return Err(format!(

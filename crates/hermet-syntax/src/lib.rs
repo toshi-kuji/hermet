@@ -4657,13 +4657,15 @@ fn folder_css_position(head: &str) -> usize {
 /// Whether the site's own CSS is a file the pages link to (`css = "external"` in the site's Cargo.toml, on a site that
 /// has CSS), read from a `<head>` the build wrote: the `<link>` of `/assets/site.<hash>.css`, with its integrity.
 /// `style-src` then has `'self'`.
-pub fn site_css_is_file(head: &str) -> bool {
-    head.match_indices("<link rel=\"stylesheet\" href=\"/assets/site.")
-        .any(|(at, _)| {
-            head[at..]
-                .find('>')
-                .is_some_and(|end| head[at..at + end].contains(" integrity=\"sha256-"))
-        })
+pub fn site_css_is_file(head: &str, base_path: &str) -> bool {
+    head.match_indices(&format!(
+        "<link rel=\"stylesheet\" href=\"{base_path}/assets/site."
+    ))
+    .any(|(at, _)| {
+        head[at..]
+            .find('>')
+            .is_some_and(|end| head[at..at + end].contains(" integrity=\"sha256-"))
+    })
 }
 
 /// The URL and the integrity of the file the CSS of one folder of pages is served as, on a site whose own CSS is a
@@ -4680,12 +4682,14 @@ pub fn folder_css_asset(css: &str) -> (String, String) {
 /// added to the head before the site's own CSS, and the policy allows it. Nothing else of the policy changes, and
 /// `style-src` gets no `'self'` it did not have.
 /// - On a site whose own CSS is a file ([`site_css_is_file`]), the folder's CSS is a file too: a `<link>` with its
-///   integrity, allowed by the `'self'` that is there. The second value says so, with the URL to write the file at.
+///   integrity, allowed by the `'self'` that is there. The last value says so, with the path to write the file at (without
+///   `base_path`, the site's, which the `<link>` has).
 /// - On every other site it is a `<style>`, and its hash is added to `style-src`.
 pub fn add_folder_css(
     head: &str,
     csp: &str,
     css: &str,
+    base_path: &str,
 ) -> Result<(String, String, Option<String>), String> {
     if css.to_ascii_lowercase().contains("</style") {
         return Err(
@@ -4697,14 +4701,14 @@ pub fn add_folder_css(
         .split(';')
         .map(|d| d.split_ascii_whitespace().collect::<Vec<&str>>())
         .find(|words| words.first() == Some(&"style-src"));
-    if site_css_is_file(head)
+    if site_css_is_file(head, base_path)
         && style_src
             .as_ref()
             .is_some_and(|words| words.contains(&"'self'"))
     {
         let (path, integrity) = folder_css_asset(css);
         let head = format!(
-            "{}<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\">{}",
+            "{}<link rel=\"stylesheet\" href=\"{base_path}{path}\" integrity=\"sha256-{integrity}\">{}",
             &head[..at],
             &head[at..]
         );
@@ -4750,6 +4754,7 @@ mod tests {
             head,
             &format!("{rest}; style-src 'sha256-S='; base-uri 'none'"),
             css,
+            "",
         )
         .unwrap();
         assert_eq!(
@@ -4770,12 +4775,13 @@ mod tests {
             "<script>patch()</script>",
             &format!("{rest}; style-src 'none'"),
             css,
+            "",
         )
         .unwrap();
         assert_eq!(new, format!("<style>{css}</style><script>patch()</script>"));
         assert_eq!(csp, format!("{rest}; style-src {hash}"));
         let (new, csp, _) =
-            add_folder_css("", "default-src 'none'; style-src 'none'", css).unwrap();
+            add_folder_css("", "default-src 'none'; style-src 'none'", css, "").unwrap();
         assert_eq!(
             (new, csp),
             (
@@ -4786,7 +4792,8 @@ mod tests {
         // The font CSS in a file of its own (style-src has 'self') with the site's CSS in the pages: a <style> still,
         // before the font's <link>
         let fonts = "<link rel=\"stylesheet\" href=\"/assets/fonts.1.css\"><style>a{}</style>";
-        let (new, csp, file) = add_folder_css(fonts, "style-src 'self' 'sha256-S='", css).unwrap();
+        let (new, csp, file) =
+            add_folder_css(fonts, "style-src 'self' 'sha256-S='", css, "").unwrap();
         assert_eq!(
             (new, csp, file),
             (
@@ -4804,21 +4811,21 @@ mod tests {
                 && path.len() == "/assets/markdown..css".len() + 16,
             "{path}"
         );
-        let (new, csp, file) = add_folder_css(external, "style-src 'self'", css).unwrap();
+        let (new, csp, file) = add_folder_css(external, "style-src 'self'", css, "").unwrap();
         assert_eq!(new, external.replacen("<link", &format!("<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\"><link"), 1));
         assert_eq!((csp.as_str(), file), ("style-src 'self'", Some(path)));
         // Without 'self' in the policy, never a file
         assert_eq!(
-            add_folder_css(external, "style-src 'sha256-S='", css)
+            add_folder_css(external, "style-src 'sha256-S='", css, "")
                 .unwrap()
                 .2,
             None
         );
         // What cannot be written, and a policy with nowhere to allow it
-        assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>")
+        assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>", "")
             .unwrap_err()
             .contains("</style"));
-        assert!(add_folder_css("", "default-src 'none'", css)
+        assert!(add_folder_css("", "default-src 'none'", css, "")
             .unwrap_err()
             .contains("no style-src"));
     }
@@ -7397,11 +7404,7 @@ mod tests {
         assert!(parse_template(r#"<a href="/p/{id}">x</a>"#).is_err());
         assert_eq!(
             parse_template(r#"<a href="/fixed">x</a>"#).unwrap(),
-            vec![
-                lit(r#"<a href=""#),
-                Part::BasePath,
-                lit(r#"/fixed">x</a>"#)
-            ]
+            vec![lit(r#"<a href=""#), Part::BasePath, lit(r#"/fixed">x</a>"#)]
         );
     }
 

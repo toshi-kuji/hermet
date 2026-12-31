@@ -20,6 +20,8 @@
 //! cannot be affected by what it looks for (see where it is called), and where a parser is built in, a test compares
 //! the two. What is not reported is not served any differently: the browser's policy decides, as it did before.
 
+use std::borrow::Cow;
+
 /// A static `import` or `export … from` declaration: the line it is on (from 1) and how it starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticImport {
@@ -272,6 +274,93 @@ fn export_rest(b: &[u8], i: usize) -> Option<usize> {
 
 /// The static `import` and `export … from` declarations in `src`, in order.
 pub fn static_imports(src: &str) -> Vec<StaticImport> {
+    scan(src, &mut |_, _| {})
+}
+
+/// The name Client Island JS and the site's modules call the function that adds the base path by: `hermet.siteUrl("/api/cart")`.
+const HERMET: &str = "hermet";
+
+/// `src` with `hermet.siteUrl` defined at its top, for a site at `base` (empty at the root of its host), when its code uses
+/// it (Issue #625). Any other file comes back as it is: a comment or a string that names the function is not a use.
+///
+/// The definition is a `const` of this file alone. Nothing is added to `window`, and a file needs no import. It is on the
+/// file's first line, so the line numbers of the rest stay.
+///
+/// `Err` when the code also has something of its own called `hermet`: the definition would hide it, or it would hide the
+/// definition, and either would only be seen in a browser.
+pub fn with_site_url<'a>(src: &'a str, base: &str) -> Result<Cow<'a, str>, String> {
+    if !src.contains(HERMET) || !src.contains("siteUrl") {
+        return Ok(Cow::Borrowed(src));
+    }
+    let b = src.as_bytes();
+    let (mut used, mut other) = (false, None);
+    scan(src, &mut |start, end| {
+        if &src[start..end] != HERMET {
+            return;
+        }
+        let next = skip_blank(b, end);
+        let property = (b.get(next) == Some(&b'.')).then(|| skip_blank(b, next + 1));
+        if property.is_some_and(|at| skip_word(b, at).is_some_and(|to| &src[at..to] == "siteUrl")) {
+            used = true;
+        } else if b.get(next) != Some(&b':') {
+            other = other.or(Some(start));
+        }
+    });
+    if !used {
+        return Ok(Cow::Borrowed(src));
+    }
+    if let Some(at) = other {
+        return Err(format!("line {}: hermet is the name Hermet gives this file for hermet.siteUrl(…), and the code uses it for something else too. Rename the other one, and write each call as hermet.siteUrl(…)", src[..at].matches('\n').count() + 1));
+    }
+    // The check: one / at the start, as Url::local has it. A browser takes a tab or a line break out of a URL, so
+    // "/<tab>/example.com" would name another host
+    let definition = format!("const hermet=Object.freeze({{siteUrl(u){{if(!/^\\/(?![\\/\\\\])[^\\t\\n\\r]*$/.test(u))throw new TypeError(\"hermet.siteUrl takes a path of the site, which starts with one /: \"+u);return {base:?}+u}}}});");
+    // A first line `#!…` stays the first
+    let at = if src.starts_with("#!") {
+        src.find('\n').map_or(src.len(), |n| n + 1)
+    } else {
+        0
+    };
+    Ok(Cow::Owned(format!(
+        "{}{definition}{}",
+        &src[..at],
+        &src[at..]
+    )))
+}
+
+/// The calls of `fetch` with a path of the site written out (`fetch("/api/cart")`), as (line, the start of the path). On a site
+/// with a base path such a request leaves the site.
+pub fn raw_fetches(src: &str) -> Vec<(usize, String)> {
+    let b = src.as_bytes();
+    let mut found = Vec::new();
+    if !src.contains("fetch") {
+        return found;
+    }
+    scan(src, &mut |start, end| {
+        if &src[start..end] != "fetch" {
+            return;
+        }
+        let open = skip_blank(b, end);
+        let quote = skip_blank(b, open + 1);
+        if b.get(open) != Some(&b'(') || !matches!(b.get(quote), Some(b'"' | b'\'' | b'`')) {
+            return;
+        }
+        let url = &src[quote + 1..];
+        if crate::base_path::is_site_path(url) {
+            let to = url.find(['"', '\'', '`', '\n', '$']).unwrap_or(url.len());
+            found.push((
+                src[..start].matches('\n').count() + 1,
+                url[..to].to_string(),
+            ));
+        }
+    });
+    found
+}
+
+/// Reads `src`, and returns its static declarations. `name` is called with the place of every word of the code that is not a
+/// property's name after a `.`: names and keywords, and nothing in a comment, a string, a template's text or a regular
+/// expression.
+fn scan(src: &str, name: &mut dyn FnMut(usize, usize)) -> Vec<StaticImport> {
     let b = src.as_bytes();
     let line = |at: usize| src[..at.min(src.len())].matches('\n').count() + 1;
     let mut found = Vec::new();
@@ -467,6 +556,9 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
                 }
                 let word = &src[start..i];
                 let keyword = prev != Prev::Dot;
+                if keyword {
+                    name(start, i);
+                }
                 // Where a statement starts: after nothing, `;` or a block, or after a value that a line break ends. A
                 // declaration is there, at the top level of the file
                 let statement = prev == Prev::Start || (prev == Prev::Value && new_line);
@@ -543,7 +635,82 @@ pub fn static_imports(src: &str) -> Vec<StaticImport> {
 
 #[cfg(test)]
 mod tests {
-    use super::static_imports;
+    use super::{raw_fetches, static_imports, with_site_url};
+
+    #[test]
+    fn a_file_that_calls_site_url_gets_its_definition_and_no_other_does() {
+        const START: &str = "const hermet=Object.freeze({siteUrl(u){";
+        for (src, used) in [
+            ("fetch(hermet.siteUrl(\"/api/cart\"))", true),
+            (
+                "const u = hermet\n  .siteUrl('/a'), v = `${hermet.siteUrl(\"/b\")}`",
+                true,
+            ),
+            ("urls.map(hermet.siteUrl)", true),
+            // Not a use: text, a comment, a regular expression, another object's property
+            ("// hermet.siteUrl(\"/a\")\nlet a = 1", false),
+            (
+                "const s = \"hermet.siteUrl('/a')\" + `hermet.siteUrl`",
+                false,
+            ),
+            ("const r = /hermet.siteUrl/", false),
+            ("other.hermet.siteUrl('/a')", false),
+            ("const hermet = 1; f('siteUrl')", false),
+            ("hermet.siteUrls('/a')", false),
+        ] {
+            let with = with_site_url(src, "/blog").unwrap();
+            if used {
+                assert!(with.starts_with(START) && with.ends_with(src), "{with}");
+                assert!(with.contains("return \"/blog\"+u"), "{with}");
+                // The lines keep their numbers
+                assert_eq!(with.matches('\n').count(), src.matches('\n').count());
+            } else {
+                assert!(
+                    matches!(with, std::borrow::Cow::Borrowed(same) if same == src),
+                    "{src}"
+                );
+            }
+        }
+        let with = with_site_url("#!x\nhermet.siteUrl('/')", "").unwrap();
+        assert!(with.starts_with(&format!("#!x\n{START}")) && with.contains("return \"\"+u"));
+        // A name of the file's own is not hidden, and does not hide the function
+        for (src, line) in [
+            ("hermet.siteUrl('/a');\nconst hermet = {}", 2),
+            ("function f(hermet) { return hermet.siteUrl('/a') }", 1),
+            ("hermet.track(); hermet.siteUrl('/a')", 1),
+        ] {
+            let why = with_site_url(src, "").unwrap_err();
+            assert!(
+                why.starts_with(&format!("line {line}: hermet is the name")),
+                "{why}"
+            );
+        }
+        assert!(with_site_url("hermet.siteUrl('/a'); const o = { hermet: 1 }", "").is_ok());
+    }
+
+    #[test]
+    fn a_fetch_of_a_path_written_out_is_found() {
+        assert_eq!(
+            raw_fetches(
+                "await fetch(\"/api/cart\", {})\nfetch(`/notes/${id}`)\nwindow.x = fetch( '/' )"
+            ),
+            [
+                (1, "/api/cart".into()),
+                (2, "/notes/".into()),
+                (3, "/".into())
+            ]
+        );
+        for no in [
+            "fetch(hermet.siteUrl(\"/a\"))",
+            "fetch(\"https://example.com/\")",
+            "fetch(\"//example.com/\")",
+            "fetch(url)",
+            "// fetch(\"/a\")",
+            "store.fetch(\"/a\")",
+        ] {
+            assert!(raw_fetches(no).is_empty(), "{no}");
+        }
+    }
 
     fn forms(src: &str) -> Vec<(usize, &'static str)> {
         static_imports(src)

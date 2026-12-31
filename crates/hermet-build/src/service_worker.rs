@@ -26,6 +26,8 @@ use hermet_syntax::{
     sha256,
 };
 
+use hermet_syntax::base_path::unmounted;
+
 use crate::{json::Json, prerender::indexed_file, target::ServiceWorker};
 
 /// The URL the Service Worker is served at. Its place decides the widest scope it can have (`/`).
@@ -53,10 +55,16 @@ const REGISTER_JS: &str = include_str!("service_worker/register.js");
 /// What runs before it is what stands earlier in the head and is not deferred. In a page Hermet renders that is
 /// Hermet's own inline scripts only: the site's JS is always a module there. In a generated page whose HTML the site
 /// wrote itself (a render package of its own, `assemble`), a classic script of the site's earlier in the head does.
-pub fn registration_script(scope: &str) -> String {
+///
+/// `base_path` is the site's: the script and the scope are the site's paths, and the browser is given both with it.
+pub fn registration_script(scope: &str, base_path: &str) -> String {
     let script = REGISTER_JS
         .trim()
-        .replace("__HERMET_SW_SCOPE__", &json_string(scope));
+        .replace(SCRIPT_URL, &format!("{base_path}{SCRIPT_URL}"))
+        .replace(
+            "__HERMET_SW_SCOPE__",
+            &json_string(&format!("{base_path}{scope}")),
+        );
     assert!(
         !script.contains("</"),
         "the registration script containing </ cannot be written directly inside <script>"
@@ -65,10 +73,10 @@ pub fn registration_script(scope: &str) -> String {
 }
 
 /// The hash of [`registration_script`] as `script-src` lists it (`'sha256-…'`).
-pub fn registration_hash(scope: &str) -> String {
+pub fn registration_hash(scope: &str, base_path: &str) -> String {
     format!(
         "'sha256-{}'",
-        base64(&sha256(registration_script(scope).as_bytes()))
+        base64(&sha256(registration_script(scope, base_path).as_bytes()))
     )
 }
 
@@ -430,7 +438,14 @@ struct AssetSummary {
 /// are not there yet; the pages under the scope and the files they need are listed; `/sw.js` is written with the list;
 /// the listed pages' `_headers` rules get the version header; and `/sw.js` gets its own rule.
 /// Removed: `/sw.js` is the Service Worker that removes itself, with its rule; the pages are left as they are.
-pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Applied, String> {
+///
+/// `base` is the site's base path: the scope is a path of the site, and what the browser is given has the base path.
+pub fn apply(
+    out: &Path,
+    public: &Path,
+    declared: &ServiceWorker,
+    base: &str,
+) -> Result<Applied, String> {
     if out.join(SCRIPT_FILE).exists() || public.join(SCRIPT_FILE).exists() {
         return Err(format!("{SCRIPT_URL} is already there (written by the render program, the assembly or public/). The site declares a Service Worker (Config::service_worker), and Hermet writes {SCRIPT_URL} itself: remove that file"));
     }
@@ -439,10 +454,10 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
         let mut headers = fs::read_to_string(&headers_file).unwrap_or_default();
         fs::write(
             out.join(SCRIPT_FILE),
-            worker_js("removed", "removed", None, &[], &Stored::default()),
+            worker_js("removed", "removed", None, &[], &Stored::default(), base),
         )
         .map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
-        push_rule(&mut headers, &script_rule());
+        push_rule(&mut headers, &script_rule(base));
         fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
         return Ok(Applied::Removes);
     };
@@ -467,10 +482,13 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     let public_set: HashSet<&str> = public_files.iter().map(String::as_str).collect();
 
     // Every generated page registers the Service Worker, in the scope or not
-    let script = registration_script(scope);
+    let script = registration_script(scope, base);
     let mut pages: BTreeMap<String, Option<PageSummary>> = BTreeMap::new();
     for rel in &files {
-        let Some(url) = served_url(rel) else { continue };
+        let Some(path) = served_url(rel) else {
+            continue;
+        };
+        let url = format!("{base}{path}");
         let file = out.join(rel);
         // A file that is not UTF-8 is left for the checks to report
         let Ok(html) = fs::read_to_string(&file) else {
@@ -484,14 +502,17 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
             }
             None => html,
         };
-        let summary = url.starts_with(scope.as_str()).then(|| PageSummary {
+        let summary = path.starts_with(scope.as_str()).then(|| PageSummary {
             bytes: html.len() as u64,
             sha256_hex: hex(&sha256(html.as_bytes())),
-            files: page_files(&url, &html),
+            files: page_files(&url, &html)
+                .iter()
+                .filter_map(|path| unmounted(base, path).map(str::to_string))
+                .collect(),
         });
         pages.insert(url, summary);
     }
-    let hash = registration_hash(scope);
+    let hash = registration_hash(scope, base);
     let all: Vec<&str> = pages.keys().map(String::as_str).collect();
     headers = map_page_rules(&headers, &all, &|name, value| {
         name.eq_ignore_ascii_case("content-security-policy")
@@ -540,7 +561,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
             let Some(asset_bytes) = read(&rel) else {
                 continue;
             };
-            let file_url = format!("/{rel}");
+            let file_url = format!("{base}/{rel}");
             let lower = rel.to_ascii_lowercase();
             // What a stored file names in turn: the fonts of a stylesheet, the icons of a web app manifest
             let more = if lower.ends_with(".css") {
@@ -550,7 +571,9 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
             } else {
                 Vec::new()
             };
-            wanted.extend(more.iter().filter_map(|value| resolve(&file_url, value)));
+            wanted.extend(more.iter().filter_map(|value| {
+                unmounted(base, &resolve(&file_url, value)?).map(str::to_string)
+            }));
             let asset_summary = AssetSummary {
                 bytes: asset_bytes.len() as u64,
                 sha256_hex: hex(&sha256(&asset_bytes)),
@@ -566,7 +589,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
         let hashed = hashed_name(&rel)
             && (indexed_file(&rel, &out_set).is_none() || names_its_contents(&rel, &sum));
         hash_input.push_str(&format!(
-            "{} /{rel} {sum}\n",
+            "{} {base}/{rel} {sum}\n",
             if hashed { "hashed" } else { "fixed" }
         ));
         if hashed {
@@ -574,12 +597,13 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
         } else {
             &mut stored.fixed
         }
-        .push((format!("/{rel}"), sum));
+        .push((format!("{base}/{rel}"), sum));
     }
     // The version: the scope, the Service Worker's code, every stored page and file, and the headers they are served
     // with (the pages' policy among them), before the version header is written into them
     let version = hex(&sha256(
-        format!("{WORKER_JS}\n{scope}\n{hash_input}\n{current_headers}\n{headers}").as_bytes(),
+        format!("{WORKER_JS}\n{base}{scope}\n{hash_input}\n{current_headers}\n{headers}")
+            .as_bytes(),
     ))[..16]
         .to_string();
     let headers_version = hex(&sha256(
@@ -594,12 +618,13 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
             Some(scope),
             &page_versions,
             &stored,
+            base,
         ),
     )
     .map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
 
     headers = with_version_header(&headers, &page_versions);
-    push_rule(&mut headers, &script_rule());
+    push_rule(&mut headers, &script_rule(base));
     fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
     Ok(Applied::Stores {
         scope: scope.clone(),
@@ -761,8 +786,8 @@ pub(crate) fn share_one_version(out: &Path, headers: &str) -> Option<Shared> {
 
 /// The `_headers` rule of `/sw.js`: looked up again at every check for an update (so a new version and the removal
 /// reach the browser), never taken for another type, and allowed to fetch from its own site only.
-pub fn script_rule() -> String {
-    format!("{SCRIPT_URL}\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: default-src 'none'; connect-src 'self'\n")
+pub fn script_rule(base: &str) -> String {
+    format!("{base}{SCRIPT_URL}\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: default-src 'none'; connect-src 'self'\n")
 }
 
 fn push_rule(headers: &mut String, rule: &str) {
@@ -792,6 +817,7 @@ fn worker_js(
     scope: Option<&str>,
     pages: &[(String, String)],
     stored: &Stored,
+    base: &str,
 ) -> String {
     let pairs = pairs_js;
     let filled = [
@@ -802,7 +828,13 @@ fn worker_js(
         ),
         (
             "__HERMET_SW_SCOPE__",
-            scope.map(json_string).unwrap_or_else(|| "null".to_string()),
+            scope.map_or("null".to_string(), |scope| {
+                json_string(&format!("{base}{scope}"))
+            }),
+        ),
+        (
+            "\"/sw.js?complete\"",
+            json_string(&format!("{base}{SCRIPT_URL}?complete")),
         ),
         ("__HERMET_SW_PAGES__", pairs(pages)),
         ("__HERMET_SW_HASHED__", pairs(&stored.hashed)),
@@ -1062,7 +1094,7 @@ mod tests {
 
     #[test]
     fn the_registration_script() {
-        let script = registration_script("/guide/");
+        let script = registration_script("/guide/", "");
         assert!(
             script.contains("{scope:\"/guide/\"}")
                 && script.contains("createPolicy(\"hermet-sw\"")
@@ -1070,10 +1102,10 @@ mod tests {
             "{script}"
         );
         assert_eq!(
-            registration_hash("/guide/"),
+            registration_hash("/guide/", ""),
             format!("'sha256-{}'", base64(&sha256(script.as_bytes())))
         );
-        assert_ne!(registration_hash("/guide/"), registration_hash("/"));
+        assert_ne!(registration_hash("/guide/", ""), registration_hash("/", ""));
         let page = "<!doctype html><html><head><title>x</title></HEAD><body></body></html>";
         let with = with_registration(page, &script).unwrap().unwrap();
         assert_eq!(with, format!("<!doctype html><html><head><title>x</title><script>{script}</script></HEAD><body></body></html>"));
@@ -1289,7 +1321,13 @@ mod tests {
             ),
         )
         .unwrap();
-        apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        apply(
+            &out,
+            &public,
+            &ServiceWorker::Scope("/docs/".to_string()),
+            "",
+        )
+        .unwrap();
         let staged = fs::read_to_string(out.join("_headers")).unwrap();
         let shared = share_one_version(&out, &staged)
             .expect("share_one_version should rewrite all stored pages");
@@ -1374,7 +1412,13 @@ mod tests {
             "<html><head></head><body></body></html>",
         )
         .unwrap();
-        let result = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let result = apply(
+            &out,
+            &public,
+            &ServiceWorker::Scope("/docs/".to_string()),
+            "",
+        )
+        .unwrap();
         let Applied::Stores { files, .. } = result else {
             panic!("expected files")
         };
@@ -1395,7 +1439,13 @@ mod tests {
     #[test]
     fn static_generation_writes_the_service_worker() {
         let (out, public) = site("scope", CSP);
-        let applied = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let applied = apply(
+            &out,
+            &public,
+            &ServiceWorker::Scope("/docs/".to_string()),
+            "",
+        )
+        .unwrap();
         let Applied::Stores {
             scope,
             version,
@@ -1498,7 +1548,13 @@ mod tests {
         fs::write(out2.join("assets/other.0123456789abcdef.js"), "x").unwrap();
         let page = out2.join("docs/a/index.html");
         fs::write(&page, fs::read_to_string(&page).unwrap().replace("</head>", &format!("<script type=\"module\" src=\"/{named}\"></script><script type=\"module\" src=\"/assets/other.0123456789abcdef.js\"></script></head>"))).unwrap();
-        apply(&out2, &public2, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        apply(
+            &out2,
+            &public2,
+            &ServiceWorker::Scope("/docs/".to_string()),
+            "",
+        )
+        .unwrap();
         let js2 = fs::read_to_string(out2.join("sw.js")).unwrap();
         let line = |start: &str| {
             js2.lines()
@@ -1521,7 +1577,7 @@ mod tests {
                 && !names_its_contents("logo.svg", "00")
         );
         // Every page registers, in the scope or not, and its rule's policy allows it
-        let script = registration_script("/docs/");
+        let script = registration_script("/docs/", "");
         for file in ["index.html", "docs/a/index.html", "docs/b/index.html"] {
             assert_eq!(
                 fs::read_to_string(out.join(file))
@@ -1533,7 +1589,7 @@ mod tests {
             );
         }
         let headers = fs::read_to_string(out.join("_headers")).unwrap();
-        let policy = format!("content-security-policy: default-src 'none'; script-src {}; require-trusted-types-for 'script'; trusted-types hermet-sw; worker-src 'self'", registration_hash("/docs/"));
+        let policy = format!("content-security-policy: default-src 'none'; script-src {}; require-trusted-types-for 'script'; trusted-types hermet-sw; worker-src 'self'", registration_hash("/docs/", ""));
         assert_eq!(headers.matches(&policy).count(), 3, "{headers}");
         // Per-page version headers: in the rules of the stored pages only. /sw.js has its rule
         let stored_rule = |url: &str, v: &str| {
@@ -1548,8 +1604,8 @@ mod tests {
             "{headers}"
         );
         assert!(
-            headers.ends_with(&script_rule())
-                && script_rule().starts_with("/sw.js\n  Cache-Control: no-cache\n"),
+            headers.ends_with(&script_rule(""))
+                && script_rule("").starts_with("/sw.js\n  Cache-Control: no-cache\n"),
             "{headers}"
         );
 
@@ -1563,6 +1619,7 @@ mod tests {
             &out_edit,
             &public_edit,
             &ServiceWorker::Scope("/docs/".to_string()),
+            "",
         )
         .unwrap();
         let js_edit = fs::read_to_string(out_edit.join("sw.js")).unwrap();
@@ -1584,6 +1641,7 @@ mod tests {
             &out_hdr,
             &public_hdr,
             &ServiceWorker::Scope("/docs/".to_string()),
+            "",
         )
         .unwrap();
         let js_hdr = fs::read_to_string(out_hdr.join("sw.js")).unwrap();
@@ -1604,6 +1662,7 @@ mod tests {
             &out_pg_hdr,
             &public_pg_hdr,
             &ServiceWorker::Scope("/docs/".to_string()),
+            "",
         )
         .unwrap();
         let js_pg_hdr = fs::read_to_string(out_pg_hdr.join("sw.js")).unwrap();
@@ -1618,7 +1677,7 @@ mod tests {
         let again = |name: &str, csp: &str, scope: &str, change: &dyn Fn(&Path)| {
             let (out, public) = site(name, csp);
             change(&public);
-            match apply(&out, &public, &ServiceWorker::Scope(scope.to_string())).unwrap() {
+            match apply(&out, &public, &ServiceWorker::Scope(scope.to_string()), "").unwrap() {
                 Applied::Stores { version, .. } => version,
                 other => panic!("{other:?}"),
             }
@@ -1649,7 +1708,13 @@ mod tests {
             .unwrap()
             .replace("</head>", &format!("<script>{script}</script></head>"));
         fs::write(out.join("docs/a/index.html"), &with).unwrap();
-        apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        apply(
+            &out,
+            &public,
+            &ServiceWorker::Scope("/docs/".to_string()),
+            "",
+        )
+        .unwrap();
         assert_eq!(
             fs::read_to_string(out.join("docs/a/index.html")).unwrap(),
             with
@@ -1676,7 +1741,13 @@ mod tests {
             // (a second pass is over pages that have the script, as the ones the site's own package rendered do;
             // the /sw.js of the first pass is taken away, since a /sw.js already there stops the build)
             let _ = fs::remove_file(out.join(SCRIPT_FILE));
-            apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+            apply(
+                &out,
+                &public,
+                &ServiceWorker::Scope("/docs/".to_string()),
+                "",
+            )
+            .unwrap();
             for (file, head) in &cases {
                 assert_eq!(
                     fs::read_to_string(out.join(file)).unwrap(),
@@ -1693,7 +1764,7 @@ mod tests {
         let pages = fs::read_to_string(out.join("docs/a/index.html")).unwrap();
         let headers = fs::read_to_string(out.join("_headers")).unwrap();
         assert_eq!(
-            apply(&out, &public, &ServiceWorker::Removed),
+            apply(&out, &public, &ServiceWorker::Removed, ""),
             Ok(Applied::Removes)
         );
         // /sw.js stores nothing and has no scope; the pages and their rules are as they were
@@ -1708,26 +1779,34 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(out.join("_headers")).unwrap(),
-            format!("{headers}{}", script_rule())
+            format!("{headers}{}", script_rule(""))
         );
         // A /sw.js of the site's own stops the build, wherever it is
-        let e = apply(&out, &public, &ServiceWorker::Removed).unwrap_err();
+        let e = apply(&out, &public, &ServiceWorker::Removed, "").unwrap_err();
         assert!(
             e.contains("/sw.js is already there") && e.contains("Hermet writes /sw.js itself"),
             "{e}"
         );
         let (out, public) = site("own", CSP);
         fs::write(public.join("sw.js"), "").unwrap();
-        assert!(apply(&out, &public, &ServiceWorker::Scope("/".to_string()))
-            .unwrap_err()
-            .contains("/sw.js is already there"));
+        assert!(
+            apply(&out, &public, &ServiceWorker::Scope("/".to_string()), "")
+                .unwrap_err()
+                .contains("/sw.js is already there")
+        );
         // A scope with no generated page under it (a misspelled one) stops the build, and nothing is written
         let (out, public) = site("nothing", CSP);
         let before = (
             fs::read_to_string(out.join("docs/a/index.html")).unwrap(),
             fs::read_to_string(out.join("_headers")).unwrap(),
         );
-        let e = apply(&out, &public, &ServiceWorker::Scope("/doc/".to_string())).unwrap_err();
+        let e = apply(
+            &out,
+            &public,
+            &ServiceWorker::Scope("/doc/".to_string()),
+            "",
+        )
+        .unwrap_err();
         assert!(
             e.contains("no generated page is under the scope /doc/")
                 && e.contains("Config::service_worker"),
@@ -1758,6 +1837,7 @@ mod tests {
             Some("/"),
             &pages,
             &stored,
+            "",
         );
         assert!(
             js.contains("const VERSION = \"0123456789abcdef\";")
@@ -1796,7 +1876,7 @@ mod tests {
             mark < cleanup && js[mark..cleanup].contains("failure = error;"),
             "{js}"
         );
-        let removal = worker_js("removed", "removed", None, &[], &Stored::default());
+        let removal = worker_js("removed", "removed", None, &[], &Stored::default(), "");
         assert!(
             removal.contains("const SCOPE = null;") && removal.contains("new Map([])"),
             "{removal}"
@@ -1849,8 +1929,13 @@ mod tests {
         for page_count in [50usize, 100, 500] {
             let (out, public) = synthetic_site("scale", page_count);
             let t0 = std::time::Instant::now();
-            let applied =
-                apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+            let applied = apply(
+                &out,
+                &public,
+                &ServiceWorker::Scope("/docs/".to_string()),
+                "",
+            )
+            .unwrap();
             let apply_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let Applied::Stores { version, pages, .. } = applied else {
                 panic!("expected Stores")

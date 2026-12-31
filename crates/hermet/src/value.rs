@@ -729,7 +729,10 @@ mod tests {
             (local("/"), "/blog/"),
             (local("/about?a=1&b=2#c"), "/blog/about?a=1&amp;b=2#c"),
             (local("/blog/history"), "/blog/blog/history"),
-            (Url::https("https://example.com/about").unwrap(), "https://example.com/about"),
+            (
+                Url::https("https://example.com/about").unwrap(),
+                "https://example.com/about",
+            ),
             (Url::fragment("top").unwrap(), "#top"),
         ] {
             assert_eq!(written("/blog", &url), at_blog);
@@ -740,7 +743,9 @@ mod tests {
         }
         crate::with_base_path("/products/blog", || {
             let mut out = String::new();
-            SrcsetUrl::new(local("/a.png")).unwrap().write_srcset_url(&mut out);
+            SrcsetUrl::new(local("/a.png"))
+                .unwrap()
+                .write_srcset_url(&mut out);
             assert_eq!(out, "/products/blog/a.png");
             // Stored HTML is changed as it is shown, and what is stored stays
             let stored = TrustedHtml::checked("<a href=\"/products/10\">x</a>".into()).unwrap();

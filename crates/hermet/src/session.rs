@@ -345,13 +345,22 @@ mod tests {
     fn the_cookies_are_named_by_the_base_path() {
         let names = |base| {
             crate::with_base_path(base, || {
-                (super::session_cookie().into_owned(), crate::login::login_cookie().into_owned())
+                (
+                    super::session_cookie().into_owned(),
+                    crate::login::login_cookie().into_owned(),
+                )
             })
         };
-        assert_eq!(names(""), ("__Host-hermet-session".into(), "__Host-hermet-login".into()));
+        assert_eq!(
+            names(""),
+            ("__Host-hermet-session".into(), "__Host-hermet-login".into())
+        );
         assert_eq!(
             names("/blog"),
-            ("__Host-hermet-session-8caafe4386f95803".into(), "__Host-hermet-login-8caafe4386f95803".into())
+            (
+                "__Host-hermet-session-8caafe4386f95803".into(),
+                "__Host-hermet-login-8caafe4386f95803".into()
+            )
         );
         assert_ne!(names("/a/b"), names("/a-b"));
         assert!(crate::Cookie::new(&names("/blog").0, "x").is_some());
