@@ -1,14 +1,14 @@
 // Browser verification for hermet-patch.js focus preservation, aria-busy lifecycle, role="alert" failed patches,
 // and strict CSP / Trusted Types compliance (`require-trusted-types-for 'script'; trusted-types 'none'`).
 //
-// Usage: node crates/hermet-build/tests/hermet_patch_browser.cjs   (Playwright's Chromium; NODE_PATH names where it is)
-const crypto = require("crypto");
-const fs = require("fs");
-const http = require("http");
-const path = require("path");
-const { chromium } = require("playwright");
+// Usage: node crates/hermet-build/tests/hermet_patch_browser.mjs   (Playwright's Chromium; NODE_PATH names where it is)
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { chromium } from "../../../scripts/playwright.mjs";
 
-const patchJs = fs.readFileSync(path.join(__dirname, "../client/hermet-patch.js"), "utf8").replace(/\r\n/g, "\n");
+const patchJs = fs.readFileSync(path.join(import.meta.dirname, "../client/hermet-patch.js"), "utf8").replace(/\r\n/g, "\n");
 if (patchJs.includes("</")) {
   console.error("NG   hermet-patch.js must not contain </");
   process.exit(1);

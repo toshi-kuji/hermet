@@ -2524,7 +2524,7 @@ fn the_i18n_template_builds_as_it_is_made() {
 /// `hermet new . --template todo` (Issues #415 and #419): the site builds as it is made, with nothing changed. Its one
 /// page holds the list of tasks, a Client Island: the element with its form, its empty list and the `<template>` a
 /// task is copied from, the component's CSS, and its JavaScript as a public file the page loads by hash. What the
-/// list does in a browser (adding a task, marking it done) is `tests/todo/browser.cjs`, run in Chromium by CI.
+/// list does in a browser (adding a task, marking it done) is `tests/todo/browser.mjs`, run in Chromium by CI.
 ///
 /// The first change the template names is then made: how a task that is done looks.
 #[test]

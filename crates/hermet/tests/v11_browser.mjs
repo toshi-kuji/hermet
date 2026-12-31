@@ -6,12 +6,13 @@
 // In CI, differences in skeleton, value, or comment, and values that disappeared outside nested <form>, fail the run.
 //
 // Usage: HERMET_V11_OUT=/path/cases.jsonl cargo test -p hermet --test v11_fuzz
-//        node crates/hermet/tests/v11_browser.cjs /path/cases.jsonl
-const fs = require("fs");
+//        node crates/hermet/tests/v11_browser.mjs /path/cases.jsonl
+import fs from "node:fs";
+import * as playwright from "../../../scripts/playwright.mjs";
 // HERMET_BROWSER=chromium|webkit|firefox selects the browser (chromium if omitted. V10)
 const browserName = process.env.HERMET_BROWSER || "chromium";
 if (!["chromium", "webkit", "firefox"].includes(browserName)) { console.error(`HERMET_BROWSER must be chromium, webkit, or firefox: ${browserName}`); process.exit(2); }
-const browserType = require("playwright")[browserName];
+const browserType = playwright[browserName];
 
 const file = process.argv[2];
 const cases = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));

@@ -8,12 +8,13 @@
 // Exits with status 1 if there is any difference.
 //
 // Usage: HERMET_TRUSTED_OUT=/path/trusted.jsonl cargo test -p hermet-syntax --test trusted_fuzz
-//        node crates/hermet-syntax/tests/trusted_browser.cjs /path/trusted.jsonl
-const fs = require("fs");
+//        node crates/hermet-syntax/tests/trusted_browser.mjs /path/trusted.jsonl
+import fs from "node:fs";
+import * as playwright from "../../../scripts/playwright.mjs";
 // Choose the browser with HERMET_BROWSER=chromium|webkit|firefox (default chromium. V10)
 const browserName = process.env.HERMET_BROWSER || "chromium";
 if (!["chromium", "webkit", "firefox"].includes(browserName)) { console.error(`HERMET_BROWSER must be chromium, webkit, or firefox: ${browserName}`); process.exit(2); }
-const browserType = require("playwright")[browserName];
+const browserType = playwright[browserName];
 
 const cases = fs.readFileSync(process.argv[2], "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 

@@ -1,6 +1,7 @@
 // Writes <folder>/config.capnp for run.sh: front.js in front of worker.js, with FILES, HEADERS and HOSTS as hermet dev would
-// write them (types by extension; rules as parse_headers reads them). Usage: node gen.cjs <folder> <port>
-const fs = require("fs"), path = require("path");
+// write them (types by extension; rules as parse_headers reads them). Usage: node gen.mjs <folder> <port>
+import fs from "node:fs";
+import path from "node:path";
 const [out, port] = process.argv.slice(2);
 const types = { ".html": "text/html; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
 const files = {};

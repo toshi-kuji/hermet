@@ -13,11 +13,11 @@
 // Exits with status 1 if a check fails.
 //
 // Usage, in a site made with `hermet new . --template todo`, after hermet build:
-//   sh <repository>/scripts/with-hermet-dev.sh 8815 / default node <repository>/crates/hermet-cli/tests/todo/browser.cjs http://127.0.0.1:8815
-const { chromium } = require("playwright");
+//   sh <repository>/scripts/with-hermet-dev.sh 8815 / default node <repository>/crates/hermet-cli/tests/todo/browser.mjs http://127.0.0.1:8815
+import { chromium } from "../../../../scripts/playwright.mjs";
 
 const base = process.argv[2];
-if (!base) { console.error("usage: node browser.cjs <base URL>"); process.exit(2); }
+if (!base) { console.error("usage: node browser.mjs <base URL>"); process.exit(2); }
 
 let failed = 0;
 const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`); if (!ok) failed++; };

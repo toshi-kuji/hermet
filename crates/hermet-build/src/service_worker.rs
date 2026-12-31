@@ -47,7 +47,7 @@ const REGISTER_JS: &str = include_str!("service_worker/register.js");
 /// not the browser has `navigator.serviceWorker`: the page's policy allows that one name from the start, and a name
 /// can be created once. The script is inline at the end of `<head>`, so it is evaluated while the document is parsed,
 /// before any module of the site (a Client Island) runs; created at `load`, the name was free until then for a
-/// script of the site to take, with rules of its own (2026-12-06; `tests/sw_policy_browser.cjs`). Only the
+/// script of the site to take, with rules of its own (2026-12-06; `tests/sw_policy_browser.mjs`). Only the
 /// registration waits for `load`.
 ///
 /// What runs before it is what stands earlier in the head and is not deferred. In a page Hermet renders that is

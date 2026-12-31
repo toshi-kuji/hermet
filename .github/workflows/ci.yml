@@ -172,9 +172,9 @@ jobs:
       - name: Fuzzing (20,000 cases) and inputs for the differential tests against a browser
         run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
       - name: Dependency allowlist (plan 3.3)
-        run: node scripts/check-deps.cjs
+        run: node scripts/check-deps.mjs
       - name: Pinned contrast pairs of the examples
-        run: node scripts/check-example-contrast.cjs
+        run: node scripts/check-example-contrast.mjs
       - name: Build the public directory check command hermet-check-public (plan 5.8)
         run: cargo build --locked -p hermet-build --bin hermet-check-public
       - name: Playwright and Chromium
@@ -182,33 +182,33 @@ jobs:
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - name: Differential tests against a browser
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/v11_browser.cjs "$RUNNER_TEMP/v11.jsonl"
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/v11_browser.mjs "$RUNNER_TEMP/v11.jsonl"
       - name: The image a browser chooses from a srcset that a template wrote (Chromium)
         run: |
           HERMET_SRCSET_OUT="$RUNNER_TEMP/srcset.json" cargo test --locked -p hermet --test srcset
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/srcset_browser.cjs "$RUNNER_TEMP/srcset.json"
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/srcset_browser.mjs "$RUNNER_TEMP/srcset.json"
       # The Trusted Types policy of a site with a Service Worker is created before any script of the site runs: a
       # module that tries to create a policy of that name is refused, with and without navigator.serviceWorker
       - name: The Service Worker's Trusted Types policy cannot be taken by a script of the site (Chromium)
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/sw_policy_browser.cjs
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/sw_policy_browser.mjs
       # What the Service Worker stores has the headers of the current deploy, though the browser's HTTP cache holds the
       # same URL and bytes from an earlier one (Issue #292)
       - name: The Service Worker stores the current headers across deploys (Chromium)
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/sw_headers_browser.cjs
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/sw_headers_browser.mjs
       # The Service Worker reuses unchanged pages and files from earlier complete caches of the same scope during install
       - name: The Service Worker reuses unchanged entries from prior complete caches (Node)
-        run: node crates/hermet-build/tests/sw_reuse.cjs
+        run: node crates/hermet-build/tests/sw_reuse.mjs
       # The Worker's reader of the record of languages (#302): the bytes hermet-syntax's writer is tested to give, a
       # record of 100,000 paths, and each way a record cannot be read, its paths out of order or one path twice included
       - name: The Worker reads the record of languages, and refuses one that cannot be read (Node)
-        run: node crates/hermet-build/tests/langs_js.cjs
+        run: node crates/hermet-build/tests/langs_js.mjs
       # hermet-patch preserves keyboard focus across streamed replacements, clears aria-busy on patch and DOMContentLoaded, and complies with strict CSP / Trusted Types
       - name: Server Island patch preserves focus and ARIA busy/alert states (Chromium)
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/hermet_patch_browser.cjs
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/hermet_patch_browser.mjs
       - name: Fuzzing of the trusted HTML check (D29) and differential tests against a browser
         run: |
           HERMET_TRUSTED_CASES=60000 HERMET_TRUSTED_OUT="$RUNNER_TEMP/trusted.jsonl" cargo test --locked -p hermet-syntax --test trusted_fuzz -- --nocapture
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-syntax/tests/trusted_browser.cjs "$RUNNER_TEMP/trusted.jsonl"
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-syntax/tests/trusted_browser.mjs "$RUNNER_TEMP/trusted.jsonl"
 
   guide:
     name: Static generation sample (examples/guide) - generation and checks (Rust, fhl, and Hermet only)
@@ -638,13 +638,13 @@ jobs:
       # and reloading the page clears the list, as the page says. The page raises no error. A long task without a space
       # leaves the page as wide as a narrow screen. Before the component's script has run (held back, refused, or with
       # JavaScript turned off) the field and the button are disabled, and no request carries a task in its URL
-      - name: The todo template - adding a task and marking it done, in Chromium (crates/hermet-cli/tests/todo/browser.cjs)
+      - name: The todo template - adding a task and marking it done, in Chromium (crates/hermet-cli/tests/todo/browser.mjs)
         run: |
           mkdir -p "$RUNNER_TEMP/my-list" && cd "$RUNNER_TEMP/my-list"
           hermet new . --template todo --hermet-path "$GITHUB_WORKSPACE"
           cp "$GITHUB_WORKSPACE/Cargo.lock" .
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh "$GITHUB_WORKSPACE/scripts/with-hermet-dev.sh" 8815 / default node "$GITHUB_WORKSPACE/crates/hermet-cli/tests/todo/browser.cjs" http://127.0.0.1:8815
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh "$GITHUB_WORKSPACE/scripts/with-hermet-dev.sh" 8815 / default node "$GITHUB_WORKSPACE/crates/hermet-cli/tests/todo/browser.mjs" http://127.0.0.1:8815
       # Structured data (Markup::json_ld; Issue #145) in three pages of examples/prerender-worker, in Chromium against
       # hermet dev: a block in the <head> of a generated page, one in a page whose load exists only at build time, and
       # two in a page the Worker renders. JSON.parse of each gives the value the page wrote (one has "</script>" in a
@@ -714,33 +714,33 @@ jobs:
         run: |
           hermet build --mode default
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8805 /classes default node tests/logout.cjs http://127.0.0.1:8805
-      # Keyboard skip links across the multi-page samples (scripts/check-skip-links.cjs): hidden until Tab,
+      # Keyboard skip links across the multi-page samples (scripts/check-skip-links.mjs): hidden until Tab,
       # visible and unobscured on first Tab, Enter moves focus to #main-content, and the next Tab bypasses header/nav
-      - name: Shop - skip links in Chromium (scripts/check-skip-links.cjs)
+      - name: Shop - skip links in Chromium (scripts/check-skip-links.mjs)
         working-directory: examples/shop
         run: |
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node ../../scripts/check-skip-links.cjs http://127.0.0.1:8788 /products /products/1 /about /login /cart
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node ../../scripts/check-skip-links.mjs http://127.0.0.1:8788 /products /products/1 /about /login /cart
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/fonts
           key: law-fonts-${{ hashFiles('examples/law/tools/fonts.sh') }}
-      - name: Law - skip links in Chromium (scripts/check-skip-links.cjs)
+      - name: Law - skip links in Chromium (scripts/check-skip-links.mjs)
         working-directory: examples/law
         run: |
           sh tools/fonts.sh "$RUNNER_TEMP/fonts/noto-serif-jp.tgz"
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node ../../scripts/check-skip-links.cjs http://127.0.0.1:8789 /laws /law/kenpo /law/kenpo/1 /login'
-      - name: Knowledge base - skip links in Chromium, light and dark (scripts/check-skip-links.cjs)
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node ../../scripts/check-skip-links.mjs http://127.0.0.1:8789 /laws /law/kenpo /law/kenpo/1 /login'
+      - name: Knowledge base - skip links in Chromium, light and dark (scripts/check-skip-links.mjs)
         working-directory: examples/knowledge-base
         run: |
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh tests/local.sh sh -c 'node ../../scripts/check-skip-links.cjs --dark "$KB_BASE" / /articles/purging-by-tag /tags/cache /login'
-      - name: Status demo - skip links in Chromium, light and dark (scripts/check-skip-links.cjs)
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh tests/local.sh sh -c 'node ../../scripts/check-skip-links.mjs --dark "$KB_BASE" / /articles/purging-by-tag /tags/cache /login'
+      - name: Status demo - skip links in Chromium, light and dark (scripts/check-skip-links.mjs)
         working-directory: examples/status
         run: |
           hermet build
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8792 / default node ../../scripts/check-skip-links.cjs --dark http://127.0.0.1:8792 / /help/reading/ /help/updates/ /status /status/live
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8792 / default node ../../scripts/check-skip-links.mjs --dark http://127.0.0.1:8792 / /help/reading/ /help/updates/ /status /status/live
 
   generator:
     name: The static generator, and hermet dev's stand-ins for Cloudflare's services (public files, R2, D1, KV, Rate Limiting)
@@ -834,7 +834,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked -p hermet-build --test generate -- --nocapture
       - name: Types of the GET entry points (their contexts cannot call sessions() or purge())
-        run: node scripts/check-get-deps.cjs
+        run: node scripts/check-get-deps.mjs
       # hermet dev's R2 stand-in (crates/hermet-cli/src/dev/r2.js) against what Wrangler 4.177.0's local R2 gave for the same
       # calls: puts, gets with ranges and conditions, lists, deletes; values of 0 bytes, 1 MiB and 2.5 MiB. No Wrangler here
       - name: hermet dev's R2 stand-in, as Wrangler's local R2 answered (crates/hermet-cli/tests/r2/run.sh)

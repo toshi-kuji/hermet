@@ -3,11 +3,11 @@
 // layout component, then verifies WCAG 2.2 SC 1.4.11 (>= 3.0:1 non-text) and SC 1.4.3 (>= 4.5:1 text).
 // Exits with status 1 and prints the failing file, token, hex pair, and ratio on any violation.
 //
-// Usage: node scripts/check-example-contrast.cjs
-const fs = require("fs");
-const path = require("path");
+// Usage: node scripts/check-example-contrast.mjs
+import fs from "node:fs";
+import path from "node:path";
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 
 const parseHex = (raw) => {
   const s = String(raw || "").trim();

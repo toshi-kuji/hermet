@@ -1,5 +1,5 @@
 // Tests of the Worker's reader of the record of languages (src/langs.js, #302) in Node.js.
-// Usage: node crates/hermet-build/tests/langs_js.cjs
+// Usage: node crates/hermet-build/tests/langs_js.mjs
 //
 // Runs the real langs.js in a vm context, with the record it imports (hermet-langs.bin) given as an ArrayBuffer:
 //  1. The record whose bytes hermet-syntax's writer is tested to give (langs_record.rs, the_form_of_a_record): each
@@ -10,13 +10,12 @@
 //     one not in it. A record that cannot be read throws at each lookup, with the reason, and never answers: a wrong
 //     start, another version, a header of no language, offsets or an entry past the end, an entry not where the one
 //     before it ends, bytes after the last entry, two paths out of order, and one path twice.
-"use strict";
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
 
-const SOURCE = fs.readFileSync(path.join(__dirname, "..", "src", "langs.js"), "utf8");
+const SOURCE = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "langs.js"), "utf8");
 const IMPORT = 'import data from "./hermet-langs.bin";';
 assert.ok(SOURCE.includes(IMPORT), "langs.js imports the record");
 

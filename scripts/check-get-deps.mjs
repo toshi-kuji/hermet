@@ -29,11 +29,13 @@
 //  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (a GET too: it may read),
 //    and fails on Shared (what the load of a shared page receives) and with a constant of another kind
 //
-// Usage: node scripts/check-get-deps.cjs (needs the wasm32-unknown-unknown target)
-const { spawnSync } = require("child_process");
-const fs = require("fs"), os = require("os"), path = require("path");
+// Usage: node scripts/check-get-deps.mjs (needs the wasm32-unknown-unknown target)
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-const repo = path.resolve(__dirname, "..");
+const repo = path.resolve(import.meta.dirname, "..");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hermet-get-deps-"));
 let failed = 0;
 // Wrap from right after creation (so a failure during setup does not leave the temporary folder behind)
