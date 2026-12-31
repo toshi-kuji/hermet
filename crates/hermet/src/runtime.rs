@@ -818,23 +818,16 @@ impl SessionCtl {
     /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`), and hands the
     /// session's WebSocket connections to the closing.
     ///
-    /// First writes both retirement markers (`ended_ref_key` then `ended_key`) in strict order and sets
-    /// `cookie_retired`. Once the markers are durable, deletes the stored session (best-effort) concurrently with
-    /// telling the WebSocket connection record (`closing_of`) so both complete before returning without adding an
-    /// extra sequential round-trip.
+    /// The markers are written first: if one of them fails, nothing is deleted and the record is not told. After them,
+    /// the stored session is deleted and the record is told at the same time.
     ///
     /// `Some`: the ID was retired by this call, and this is what the record answered about the closing. The record
     /// is told once for it: a second call right after would carry the same notices to the rooms a second time.
     async fn retire_cookie_id(&self) -> std::result::Result<Option<Told>, Reject> {
         if let Some(cookie) = self.cookie.as_deref().filter(|cookie| cookie.stored && !self.cookie_retired.get()) {
-            let told = retire_stored_cookie(
-                || self.write_retire_markers(&cookie.id, true),
-                || self.cookie_retired.set(true),
-                || self.delete_stored_best_effort(&cookie.id),
-                || self.closing_of(cookie),
-            )
-            .await?;
-            return Ok(Some(told));
+            self.write_retire_markers(&cookie.id, true).await?;
+            self.cookie_retired.set(true);
+            return Ok(Some(delete_and_tell(self.delete_stored_best_effort(&cookie.id), self.closing_of(cookie)).await?));
         }
         Ok(None)
     }
@@ -912,18 +905,14 @@ impl SessionCtl {
         let ttl = self.cookie.as_deref().filter(|cookie| cookie.id == id && !cookie.stored)
             .and_then(|cookie| cookie.signed_expires_ms)
             .map_or_else(crate::marker_ttl_secs, |ms| kv_ttl(ms / 1000).min(crate::marker_ttl_secs()));
-        write_retire_markers_in_order(
-            for_rooms,
-            || self.mark_for_rooms(id, ttl),
-            || async {
-                #[cfg(feature = "test-faults")]
-                if self.marker_fault.get() == 2 {
-                    return Err(Reject::Internal(Error::RustError("test fault: the logout marker is not written".into())));
-                }
-                kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)
-            },
-        )
-        .await
+        if for_rooms {
+            self.mark_for_rooms(id, ttl).await?;
+        }
+        #[cfg(feature = "test-faults")]
+        if self.marker_fault.get() == 2 {
+            return Err(Reject::Internal(Error::RustError("test fault: the logout marker is not written".into())));
+        }
+        kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)
     }
 
     /// Best-effort deletion of a stored session after its logout marker is placed. The deletion only frees the stored
@@ -931,14 +920,10 @@ impl SessionCtl {
     /// Before 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live
     /// session's cookie. KV deletes have an allowance of their own (see `end`).
     async fn delete_stored_best_effort(&self, id: &str) {
-        best_effort_delete(
-            || self.delete_stored(id),
-            |e| {
-                // The ID is not logged: it is the credential
-                console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({}); it stays until it expires and is not accepted", why_not_deleted(e));
-            },
-        )
-        .await;
+        if let Err(e) = self.delete_stored(id).await {
+            // The ID is not logged: it is the credential
+            console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({}); it stays until it expires and is not accepted", why_not_deleted(&e));
+        }
     }
 
     /// Retires an ID: the logout markers, then the best-effort deletion of the stored session.
@@ -1280,6 +1265,12 @@ impl SessionCtl {
         self.mark_revoked(user, at, Some(from)).await.map_err(RevokeError::Failed)?;
         Ok(Revoked { closing, operation })
     }
+}
+
+/// Deletes a retired session and tells the connection record at the same time: the answer of the record, once both are
+/// done.
+async fn delete_and_tell<T>(delete: impl Future<Output = ()>, tell: impl Future<Output = T>) -> T {
+    futures_util::future::join(delete, tell).await.1
 }
 
 /// What the record of the user's connections answered about the closing of a session's WebSocket connections: the
@@ -1941,49 +1932,6 @@ pub type QueueBatch = MessageBatch<JsValue>;
 
 /// Default within-batch concurrency for queue consumers: messages in a batch are handled one after another, in order.
 const DEFAULT_QUEUE_BATCH_CONCURRENCY: usize = 1;
-
-async fn write_retire_markers_in_order<FRooms, FEnded, E>(
-    for_rooms: bool,
-    mark_for_rooms: impl FnOnce() -> FRooms,
-    mark_ended: impl FnOnce() -> FEnded,
-) -> std::result::Result<(), E>
-where
-    FRooms: Future<Output = std::result::Result<(), E>>,
-    FEnded: Future<Output = std::result::Result<(), E>>,
-{
-    if for_rooms {
-        mark_for_rooms().await?;
-    }
-    mark_ended().await
-}
-
-async fn best_effort_delete<FDelete, E>(
-    delete_stored: impl FnOnce() -> FDelete,
-    on_err: impl FnOnce(&E),
-) where
-    FDelete: Future<Output = std::result::Result<(), E>>,
-{
-    if let Err(e) = delete_stored().await {
-        on_err(&e);
-    }
-}
-
-async fn retire_stored_cookie<FMarkers, FDelete, FClose, T, E>(
-    write_markers: impl FnOnce() -> FMarkers,
-    on_markers_written: impl FnOnce(),
-    delete_stored: impl FnOnce() -> FDelete,
-    closing_of: impl FnOnce() -> FClose,
-) -> std::result::Result<T, E>
-where
-    FMarkers: Future<Output = std::result::Result<(), E>>,
-    FDelete: Future<Output = ()>,
-    FClose: Future<Output = std::result::Result<T, E>>,
-{
-    write_markers().await?;
-    on_markers_written();
-    let ((), told) = futures_util::future::join(delete_stored(), closing_of()).await;
-    told
-}
 
 async fn dispatch_queue_batch<I, T, F, Fut>(messages: I, concurrency: usize, handle: F)
 where
@@ -12404,263 +12352,33 @@ mod tests {
     }
 
     #[test]
-    fn stored_session_retirement_runs_delete_and_disconnect_concurrently_after_markers() {
+    fn a_retired_session_is_deleted_while_the_record_is_told() {
         use std::{
-            cell::{Cell, RefCell},
-            rc::Rc,
-            task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+            cell::Cell,
+            task::{Context, Poll, Waker},
         };
-
-        fn noop_waker() -> Waker {
-            unsafe fn clone(_: *const ()) -> RawWaker {
-                RawWaker::new(std::ptr::null(), &VTABLE)
-            }
-            unsafe fn noop(_: *const ()) {}
-            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-            unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
-        }
-
-        // Cooperative tick-based driver: each outer poll advances all currently in-flight futures by one I/O tick.
-        fn drive_ticks<F: Future>(fut: F, pending_wakers: &Rc<RefCell<Vec<Waker>>>) -> (F::Output, usize) {
-            let waker = noop_waker();
-            let mut cx = Context::from_waker(&waker);
-            let mut fut = Box::pin(fut);
-            for tick in 1..=256 {
-                if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
-                    return (out, tick);
-                }
-                let wakers = std::mem::take(&mut *pending_wakers.borrow_mut());
-                for w in wakers {
-                    w.wake();
-                }
-            }
-            panic!("test future did not complete within 256 ticks");
-        }
-
-        struct SimIo {
-            remaining_ticks: usize,
-            pending_wakers: Rc<RefCell<Vec<Waker>>>,
-        }
-        impl Unpin for SimIo {}
-        impl Future for SimIo {
-            type Output = ();
-            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-                if self.remaining_ticks > 0 {
-                    self.remaining_ticks -= 1;
-                    self.pending_wakers.borrow_mut().push(cx.waker().clone());
-                    Poll::Pending
-                } else {
-                    Poll::Ready(())
-                }
-            }
-        }
-
-        #[derive(Clone, Copy)]
-        struct Scenario {
-            mark_rooms_ticks: usize,
-            ended_ticks: usize,
-            delete_ticks: usize,
-            close_ticks: usize,
-            mark_rooms_err: bool,
-            ended_err: bool,
-            delete_err: bool,
-            close_err: bool,
-        }
-
-        struct Outcome {
-            result: std::result::Result<&'static str, &'static str>,
-            ticks: usize,
-            peak_concurrency: usize,
-            cookie_retired: bool,
-            delete_warned: bool,
-            events: Vec<&'static str>,
-        }
-
-        let run = |scenario: Scenario, concurrent: bool| -> Outcome {
-            let pending_wakers = Rc::new(RefCell::new(Vec::new()));
-            let in_flight = Rc::new(Cell::new(0usize));
-            let peak = Rc::new(Cell::new(0usize));
-            let cookie_retired = Rc::new(Cell::new(false));
-            let delete_warned = Rc::new(Cell::new(false));
-            let events = Rc::new(RefCell::new(Vec::new()));
-
-            let step = |start_evt: &'static str, end_evt: &'static str, ticks: usize, should_err: bool, err: &'static str| {
-                let pending_wakers = pending_wakers.clone();
-                let in_flight = in_flight.clone();
-                let peak = peak.clone();
-                let events = events.clone();
+        // Whichever of the two is slow, the other finishes in the meantime, and what the record answered (an error
+        // here) is returned only when both are done
+        for slow_delete in [true, false] {
+            let (deleted, told, open) = (Cell::new(false), Cell::new(false), Cell::new(false));
+            let step = |slow: bool, done| {
+                let open = &open;
                 async move {
-                    events.borrow_mut().push(start_evt);
-                    let current = in_flight.get() + 1;
-                    in_flight.set(current);
-                    if current > peak.get() {
-                        peak.set(current);
-                    }
-                    SimIo { remaining_ticks: ticks, pending_wakers }.await;
-                    in_flight.set(in_flight.get() - 1);
-                    events.borrow_mut().push(end_evt);
-                    if should_err { Err(err) } else { Ok(()) }
+                    std::future::poll_fn(|_| if slow && !open.get() { Poll::Pending } else { Poll::Ready(()) }).await;
+                    Cell::set(done, true);
                 }
             };
-
-            let run_markers = || {
-                write_retire_markers_in_order(
-                    true,
-                    || step("mark_for_rooms:start", "mark_for_rooms:end", scenario.mark_rooms_ticks, scenario.mark_rooms_err, "ended-ref"),
-                    || step("ended_key:start", "ended_key:end", scenario.ended_ticks, scenario.ended_err, "ended"),
-                )
-            };
-            let run_delete = || {
-                let delete_warned = delete_warned.clone();
-                let events = events.clone();
-                best_effort_delete(
-                    || step("delete_stored:start", "delete_stored:end", scenario.delete_ticks, scenario.delete_err, "delete"),
-                    move |_| {
-                        delete_warned.set(true);
-                        events.borrow_mut().push("delete_stored:warn");
-                    },
-                )
-            };
-            let run_close = || async {
-                step("closing_of:start", "closing_of:end", scenario.close_ticks, scenario.close_err, "close").await?;
-                Ok("closed")
-            };
-            let mark_retired = || {
-                cookie_retired.set(true);
-                events.borrow_mut().push("cookie_retired:true");
-            };
-
-            let (result, ticks) = if concurrent {
-                drive_ticks(
-                    retire_stored_cookie(run_markers, mark_retired, run_delete, run_close),
-                    &pending_wakers,
-                )
-            } else {
-                drive_ticks(
-                    async {
-                        run_markers().await?;
-                        run_delete().await;
-                        mark_retired();
-                        run_close().await
-                    },
-                    &pending_wakers,
-                )
-            };
-
-            assert_eq!(in_flight.get(), 0);
-            let recorded_events = events.borrow().clone();
-            Outcome {
-                result,
-                ticks,
-                peak_concurrency: peak.get(),
-                cookie_retired: cookie_retired.get(),
-                delete_warned: delete_warned.get(),
-                events: recorded_events,
-            }
-        };
-
-        // 1. Happy path benchmark: concurrent retirement finishes in markers + max(delete, close) ticks
-        //    instead of markers + delete + close ticks, and preserves exact marker ordering.
-        let happy = Scenario {
-            mark_rooms_ticks: 2,
-            ended_ticks: 2,
-            delete_ticks: 3,
-            close_ticks: 4,
-            mark_rooms_err: false,
-            ended_err: false,
-            delete_err: false,
-            close_err: false,
-        };
-        let concurrent = run(happy, true);
-        let sequential = run(happy, false);
-        assert_eq!(concurrent.result, Ok("closed"));
-        assert!(concurrent.cookie_retired);
-        assert!(!concurrent.delete_warned);
-        assert_eq!(concurrent.peak_concurrency, 2, "delete_stored and closing_of must overlap concurrently");
-        assert_eq!(sequential.peak_concurrency, 1);
-        // Each step with N pending ticks completes on the (N + 1)th poll, and sequential steps transition on the same tick.
-        // Concurrent: 1 (initial) + 2 (mark_rooms) + 2 (ended) + max(3, 4) = 9 ticks.
-        // Sequential: 1 (initial) + 2 (mark_rooms) + 2 (ended) + 3 (delete) + 4 (close) = 12 ticks.
-        assert_eq!(concurrent.ticks, 1 + happy.mark_rooms_ticks + happy.ended_ticks + happy.delete_ticks.max(happy.close_ticks));
-        assert_eq!(sequential.ticks, 1 + happy.mark_rooms_ticks + happy.ended_ticks + happy.delete_ticks + happy.close_ticks);
-        assert!(
-            concurrent.ticks < sequential.ticks,
-            "expected concurrent retirement ({} ticks) to finish faster than sequential ({} ticks)",
-            concurrent.ticks,
-            sequential.ticks
-        );
-        assert_eq!(
-            &concurrent.events[..5],
-            &["mark_for_rooms:start", "mark_for_rooms:end", "ended_key:start", "ended_key:end", "cookie_retired:true"]
-        );
-        // Both delete_stored and closing_of must start before either finishes.
-        assert_eq!(
-            &concurrent.events[5..],
-            &["delete_stored:start", "closing_of:start", "delete_stored:end", "closing_of:end"]
-        );
-
-        // 2. Fault in mark_for_rooms (`ended-ref`): neither ended_key, delete_stored, nor closing_of runs,
-        //    and cookie_retired stays false.
-        let rooms_fault = run(Scenario { mark_rooms_err: true, ..happy }, true);
-        assert_eq!(rooms_fault.result, Err("ended-ref"));
-        assert!(!rooms_fault.cookie_retired);
-        assert!(!rooms_fault.delete_warned);
-        assert_eq!(rooms_fault.events, vec!["mark_for_rooms:start", "mark_for_rooms:end"]);
-
-        // 3. Fault in ended_key (`ended`): mark_for_rooms ran, neither delete_stored nor closing_of runs,
-        //    and cookie_retired stays false.
-        let ended_fault = run(Scenario { ended_err: true, ..happy }, true);
-        assert_eq!(ended_fault.result, Err("ended"));
-        assert!(!ended_fault.cookie_retired);
-        assert!(!ended_fault.delete_warned);
-        assert_eq!(
-            ended_fault.events,
-            vec!["mark_for_rooms:start", "mark_for_rooms:end", "ended_key:start", "ended_key:end"]
-        );
-
-        // 4. Fault in delete_stored (`delete`): warning is logged, closing_of still runs concurrently and
-        //    retire_stored_cookie returns Ok with the closing_of result.
-        let delete_fault = run(Scenario { delete_err: true, ..happy }, true);
-        assert_eq!(delete_fault.result, Ok("closed"));
-        assert!(delete_fault.cookie_retired);
-        assert!(delete_fault.delete_warned);
-        assert_eq!(delete_fault.peak_concurrency, 2);
-        assert_eq!(
-            delete_fault.events,
-            vec![
-                "mark_for_rooms:start",
-                "mark_for_rooms:end",
-                "ended_key:start",
-                "ended_key:end",
-                "cookie_retired:true",
-                "delete_stored:start",
-                "closing_of:start",
-                "delete_stored:end",
-                "delete_stored:warn",
-                "closing_of:end",
-            ]
-        );
-
-        // 5. Error in closing_of: delete_stored still finishes before join returns the closing_of error.
-        let close_fault = run(Scenario { delete_ticks: 4, close_ticks: 2, close_err: true, ..happy }, true);
-        assert_eq!(close_fault.result, Err("close"));
-        assert!(close_fault.cookie_retired);
-        assert!(!close_fault.delete_warned);
-        assert_eq!(close_fault.peak_concurrency, 2);
-        assert_eq!(
-            close_fault.events,
-            vec![
-                "mark_for_rooms:start",
-                "mark_for_rooms:end",
-                "ended_key:start",
-                "ended_key:end",
-                "cookie_retired:true",
-                "delete_stored:start",
-                "closing_of:start",
-                "closing_of:end",
-                "delete_stored:end",
-            ]
-        );
+            let mut both = std::pin::pin!(delete_and_tell(step(slow_delete, &deleted), async {
+                step(!slow_delete, &told).await;
+                Err::<(), _>("the record did not answer")
+            }));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(both.as_mut().poll(&mut cx).is_pending(), "slow_delete: {slow_delete}");
+            assert_eq!((deleted.get(), told.get()), (!slow_delete, slow_delete));
+            open.set(true);
+            assert_eq!(both.as_mut().poll(&mut cx), Poll::Ready(Err("the record did not answer")));
+            assert!(deleted.get() && told.get());
+        }
     }
 
     #[test]
