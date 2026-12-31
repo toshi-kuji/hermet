@@ -1385,6 +1385,74 @@ mod tests {
 
     const CSP: &str = "default-src 'none'; script-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
+    /// A site under a base path: the same pages and files are stored, each under its URL there, and the scope is there too
+    #[test]
+    fn a_site_under_a_base_path_stores_the_same_files() {
+        let run = |name: &str, base: &str| {
+            let (out, public) = site(name, CSP);
+            // What the build gives apply for that base path: URLs in the pages and the CSS, and the rules of _headers
+            for (dir, rel) in [
+                (&out, "index.html"),
+                (&out, "docs/a/index.html"),
+                (&out, "docs/b/index.html"),
+                (&public, "static/fonts.0123456789abcdef.css"),
+            ] {
+                let text = fs::read_to_string(dir.join(rel))
+                    .unwrap()
+                    .replace("=\"/", &format!("=\"{base}/"))
+                    .replace("(\"/", &format!("(\"{base}/"));
+                fs::write(dir.join(rel), text).unwrap();
+            }
+            for dir in [&out, &public] {
+                let text = fs::read_to_string(dir.join("_headers")).unwrap();
+                let rules: String = text
+                    .split_inclusive('\n')
+                    .map(|line| match line.starts_with('/') {
+                        true => format!("{base}{line}"),
+                        false => line.to_string(),
+                    })
+                    .collect();
+                fs::write(dir.join("_headers"), rules).unwrap();
+            }
+            let scope = ServiceWorker::Scope("/docs/".to_string());
+            let Applied::Stores { pages, files, .. } = apply(&out, &public, &scope, base).unwrap()
+            else {
+                panic!("nothing is stored");
+            };
+            let read = |rel: &str| fs::read_to_string(out.join(rel)).unwrap();
+            let all = (read("sw.js"), read("_headers"), read("docs/a/index.html"));
+            let _ = fs::remove_dir_all(out.parent().unwrap());
+            (pages, files, all)
+        };
+        let root = run("at-the-root", "");
+        let (pages, files, (js, headers, page)) = run("under-a-path", "/products/blog");
+        assert_eq!((pages, files), (root.0, root.1));
+        assert_eq!(files, 4);
+        assert!(
+            js.contains("const SCOPE = \"/products/blog/docs/\";"),
+            "{js}"
+        );
+        for url in [
+            "/products/blog/docs/a/",
+            "/products/blog/logo.svg",
+            "/products/blog/static/fonts/x.0123456789abcdef.woff2",
+        ] {
+            assert!(js.contains(&format!("\"{url}\"")), "{url}: {js}");
+        }
+        assert!(
+            !js.contains("\"/docs/") && !js.contains("\"/static/") && !js.contains("blog/products")
+        );
+        assert!(
+            headers.contains("\n/products/blog/sw.js\n") && !headers.contains("\n/sw.js"),
+            "{headers}"
+        );
+        assert!(
+            page.contains("(\"/products/blog/sw.js\"") || page.contains("\"/products/blog/sw.js\""),
+            "{page}"
+        );
+        assert!(page.contains("{scope:\"/products/blog/docs/\"}"), "{page}");
+    }
+
     #[test]
     fn only_public_assets_are_stored_including_indirect_references() {
         let (out, public) = site("asset-index", CSP);

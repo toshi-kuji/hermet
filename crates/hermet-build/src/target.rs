@@ -2482,7 +2482,7 @@ id = "kv-alice"
         for (extra, code) in [
             ("logpush = true", "deploy.unsupported_key"),
             (
-                "[assets]\ndirectory = \".hermet/public\"\nbase_path = \"/x\"",
+                "[assets]\ndirectory = \".hermet/public\"\nrun_worker = \"/x\"",
                 "deploy.unsupported_key",
             ),
             (

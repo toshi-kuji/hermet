@@ -24,7 +24,7 @@ customElements.define("x-buy", class extends HTMLElement {
       event.preventDefault();
       const data = new FormData(form);
       const qty = Number(data.get("qty") || 1);
-      const res = await fetch("/api/cart", {
+      const res = await fetch(hermet.siteUrl("/api/cart"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ product_id: data.get("product_id"), qty }),

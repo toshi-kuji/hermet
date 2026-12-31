@@ -3129,7 +3129,8 @@ fn collect_site_css_with(
             if external {
                 // Run the same checks as for inline on the whole global.css before splitting (2026-11-19, fixed after review feedback.
                 // Previously only the remainder after splitting was checked by site_css, so an unclosed ( inside @font-face passed only when external)
-                hermet_syntax::css::check_global(&g).map_err(|e| format!("global.css: {e}"))?;
+                hermet_syntax::css::check_global(&g, base_path)
+                    .map_err(|e| format!("global.css: {e}"))?;
                 let (fonts, rest) = hermet_syntax::css::split_font_faces(&g);
                 let fonts = hermet_syntax::css::minify(&normalize_newlines(&fonts));
                 (Some(fonts).filter(|f| !f.is_empty()), Some(rest))
@@ -3152,7 +3153,7 @@ fn collect_site_css_with(
         None => css_mode(root)?,
     };
     if css_mode == SiteCssMode::Split {
-        let split = hermet_syntax::css::split_site_css(&scoped, global.as_deref())?;
+        let split = hermet_syntax::css::split_site_css(&scoped, global.as_deref(), base_path)?;
         // Nothing leaves the build with a url() that is not a served file
         for piece in
             std::iter::once(split.base.as_str()).chain(split.scoped.iter().map(|s| s.css.as_str()))
@@ -3171,7 +3172,7 @@ fn collect_site_css_with(
             font_css,
         })
     } else {
-        let css = site_css(&scoped, global.as_deref())?;
+        let css = site_css(&scoped, global.as_deref(), base_path)?;
         // Nothing leaves the build with a url() that is not a served file
         if let Some(u) = hermet_syntax::css::static_urls(&css)?
             .into_iter()
@@ -6596,6 +6597,123 @@ binding = "HERMET_WORKER_VERSION"
         );
         assert!(!client.contains("hermet-patch"), "{client}");
         assert!(client.contains("type=\\\"module\\\""), "{client}");
+    }
+
+    /// A site under a base path ([`hermet_syntax::base_path`]): every URL in the head has it once, the files are the same ones, the HTML cache
+    /// gets another key, and `hermet.siteUrl` gives the paths of the site. Without one, nothing has it.
+    #[test]
+    fn a_base_path_is_in_the_urls_and_not_in_the_files() {
+        let root = std::env::temp_dir().join(format!("hermet-base-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        put(
+            "Cargo.toml",
+            "[package]\nname = \"x\"\n\n[package.metadata.hermet]\nfont_css = \"external\"\n",
+        );
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><x-a></x-a><a href=\"/about\">a</a></body></html>");
+        put(
+            "src/global.css",
+            "@font-face { font-family: x; src: url(\"x.woff2\"); }\nbody { margin: 0 }\n",
+        );
+        put("static/x.woff2", "font");
+        put(
+            "src/modules/chart.js",
+            "export default () => fetch(hermet.siteUrl(\"/api/chart\"));\n",
+        );
+        put("src/components/a.html", "<script>\n// fetch(\"/no\")\ncustomElements.define(\"x-a\", class extends HTMLElement {\n  async connectedCallback() { (await import(\"chart\")).default(); fetch(\"/api/a\"); }\n});\n</script>");
+        let make = |base: &str| {
+            let config = match base {
+                "" => test_config(),
+                base => test_config()
+                    .replacen(
+                        "\"assets\":{",
+                        &format!("\"assets\":{{\"base_path\":\"{base}\""),
+                        1,
+                    )
+                    .replacen(
+                        "{\"mode\"",
+                        &format!("{{\"base_path\":\"{base}\",\"mode\""),
+                        1,
+                    ),
+            };
+            let (parts, me) =
+                try_generate_parts(&root, Site::Worker, ConfigSource::Resolved(&config))
+                    .unwrap_or_else(|problems| panic!("{}", problems_text(&problems)));
+            (parts, me.unwrap())
+        };
+        let (plain, _) = make("");
+        let (parts, me) = make("/blog");
+        assert_eq!(me.base_path, "/blog");
+        // The same files at the same places, and only the module that calls hermet.siteUrl has another content for the path
+        assert!(parts
+            .island_js
+            .iter()
+            .all(|(path, _)| path.starts_with("/assets/")));
+        let of = |parts: &GeneratedParts, name: &str| {
+            parts
+                .island_js
+                .iter()
+                .find(|(path, _)| path.contains(name))
+                .cloned()
+                .unwrap()
+        };
+        let (chart, at_root) = (of(&parts, "/chart."), of(&plain, "/chart."));
+        assert_ne!(chart.0, at_root.0);
+        assert!(
+            chart.1.contains("\"/blog\"") && !at_root.1.contains("blog"),
+            "{}",
+            chart.1
+        );
+        // Every URL of a file in the head has the base path once
+        let head = |code: &str| code.split("csp: \"").next().unwrap().to_string();
+        let (with, without) = (head(&parts.code), head(&plain.code));
+        assert!(with.contains(&format!("/blog{}", chart.0)), "{with}");
+        for folder in ["/assets/", "/static/"] {
+            let all = with.matches(folder).count();
+            assert!(
+                all > 0 && all == without.matches(folder).count(),
+                "{folder} {with}"
+            );
+            assert_eq!(
+                with.matches(&format!("/blog{folder}")).count(),
+                all,
+                "{folder} {with}"
+            );
+        }
+        assert!(!with.contains("/blog/blog") && !plain.code.contains("/blog"));
+        assert!(
+            plain.code.contains("base_path: \"\"") && parts.code.contains("base_path: \"/blog\"")
+        );
+        let key = |code: &str| code.split("html_key: ").nth(1).unwrap()[..40].to_string();
+        assert_ne!(key(&plain.code), key(&parts.code));
+        // Two base paths are two keys, and the same one gives the same build
+        assert_ne!(key(&make("/products/blog").0.code), key(&parts.code));
+        assert_eq!(make("/blog").0.code, parts.code);
+        // A request with the path written out is said, at its line, and the one in a comment is not
+        let said: Vec<(String, Option<usize>)> = diagnose_raw_fetches(&root, "/blog")
+            .into_iter()
+            .inspect(|d| assert_eq!((d.severity, d.code), (Severity::Warning, "base_path.fetch")))
+            .map(|d| (d.file.clone(), d.line))
+            .collect();
+        assert_eq!(said, [("src/components/a.html".to_string(), Some(4))]);
+        // A name of its own that hides hermet stops the build
+        put(
+            "src/modules/chart.js",
+            "const hermet = {};\nexport default () => hermet.siteUrl(\"/x\");\n",
+        );
+        let config = test_config();
+        let problems = try_generate_parts(&root, Site::Worker, ConfigSource::Resolved(&config))
+            .err()
+            .unwrap();
+        assert_eq!(
+            problems.iter().map(|d| d.code).collect::<Vec<_>>(),
+            ["module.site_url"]
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Client Island JS is not put into the Gate's assets; it is returned as output to be written to Static Assets (the default since 2026-11-21).

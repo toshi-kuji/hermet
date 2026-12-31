@@ -54,8 +54,8 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 /// For the local tests only (`hermet dev --mode local-checks`): built with the
 /// local-checks feature (the /checks/ routes), on storage that exists only locally. Never deployed.
-fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(base()
+fn local_checks(ctx: &Ctx) -> Result<Config, ConfigError> {
+    let config = base()
         .build(
             Build::worker_build()
                 .release()
@@ -70,7 +70,12 @@ fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
                         .name("hermet-shop-catalog"),
                 )
                 .env(SESSIONS, bindings::kv().id("local-checks-sessions")),
-        ))
+        );
+    // tests/base-path.mjs serves the same shop at /, /blog/ and /products/blog/ (Issue #625)
+    Ok(match ctx.require_env("SHOP_BASE_PATH") {
+        Ok(path) => config.base_path(path),
+        Err(_) => config,
+    })
 }
 
 /// A developer's own copy (`--mode dev`). tools/dev-env.sh creates the storage and prints these variables to export.

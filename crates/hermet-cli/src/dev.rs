@@ -689,7 +689,7 @@ pub(crate) fn unsupported(
         let extra: Vec<&str> = assets
             .keys()
             .map(String::as_str)
-            .filter(|k| *k != "directory")
+            .filter(|k| !matches!(*k, "directory" | "base_path"))
             .map(|k| {
                 if k == "binding" {
                     "the assets binding, bindings::assets()"
