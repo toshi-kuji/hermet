@@ -11,6 +11,9 @@ name: Update the crates in the lock files
 # main into its branch and takes the versions again. Commits that a person added to the branch stay, except in the lock
 # files, which are made again from those of main.
 #
+# The run then starts CI and Website on the branch, each unless it was started for that commit before. When only that
+# failed, run this workflow again: it starts what is missing, also when there is nothing new to propose.
+#
 # Known vulnerabilities are looked for by audit.yml.
 on:
   schedule:
@@ -33,7 +36,9 @@ defaults:
     shell: bash
 
 env:
-  # Take no version that needs a newer Rust than the rust-version of the Cargo.toml files
+  # Prefer versions that support the rust-version of the workspace (1.91 in the root and the CLI). A preference and not
+  # a guarantee: Cargo takes a version that needs a newer Rust when no other fits, and a crate may not say what it needs.
+  # The website names no rust-version, so there Cargo compares with the Rust this job installs.
   CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
   CARGO_TERM_COLOR: never
 
@@ -48,6 +53,8 @@ jobs:
     outputs:
       branch: ${{ steps.update.outputs.branch }}
       number: ${{ steps.update.outputs.number }}
+      sha: ${{ steps.update.outputs.sha }}
+      changed: ${{ steps.update.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,12 +128,16 @@ jobs:
           fi
           if [[ "$(git rev-parse HEAD)" == "$before" ]]; then
             echo "Nothing new to propose." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+            if [[ -z "$number" ]]; then exit 0; fi
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git bundle create "$RUNNER_TEMP/update/commits.bundle" HEAD --not --remotes=origin "$GITHUB_SHA"
           fi
-          git bundle create "$RUNNER_TEMP/update/commits.bundle" HEAD --not --remotes=origin "$GITHUB_SHA"
+          # The commit the pull request has, or will have after the next job
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "number=$number" >> "$GITHUB_OUTPUT"
-      - if: github.event_name != 'pull_request' && steps.update.outputs.branch != ''
+      - if: github.event_name != 'pull_request' && steps.update.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crates-update
@@ -134,10 +145,8 @@ jobs:
           retention-days: 7
 
   propose:
-    outputs:
-      sha: ${{ steps.pr.outputs.sha }}
     needs: update
-    if: github.event_name != 'pull_request' && needs.update.outputs.branch != ''
+    if: github.event_name != 'pull_request' && needs.update.outputs.changed == 'true'
     permissions:
       contents: write
       pull-requests: write
@@ -146,6 +155,7 @@ jobs:
     env:
       BRANCH: ${{ needs.update.outputs.branch }}
       NUMBER: ${{ needs.update.outputs.number }}
+      SHA: ${{ needs.update.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,7 +165,6 @@ jobs:
           name: crates-update
           path: ${{ runner.temp }}/update
       - name: Open the pull request, or update the open one
-        id: pr
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -170,18 +179,22 @@ jobs:
             cat "$RUNNER_TEMP/update/report.md"
           } > "$RUNNER_TEMP/body.md"
           git fetch "$RUNNER_TEMP/update/commits.bundle" HEAD
-          sha=$(git rev-parse FETCH_HEAD)
+          [[ "$(git rev-parse FETCH_HEAD)" == "$SHA" ]]
           # Not forced: when someone pushed to the branch meanwhile, this fails and nothing is lost
-          git push origin "$sha:refs/heads/$BRANCH"
+          git push origin "$SHA:refs/heads/$BRANCH"
           if [[ -n "$NUMBER" ]]; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f title="$title" -F body=@"$RUNNER_TEMP/body.md" --jq .html_url
           else
             gh pr create --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
           fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   dispatch-ci:
     needs: [update, propose]
+    # Also when propose was skipped because the open pull request has nothing new
+    if: >-
+      !cancelled() && github.event_name != 'pull_request'
+      && needs.update.result == 'success' && needs.update.outputs.branch != ''
+      && (needs.propose.result == 'success' || needs.propose.result == 'skipped')
     # Token-created PRs can leave pull_request runs waiting for approval.
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -189,17 +202,22 @@ jobs:
       contents: read
       actions: write
     steps:
-      - name: Run on the proposed commit
+      - name: Start the checks this commit does not have yet
+        id: dispatch
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH: ${{ needs.update.outputs.branch }}
-          EXPECTED_SHA: ${{ needs.propose.outputs.sha }}
+          EXPECTED_SHA: ${{ needs.update.outputs.sha }}
         run: |
           [[ "$BRANCH" =~ ^automation/crates-[0-9]+-[0-9]+$ ]]
           actual=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
           [[ -n "$EXPECTED_SHA" && "$actual" == "$EXPECTED_SHA" ]]
           for workflow in ci.yml website.yml; do
-            gh workflow run "$workflow" --ref "$BRANCH"
+            started=$(gh api "repos/$GH_REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=workflow_dispatch&per_page=100" \
+              --jq '[.workflow_runs[] | select(.conclusion != "cancelled")] | length')
+            if [[ "$started" == 0 ]]; then
+              gh workflow run "$workflow" --ref "$BRANCH"
+            fi
             echo "[$workflow for $EXPECTED_SHA]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/$workflow?query=branch%3A$BRANCH)" >> "$GITHUB_STEP_SUMMARY"
           done
