@@ -35,11 +35,19 @@ impl Lang {
         self.pick("en_US", "ja_JP")
     }
 
-    /// `og:image:alt` of og.png, the sharing image of the pages outside the book.
+    /// The sharing image for pages outside the book.
+    pub fn og_image(self) -> &'static str {
+        self.pick(
+            "https://hermet.build/og-en.png",
+            "https://hermet.build/og-ja.png",
+        )
+    }
+
+    /// The text and illustration on the sharing image.
     pub fn og_alt(self) -> &'static str {
         self.pick(
-            "Hermet: Shared HTML. Personal islands. A Rust web framework for Cloudflare Workers.",
-            "Hermet: Shared HTML. Personal islands. Cloudflare Workers向けのRust製Webフレームワーク",
+            "Hermet — Build websites with Rust. A web framework for Cloudflare Workers. A black cat and a hermit crab sit beside a monitor showing a bookshop website.",
+            "Hermet — RustでWebサイトを作る。Cloudflare Workers向けのWebフレームワーク。書店のサイトを映したモニターのそばに黒猫とヤドカリがいます。",
         )
     }
 

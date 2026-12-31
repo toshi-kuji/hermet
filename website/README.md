@@ -47,9 +47,9 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/components/guide/`, `guide.rs` | The guide's contents list and the links between chapters |
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
-| `static/` | The logo (two rasters, one per theme) and the fonts |
-| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
-| `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. For the Japanese cover, open `art/og-book.html#ja` with Noto Sans CJK JP installed. |
+| `static/` | The logo (two rasters, one per theme), illustrations and fonts |
+| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og-en.png`, `og-ja.png`, `og-book-en.png` and `og-book-ja.png`). Keep `og.png` for existing links |
+| `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. Open either file for English or append `#ja` for Japanese with Noto Sans CJK JP installed. The illustrations are `art/desk.svg` and `static/img/hidamari.svg`. |
 
 The Client Islands:
 
@@ -148,7 +148,7 @@ Every page is in both. `llms.txt` and `llms-full.txt` are in English only.
 - Keep the `id` of each heading and the code of the samples as they are in English; the comments are in the page's
   language. Hermet writes the `hreflang` links and the sitemap entries.
 
-Run `node tests/languages.cjs` after `hermet build`: it checks the language, the links, the ids and the code samples of
+Run `node tests/languages.cjs` after `hermet build`: it checks the language, sharing images, links, ids and code samples of
 the pages outside the book, and that the links of Japanese pages go to Japanese pages.
 
 ## The guide

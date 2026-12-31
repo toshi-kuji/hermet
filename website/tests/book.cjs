@@ -69,9 +69,6 @@ assert.ok(
 assert.match(read("index.html"), /<a [^>]*href="\/book\/" target="_blank" rel="noopener">Book /);
 assert.ok(!fs.existsSync(path.join(__dirname, "../.hermet/public/ja/index.html")));
 
-for (const file of ["index.html", "guide.html", "guide/pages.html", "faq.html"]) {
-  assert.ok(read(file).includes('property="og:image" content="https://hermet.build/og.png"'), file);
-}
 const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m => m[1]);
 // A manually published 0.12 site predates the book's release tag.
 const manifest = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8");
