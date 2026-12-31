@@ -133,8 +133,8 @@ const TAGS: [(&str, &[&str]); 20] = [
     ("x-code", &["class", "data-file"]),
     ("pre", &["class", "data-lang"]),
     ("code", &["class"]),
-    ("span", &["class"]),
-    ("a", &["href"]),
+    ("span", &["class", "lang"]),
+    ("a", &["href", "lang", "hreflang"]),
     ("strong", &[]),
     ("b", &[]),
 ];

@@ -12,8 +12,7 @@ checks="$here/release-checks.sh"
 
 # The files `version` and `places` read, as they are in the repository
 places="README.md website/README.md website/Cargo.toml website/src/components/start_commands.html
-website/src/components/guide/chapters/setup.html website/src/components/guide/chapters/about.html
-website/src/pages/guide/index.html website/src/pages/guide/chapter.html"
+website/src/components/guide/chapters/setup.html website/src/components/guide/chapters/about.html"
 for manifest in "$repo"/crates/*/Cargo.toml; do places="$places ${manifest#"$repo"/}"; done
 copy() {
   rm -rf "$work/site"
@@ -73,9 +72,7 @@ done
 guide=website/src/components/guide/chapters
 left_behind "the guide's install line" "$guide/setup.html" "s/>$quoted</>$other</" "$guide/setup.html does not name $number"
 left_behind "the guide's output of hermet --version" "$guide/setup.html" "s/<code>hermet $quoted<\/code>/<code>hermet $other<\/code>/" "$guide/setup.html does not name $number"
-for file in "$guide/about.html" website/src/pages/guide/index.html website/src/pages/guide/chapter.html; do
-  left_behind "(version …) in $file" "$file" "s/(version $quoted)/(version $other)/" "$file does not say (version $number)"
-done
+left_behind "(version …) in $guide/about.html" "$guide/about.html" "s/(version $quoted)/(version $other)/" "$guide/about.html does not say (version $number)"
 
 # The other checks stop before they do anything when they are called wrongly
 out=$(bash "$checks" tag "$number" 2>&1); rc=$?

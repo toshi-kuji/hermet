@@ -30,8 +30,8 @@ name: Release
 #   - the install lines (`cargo install hermet-cli --version X.Y.Z --locked`): README.md, website/README.md,
 #     website/src/components/start_commands.html;
 #   - the guide on the website: the install line and the output of `hermet --version` in
-#     website/src/components/guide/chapters/setup.html, "(version X.Y.Z)" in chapters/about.html and in the footers
-#     of website/src/pages/guide/index.html and chapter.html.
+#     website/src/components/guide/chapters/setup.html, and "(version X.Y.Z)" in chapters/about.html (the guide
+#     footers follow website/Cargo.toml).
 #
 # What the README and the guide say (in that same pull request, before this workflow is run): read the README and the
 # guide on the website against what was merged since the last release, and correct what no longer holds or is not

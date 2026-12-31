@@ -8,7 +8,7 @@ Create a small site with `hermet new`, build it, view it locally or on Cloudflar
 `hermet new`で小さなサイトを作ってビルドし、ローカルかCloudflareで表示します。最初の変更をして、生成されたファイルを読みます。
 
 You create a small site, build it, view it in a browser, and make your first change. The site is the smallest one that runs: one page that says "Hello, Hermet!", in a shared layout with a little CSS. It has no login and no database, and it is where a site of your own starts. You read the contents of the files after the site runs.
-小さなサイトを作り、ビルドしてブラウザで表示し、最初の変更をしてみます。作るのは、動くものとしていちばん小さなサイトです。「Hello, Hermet!」と表示するページが1つあり、少しのCSSが付いた共通のレイアウトに入っています。ログインもデータベースもなく、ここから自分のサイトを作り始めます。ファイルの中身は、サイトを動かしたあとで読みます。
+小さなサイトを作り、ビルドしてブラウザで表示し、最初の変更をしてみます。作るのは、動くものとしていちばん小さなサイトです。「{en:Hello, Hermet!}」と表示するページが1つあり、少しのCSSが付いた共通のレイアウトに入っています。ログインもデータベースもなく、ここから自分のサイトを作り始めます。ファイルの中身は、サイトを動かしたあとで読みます。
 
 1. Create the site
 1. サイトを作る
@@ -53,7 +53,7 @@ If you have a Cloudflare account and an API token, and you want to deploy the si
 CloudflareのアカウントとAPIトークンがあり、デプロイして試したい場合は、「Cloudflareにデプロイして表示する」に進みます（Node.jsは不要です）。アカウントなしで、ローカルだけで試したい場合は、「ローカルでWorkerを起動して表示する」に進みます（こちらもNode.jsは不要です）。
 
 Either way, the step succeeds when the page you open shows the heading "Hello, Hermet!".
-どちらの場合も、開いたページに「Hello, Hermet!」という見出しが表示されれば成功です。
+どちらの場合も、開いたページに「{en:Hello, Hermet!}」という見出しが表示されれば成功です。
 
 Deploy to Cloudflare and view it
 Cloudflareにデプロイして表示する
@@ -107,7 +107,7 @@ If you run the site locally: when you save a file, `hermet dev` prints the files
 サイトをローカルで動かしている場合: ファイルを保存すると、`hermet dev`が、変わったファイルを表示してビルドし直します。ビルドが終わって新しいバージョンに切り替わったら、ブラウザでページを再読み込みします（切り替わりには約1秒かかり、その間は503が返ることがあります）。ビルドに失敗したときは、エラーが表示され、前のバージョンが動き続けます。変更の監視を止めるには、`--no-watch`を付けます。
 
 If the page shows "Hello from Hermet!", it works. This file has only the content of the page. The document around it (`<head>`, `<body>`) is the shared layout, `src/components/layout.html`, which every page goes into. In the layout, `{hermet:head}` is where Hermet puts the tags that load CSS and JavaScript (JS), among other things. It is there once, inside `<head>`.
-ページに「Hello from Hermet!」と表示されれば成功です。このファイルにあるのは、ページの内容だけです。それを囲む文書（`<head>`、`<body>`）は共通のレイアウトの`src/components/layout.html`で、すべてのページがこの中に入ります。レイアウトの`{hermet:head}`は、CSSやJavaScript（JS）を読み込むタグなどを、Hermetが入れる場所です。`<head>`の中に1つだけ書きます。
+ページに「{en:Hello from Hermet!}」と表示されれば成功です。このファイルにあるのは、ページの内容だけです。それを囲む文書（`<head>`、`<body>`）は共通のレイアウトの`src/components/layout.html`で、すべてのページがこの中に入ります。レイアウトの`{hermet:head}`は、CSSやJavaScript（JS）を読み込むタグなどを、Hermetが入れる場所です。`<head>`の中に1つだけ書きます。
 
 `{name}` is a placeholder: a value from Rust goes there. The value comes from `src/pages/home.rs`, next to this file.
 `{name}`はプレースホルダーで、Rustの値がここに入ります。値は、このファイルの隣にある`src/pages/home.rs`から来ます。

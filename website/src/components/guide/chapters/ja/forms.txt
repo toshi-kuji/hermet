@@ -260,7 +260,7 @@ Your own wording
 自分の言葉にする
 
 The reasons have a text in English from Hermet, for example "This field is required." To use your own words, or another language, pass one function to `worded`. It receives the name of the field and the reason, and returns the text. Return `None` to keep the text from Hermet.
-理由には、「This field is required.」のような英語の文がHermetから付きます。自分の言葉や別の言語にするには、`worded`に関数を1つ渡します。フィールドの名前と理由を受け取り、文を返す関数です。`None`を返すと、Hermetの文のままになります。
+理由には、「{en:This field is required.}」のような英語の文がHermetから付きます。自分の言葉や別の言語にするには、`worded`に関数を1つ渡します。フィールドの名前と理由を受け取り、文を返す関数です。`None`を返すと、Hermetの文のままになります。
 
 The `required` and `maxlength` in your HTML are separate from the rules. Hermet does not check whether the HTML attributes and the validation rules agree.
 HTMLの`required`や`maxlength`は、規則とは別のものです。HTMLの属性と規則が一致しているかどうかは、Hermetでは確認しません。
@@ -310,8 +310,8 @@ The sample [`examples/upload`](https://github.com/toshi-kuji/hermet/tree/main/ex
 JSON API
 JSON API
 
-POST /api/cart {"product_id":"1","qty":2} → {"count":3}
-POST /api/cart {"product_id":"1","qty":2} → {"count":3}
+POST /api/cart \{"product_id":"1","qty":2} → \{"count":3}
+POST /api/cart \{"product_id":"1","qty":2} → \{"count":3}
 
 The path says who may call a POST API (`Api::post`), and with it what the handler receives:
 POSTのAPI（`Api::post`）を誰が呼び出せるかは、パスに書きます。ハンドラーが受け取るものも、それで決まります。
@@ -464,7 +464,7 @@ There is no session and no cookie. `ctx` has `bindings()`, `shared()`, `purge(�
 セッションもCookieもありません。`ctx`には、`bindings()`、`shared()`、`purge(…)`、`email(…)`、`queue(…)`、`ai(…)`、`limit_exact(…)`などがあります。
 
 The sample [`examples/programs`](https://github.com/toshi-kuji/hermet/tree/main/examples/programs) has a JSON API with a key per customer, a route with one token, and a small server for the Model Context Protocol. The README has the full rules ("APIs for programs").
-サンプルの[`examples/programs`](https://github.com/toshi-kuji/hermet/tree/main/examples/programs)には、顧客ごとのキーを使うJSON API、1つのトークンを使うルート、Model Context Protocolの小さなサーバーがあります。すべての規則は、READMEの「APIs for programs」（英語）にあります。
+サンプルの[`examples/programs`](https://github.com/toshi-kuji/hermet/tree/main/examples/programs)には、顧客ごとのキーを使うJSON API、1つのトークンを使うルート、Model Context Protocolの小さなサーバーがあります。すべての規則は、READMEの「{en:APIs for programs}」（英語）にあります。
 
 Purging the cache (Purge)
 キャッシュを消す（パージ）
@@ -548,7 +548,7 @@ Cloudflare takes messages of up to 25 MiB. Keep the function short: store the me
 Cloudflareが受け付けるメッセージは、25MiBまでです。関数は短くしてください。メッセージを保存し、時間のかかる処理はキューのコンシューマー（次の節）で行います。
 
 **Which addresses go to the Worker is set at Cloudflare**: turn on Email Routing for the domain, and add a routing rule for the address with the action "Send to a Worker". `hermet deploy` does not read or change the rules.
-**どのアドレスをWorkerに渡すかは、Cloudflareで設定します。** ドメインでEmail Routingを有効にし、そのアドレスのルールを加え、アクションに「Send to a Worker」を選びます。`hermet deploy`は、このルールを読むことも変えることもしません。
+**どのアドレスをWorkerに渡すかは、Cloudflareで設定します。** ドメインでEmail Routingを有効にし、そのアドレスのルールを加え、アクションに「{en:Send to a Worker}」を選びます。`hermet deploy`は、このルールを読むことも変えることもしません。
 
 Locally, no email arrives. From another terminal, `hermet dev email message.eml --from visitor@example.org --to inbox@example.com` hands one message to your function and says what became of it. Run it twice to see what a second delivery does.
 ローカルには、メールは届きません。別のターミナルで`hermet dev email message.eml --from visitor@example.org --to inbox@example.com`を実行すると、メッセージを1通、関数に渡し、結果を表示します。2回実行すると、2回届いたときの動作がわかります。
@@ -557,7 +557,7 @@ One real email has reached a deployed site. A second delivery, a failure, a reje
 デプロイしたサイトで、本物のメールを1通受け取れることは確認しました。2回届く場合、失敗、拒否、`forward`、`reply`は、`hermet dev`だけで試しています。
 
 The sample [`examples/inbox`](https://github.com/toshi-kuji/hermet/tree/main/examples/inbox) is a small inbox. The README has the full rules ("Receiving email").
-サンプルの[`examples/inbox`](https://github.com/toshi-kuji/hermet/tree/main/examples/inbox)は、小さな受信箱です。すべての規則は、READMEの「Receiving email」（英語）にあります。
+サンプルの[`examples/inbox`](https://github.com/toshi-kuji/hermet/tree/main/examples/inbox)は、小さな受信箱です。すべての規則は、READMEの「{en:Receiving email}」（英語）にあります。
 
 Queues: work that runs after the answer
 キュー: 応答のあとで動かす処理
@@ -842,7 +842,7 @@ A manifest that registers a route in a mode that says nothing of them does not b
 マニフェストにルートがあるのに、モードにその状態が書かれていないと、ビルドできません。ビルドが、モードとルートの名前を示します。停止が効くのは、新しいコードが動く場所からで、デプロイの応答が返った瞬間ではありません。新しいGateは拒否し、新しいコードで動き出したルームは、持っている接続を閉じます。休んでいるルームは、何かで動き出すまで接続を持ち続け、その間は何も送られません。セッションの終了で、ルームは動き出します。止めたモードでも、ログアウト、`revoke_user`、`disconnect_member`はルームに届き、知らせを受けたルームは、持っているすべての接続を閉じます。停止のあとも残る接続は、その間にセッションが終わらなかったものです。
 
 The sample [`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms) is the whole of it: rooms whose visitors see each other's words, a form that rings a room's bell, and a Client Island that connects again. The README has the full rules ("WebSocket routes").
-サンプルの[`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms)に、この全体があります。訪問者がお互いの言葉を見られるルーム、ルームのベルを鳴らすフォーム、接続し直すClient Islandです。すべての規則は、READMEの「WebSocket routes」（英語）にあります。
+サンプルの[`examples/rooms`](https://github.com/toshi-kuji/hermet/tree/main/examples/rooms)に、この全体があります。訪問者がお互いの言葉を見られるルーム、ルームのベルを鳴らすフォーム、接続し直すClient Islandです。すべての規則は、READMEの「{en:WebSocket routes}」（英語）にあります。
 
 Limiting requests
 リクエストを制限する

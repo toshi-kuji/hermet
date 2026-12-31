@@ -38,7 +38,7 @@ The member type is a snapshot taken at login. When a user's member type changes 
 会員の種類は、ログインした時点のものを記録しています。ユーザーの会員の種類が変わったときや契約が終わったときは、`ctx.sessions().revoke_user(&User { id })`で、そのユーザーのすべてのセッションを無効にしてください。
 
 When two revocations of one user overlap (an admin action and a webhook, say), KV can keep the older time, and a session issued between the two stays valid. The record of the user's revocations prevents that: a Durable Object of Hermet's, one per user, that keeps the latest time and alone writes it to KV. A site with WebSocket routes has it already. A site without them writes `.revocation_record(RevocationRecord::Enabled)` on the Worker in `cloudflare.rs` and `hermet::websocket_classes!(manifest::app());` in `src/lib.rs`. With the record, `Ok` says that KV holds this call's time or a later one, and an error (429 or 500) says to call again. The README has the rules ("Revocations that overlap, and the record that orders them").
-同じユーザーを無効にする処理が2つ重なると（管理者の操作とWebhookなど）、KVに古いほうの時刻が残り、その間に発行されたセッションが有効なままになることがあります。これを防ぐのが、ユーザーの無効化の記録です。ユーザーごとに1つあるHermetのDurable Objectで、いちばん新しい時刻を保持し、KVへの書き込みもこれだけが行います。WebSocketルートのあるサイトには、すでにあります。ないサイトでは、`cloudflare.rs`のWorkerに`.revocation_record(RevocationRecord::Enabled)`、`src/lib.rs`に`hermet::websocket_classes!(manifest::app());`と書きます。記録があるとき、`Ok`は、KVにこの呼び出しの時刻かそれより新しい時刻が入ったことを表し、エラー（429か500）は、もう一度呼び出す必要があることを表します。規則はREADMEの「Revocations that overlap, and the record that orders them」（英語）にあります。
+同じユーザーを無効にする処理が2つ重なると（管理者の操作とWebhookなど）、KVに古いほうの時刻が残り、その間に発行されたセッションが有効なままになることがあります。これを防ぐのが、ユーザーの無効化の記録です。ユーザーごとに1つあるHermetのDurable Objectで、いちばん新しい時刻を保持し、KVへの書き込みもこれだけが行います。WebSocketルートのあるサイトには、すでにあります。ないサイトでは、`cloudflare.rs`のWorkerに`.revocation_record(RevocationRecord::Enabled)`、`src/lib.rs`に`hermet::websocket_classes!(manifest::app());`と書きます。記録があるとき、`Ok`は、KVにこの呼び出しの時刻かそれより新しい時刻が入ったことを表し、エラー（429か500）は、もう一度呼び出す必要があることを表します。規則はREADMEの「{en:Revocations that overlap, and the record that orders them}」（英語）にあります。
 
 A change in KV usually takes about 60 seconds to reach every data center (there is no guaranteed upper bound). For use cases that need immediate, guaranteed forced logout, this alone is not sufficient.
 KVの変更がすべてのデータセンターに届くまで、ふつう約60秒かかります（上限は保証されていません）。確実に、すぐに強制ログアウトさせる必要がある用途では、これだけでは足りません。
@@ -128,7 +128,7 @@ Four things to set up:
 **メールのバインディング。** どのアドレスにも送れるもの、つまり`destination_address`のない`bindings::send_email().allowed_sender_addresses([from])`です。
 
 **A scheduled run**, so that an expired request does not stay. Its row holds the address that was typed. The first form removes expired requests when the next code is asked for; `hermet::scheduled` removes them at each run (a removal that fails is logged, and the next run removes them), so give the site the scheduled entry point and a cron trigger (`triggers::scheduled("7 * * * *")` is once an hour). The flow works without it, and the removal then waits for the next code. The entry point is in "Scheduled jobs and the purge queue" of the README.
-**定期実行。** 期限切れの要求を残さないためのものです。要求の行には、入力されたアドレスが入っています。1つ目のフォームは、次のコードが要求されたときに、期限切れの要求を消します。`hermet::scheduled`は、動くたびに消します（失敗するとログに書き、次の実行で消します）。サイトに、定期実行のエントリーポイントとcronトリガーを加えてください（`triggers::scheduled("7 * * * *")`なら1時間に1回）。なくてもログインは動きますが、消えるのは次のコードが要求されたときになります。エントリーポイントは、READMEの「Scheduled jobs and the purge queue」（英語）にあります。
+**定期実行。** 期限切れの要求を残さないためのものです。要求の行には、入力されたアドレスが入っています。1つ目のフォームは、次のコードが要求されたときに、期限切れの要求を消します。`hermet::scheduled`は、動くたびに消します（失敗するとログに書き、次の実行で消します）。サイトに、定期実行のエントリーポイントとcronトリガーを加えてください（`triggers::scheduled("7 * * * *")`なら1時間に1回）。なくてもログインは動きますが、消えるのは次のコードが要求されたときになります。エントリーポイントは、READMEの「{en:Scheduled jobs and the purge queue}」（英語）にあります。
 
 On a site in more than one language, the flow takes the visitor's language with `.with_locale::<Lang>()`: the pages shown again, the email and the pages it sends the browser to are then in the language of the form that was sent. See [A site in more than one language](/guide/languages#login).
 複数の言語があるサイトでは、`.with_locale::<Lang>()`で、ログインフローに訪問者の言語を渡します。もう一度表示するページ、メール、ブラウザの移動先のページが、送信されたフォームの言語になります。[複数の言語でサイトを作る](/guide/languages#login)をご覧ください。
@@ -173,7 +173,7 @@ Closing the whole site
 サイト全体へのアクセスを制限する
 
 Protect the Worker in Cloudflare. In the dashboard, open **Workers & Pages**, your Worker, and the **Access** tab. Choose **Protect this Worker behind Access**, then **All traffic**. You write nothing in Hermet for this.
-CloudflareでWorkerを保護します。ダッシュボードで**Workers & Pages**からWorkerを開き、**Access**タブを開きます。**Protect this Worker behind Access**、**All traffic**の順に選びます。このためにHermetに書くものはありません。
+CloudflareでWorkerを保護します。ダッシュボードで**Workers & Pages**からWorkerを開き、**Access**タブを開きます。**{en:Protect this Worker behind Access}**、**{en:All traffic}**の順に選びます。このためにHermetに書くものはありません。
 
 **It covers everything**: pages, CSS, JS, images, files in `public/`, and the preview URLs.
 **すべてが対象になります。** ページ、CSS、JS、画像、`public/`のファイル、プレビューURLです。
