@@ -340,16 +340,9 @@ impl<'a> PrerenderWriter<'a> {
         let page_scripts = if self.scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
         let page_styles = if self.styles_list.is_some() { &[] } else { generated.page_styles };
         let lazy_head = if self.scripts_list.is_some() { None } else { generated.lazy_head };
-        let body = hermet_syntax::postprocess_rendered_html_with_lazy(html, &[], crate::head(), &page_scripts, page_styles, lazy_head, canonical)
+        let body = hermet_syntax::postprocess_rendered_html_with_alternates(html, &[], crate::head(), &page_scripts, page_styles, lazy_head, canonical, alternates)
             .map(|out| out.html)
             .map_err(|why| format!("{path}: {why}"))?;
-        let body = match alternates {
-            [] => body,
-            links => match hermet_syntax::insert_alternates(&body, links).map_err(|why| format!("{path}: {why}"))? {
-                Some(with_links) => with_links.into(),
-                None => body,
-            },
-        };
         // The list: the site's scripts once, at its start (static generation gives a file that is not there yet, and the
         // site's scripts are the same for every page), then a line for each script this page has of its own (Issue #350)
         if let Some(list) = self.scripts_list.as_deref() {

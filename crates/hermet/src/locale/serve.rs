@@ -63,7 +63,7 @@ impl<L: Locale> Here<L> {
         self.available.set(Said {
             languages: languages.iter().map(|l| (L::ALL.iter().position(|of_site| of_site == l).unwrap_or(usize::MAX), l.tag())).collect(),
             path_refused: |path| L::path(path).err().map(|why| why.to_string()),
-            write: crate::runtime::name_languages,
+            resolve: crate::runtime::name_languages,
         });
     }
 }
@@ -82,7 +82,7 @@ pub(crate) struct Said {
     pub(crate) languages: Vec<(usize, &'static str)>,
     /// Why a path without a language is none ([`Locale::path`])
     pub(crate) path_refused: fn(&str) -> Option<String>,
-    write: for<'a> fn(crate::runtime::RenderedPage<'a>, &Said, String) -> std::result::Result<String, String>,
+    resolve: for<'a> fn(crate::runtime::RenderedPage<'a>, &Said) -> Vec<(&'static str, String)>,
 }
 
 impl Available {
@@ -90,12 +90,12 @@ impl Available {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(said);
     }
 
-    /// Writes the languages into the page's HTML; as it is for a page whose `load` said none.
-    pub(crate) fn write(&self, page: crate::runtime::RenderedPage, html: String) -> std::result::Result<String, String> {
+    /// Resolves the `hreflang` alternate links for the page; empty for a page whose `load` said none.
+    pub(crate) fn resolve(&self, page: crate::runtime::RenderedPage) -> Vec<(&'static str, String)> {
         let said = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         match said {
-            Some(said) => (said.write)(page, &said, html),
-            None => Ok(html),
+            Some(said) => (said.resolve)(page, &said),
+            None => Vec::new(),
         }
     }
 

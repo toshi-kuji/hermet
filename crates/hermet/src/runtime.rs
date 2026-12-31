@@ -9341,6 +9341,7 @@ async fn invalid_response(
         app.core.generated.page_styles,
         app.core.generated.lazy_head,
         None,
+        &[],
     ) {
         // As on a page from the Shared Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
         Ok(out) => out,
@@ -10378,11 +10379,11 @@ pub(crate) struct RenderedPage<'a> {
     canonical: Option<&'a str>,
 }
 
-/// Writes the `hreflang` links of a page rendered on request into its HTML, from the languages its `load` said it is
-/// available in, with the rules of a generated page ([`alternate_links`]). Languages that cannot be right write no link,
+/// Resolves the `hreflang` links of a page rendered on request, from the languages its `load` said it is
+/// available in, with the rules of a generated page ([`alternate_links`]). Languages that cannot be right return no link,
 /// and the log says why: the page itself is served as it is.
 #[cfg(feature = "locales")]
-pub(crate) fn name_languages(at: RenderedPage, said: &crate::locale::Said, html: String) -> std::result::Result<String, String> {
+pub(crate) fn name_languages(at: RenderedPage, said: &crate::locale::Said) -> Vec<(&'static str, String)> {
     let urls = match available_urls(at, said) {
         Ok(urls) => urls,
         Err(why) => {
@@ -10391,14 +10392,13 @@ pub(crate) fn name_languages(at: RenderedPage, said: &crate::locale::Said, html:
             console_warn!("{warning}");
             #[cfg(not(target_arch = "wasm32"))]
             eprintln!("{warning}");
-            return Ok(html);
+            return Vec::new();
         }
     };
-    let links = alternate_links(at.hooks, &urls, at.canonical);
-    if links.is_empty() {
-        return Ok(html);
-    }
-    Ok(hermet_syntax::insert_alternates(&html, &links)?.unwrap_or(html))
+    alternate_links(at.hooks, &urls, at.canonical)
+        .into_iter()
+        .map(|(language, url)| (language, url.to_string()))
+        .collect()
 }
 
 /// The absolute URL of a page rendered on request in each of the languages its `load` said; why, for languages that
@@ -10672,7 +10672,24 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
             // If the build produced JS or CSS, pages without Islands are checked too.
             // Either way, return 500 without storing it, so the problem is noticed on the first render
             let registered: Vec<&str> = page.body.islands.iter().map(|i| i.name).collect();
-            // The canonical URL goes into <head> here, so the cached page carries it (it depends only on the path)
+            // The languages the load said the page is available in go after the canonical URL, into the cached page too
+            #[cfg(feature = "locales")]
+            let alternate_urls = match (app.core.locales, locale) {
+                (Some(hooks), Some(locale)) => available.resolve(RenderedPage {
+                    hooks,
+                    page,
+                    locale,
+                    path: &path,
+                    origin: app.core.generated.public_origin,
+                    canonical: canonical.as_deref(),
+                }),
+                _ => Vec::new(),
+            };
+            #[cfg(feature = "locales")]
+            let alternates: Vec<(&str, &str)> = alternate_urls.iter().map(|(l, u)| (*l, u.as_str())).collect();
+            #[cfg(not(feature = "locales"))]
+            let alternates: [(&str, &str); 0] = [];
+            // The canonical URL and hreflang alternates go into <head> here, so the cached page carries them (they depend only on the path / load)
             // A page gets the JS of a Client Island that names its element (<script for="x-…">) only when it has
             // the element: the others are taken out of its head here, so the cached page is without them
             let (html, styles_mask) = match postprocess_owned_html(
@@ -10683,24 +10700,13 @@ async fn render_shared(app: &App, path: String, env: Env, props: Option<serde_js
                 app.core.generated.page_styles,
                 app.core.generated.lazy_head,
                 canonical.as_deref(),
+                &alternates,
             ) {
                 Ok(out) => out,
                 Err(problem) => {
                     console_error!("{path}: {problem}");
                     return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
                 }
-            };
-            // The languages the load said the page is available in go after the canonical URL, into the cached page too
-            #[cfg(feature = "locales")]
-            let html = match (app.core.locales, locale) {
-                (Some(hooks), Some(locale)) => match available.write(RenderedPage { hooks, page, locale, path: &path, origin: app.core.generated.public_origin, canonical: canonical.as_deref() }, html) {
-                    Ok(html) => html,
-                    Err(problem) => {
-                        console_error!("{path}: {problem}");
-                        return shared_renderer_response(500, "no-store", shared_renderer_message("Something went wrong"), "");
-                    }
-                },
-                _ => html,
             };
             let res = shared_renderer_response(200, &page.cache.cache_control(), html, &tags)?;
             if !styles_mask.is_empty() {
@@ -10729,7 +10735,7 @@ fn refused(response: Result<Response>) -> Result<Response> {
     Ok(response)
 }
 
-/// Runs [`hermet_syntax::postprocess_rendered_html_with_lazy`] on an owned HTML buffer, reusing its allocation
+/// Runs [`hermet_syntax::postprocess_rendered_html_with_alternates`] on an owned HTML buffer, reusing its allocation
 /// via [`String::truncate`] when no edits apply (`Cow::Borrowed`) and passing `Cow::Owned` through as-is.
 /// Returns `(html, styles_mask)` where `styles_mask` is the hex bitset of `styles` retained in `{hermet:head}`.
 fn postprocess_owned_html(
@@ -10740,9 +10746,10 @@ fn postprocess_owned_html(
     styles: &[hermet_syntax::PageStyle],
     lazy_head: Option<hermet_syntax::LazyHead<'_>>,
     canonical: Option<&str>,
+    alternates: &[(&str, &str)],
 ) -> std::result::Result<(String, String), String> {
     let (owned_or_len, styles_mask) = {
-        let out = hermet_syntax::postprocess_rendered_html_with_lazy(&html, registered, head, scripts, styles, lazy_head, canonical)?;
+        let out = hermet_syntax::postprocess_rendered_html_with_alternates(&html, registered, head, scripts, styles, lazy_head, canonical, alternates)?;
         let owned_or_len = match out.html {
             std::borrow::Cow::Borrowed(borrowed) => {
                 debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
@@ -11662,14 +11669,14 @@ mod tests {
         let head = r#"<link rel="stylesheet" href="/_hermet/site.css">"#;
         let original = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
         let original_ptr = original.as_ptr();
-        let (out, mask) = postprocess_owned_html(original, &[], head, &[], &[], None, None).unwrap();
+        let (out, mask) = postprocess_owned_html(original, &[], head, &[], &[], None, None, &[]).unwrap();
         assert_eq!(out, format!("<!doctype html><html><head>{head}</head><body><p>Hello</p>"));
         assert_eq!(out.as_ptr(), original_ptr, "expected Cow::Borrowed fast path to reuse original String buffer");
         assert!(mask.is_empty());
 
         // When an edit applies (e.g. canonical insertion), Cow::Owned is returned as-is
         let with_canon = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
-        let (out, mask) = postprocess_owned_html(with_canon, &[], head, &[], &[], None, Some("https://example.com/")).unwrap();
+        let (out, mask) = postprocess_owned_html(with_canon, &[], head, &[], &[], None, Some("https://example.com/"), &[]).unwrap();
         assert_eq!(
             out,
             format!("<!doctype html><html><head>{head}<link rel=\"canonical\" href=\"https://example.com/\"></head><body><p>Hello</p>")
@@ -11678,7 +11685,7 @@ mod tests {
 
         // Validation errors are propagated
         let missing_head = "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
-        assert!(postprocess_owned_html(missing_head, &[], head, &[], &[], None, None).is_err());
+        assert!(postprocess_owned_html(missing_head, &[], head, &[], &[], None, None, &[]).is_err());
     }
 
     #[test]
@@ -11703,31 +11710,31 @@ mod tests {
 
         // Static page with empty modules drops both loader and import map
         let plain = format!("<!doctype html><html><head>{head}</head><body><p>docs</p></body></html>");
-        let (out, _) = postprocess_owned_html(plain.clone(), &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        let (out, _) = postprocess_owned_html(plain.clone(), &[], &head, &[], &[], Some(lazy_prunable), None, &[]).unwrap();
         assert!(!out.contains(LOADER) && !out.contains(MAP) && out.contains(STYLE), "{out}");
 
         // Static page with non-empty modules drops only loader and retains import map
-        let (out_mod, _) = postprocess_owned_html(plain, &[], &head, &[], &[], Some(lazy_keep_map), None).unwrap();
+        let (out_mod, _) = postprocess_owned_html(plain, &[], &head, &[], &[], Some(lazy_keep_map), None, &[]).unwrap();
         assert!(!out_mod.contains(LOADER) && out_mod.contains(MAP) && out_mod.contains(STYLE), "{out_mod}");
 
         // Page with an eager <script type="module"> retains both loader and import map (reusing owned buffer)
         let with_eager = format!("<!doctype html><html><head>{head_with_eager}</head><body><p>docs</p></body></html>");
         let ptr_eager = with_eager.as_ptr();
-        let (out_eager, _) = postprocess_owned_html(with_eager, &[], &head_with_eager, &[], &[], Some(lazy_prunable), None).unwrap();
+        let (out_eager, _) = postprocess_owned_html(with_eager, &[], &head_with_eager, &[], &[], Some(lazy_prunable), None, &[]).unwrap();
         assert_eq!(out_eager.as_ptr(), ptr_eager);
         assert!(out_eager.contains(LOADER) && out_eager.contains(MAP) && out_eager.contains(EAGER), "{out_eager}");
 
         // Page with data-island retains both loader and import map (reusing owned buffer)
         let with_island = format!("<!doctype html><html><head>{head}</head><body><div data-island=\"cart\"></div></body></html>");
         let ptr = with_island.as_ptr();
-        let (out_island, _) = postprocess_owned_html(with_island, &["cart"], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        let (out_island, _) = postprocess_owned_html(with_island, &["cart"], &head, &[], &[], Some(lazy_prunable), None, &[]).unwrap();
         assert_eq!(out_island.as_ptr(), ptr);
         assert!(out_island.contains(LOADER) && out_island.contains(MAP), "{out_island}");
 
         // Page with lazy custom element retains both loader and import map (reusing owned buffer)
         let with_lazy = format!("<!doctype html><html><head>{head}</head><body><x-stage></x-stage></body></html>");
         let ptr_lazy = with_lazy.as_ptr();
-        let (out_lazy, _) = postprocess_owned_html(with_lazy, &[], &head, &[], &[], Some(lazy_prunable), None).unwrap();
+        let (out_lazy, _) = postprocess_owned_html(with_lazy, &[], &head, &[], &[], Some(lazy_prunable), None, &[]).unwrap();
         assert_eq!(out_lazy.as_ptr(), ptr_lazy);
         assert!(out_lazy.contains(LOADER) && out_lazy.contains(MAP), "{out_lazy}");
     }
@@ -11859,7 +11866,7 @@ mod tests {
         let raw_shell = format!(
             "<!doctype html><html><head>{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
         );
-        let (shell, mask) = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None, None).unwrap();
+        let (shell, mask) = postprocess_owned_html(raw_shell, &["a", "b"], &head, &[], STYLES, None, None, &[]).unwrap();
         assert!(shell.contains(BASE) && shell.contains(CARD) && !shell.contains(BADGE) && shell.contains(HERO), "{shell}");
 
         // Shared Renderer encodes which styles remained in <head> (card=0, hero=2).
@@ -11899,7 +11906,7 @@ mod tests {
         let commented_shell = format!(
             "<!doctype html><html><head><!-- </head> --><!-- {BADGE} -->{head}</head><body><div class=\"card_111111 hero_333333\"><div data-island=\"a\"></div><div data-island=\"b\"></div></div></body></html>"
         );
-        let (shell2, mask2) = postprocess_owned_html(commented_shell, &["a", "b"], &head, &[], STYLES, None, None).unwrap();
+        let (shell2, mask2) = postprocess_owned_html(commented_shell, &["a", "b"], &head, &[], STYLES, None, None, &[]).unwrap();
         let seen2 = hermet_syntax::decode_styles_mask(&mask2, STYLES.len());
         assert_eq!(seen2, vec![true, false, true]);
         let raw_patches2: PatchStream = Box::pin(stream::iter(vec![
@@ -13999,7 +14006,9 @@ mod tests {
                 None => return (Vec::new(), None),
             };
             let why = said.said().and_then(|said| available_urls(at, &said).err());
-            let html = said.write(at, html).unwrap();
+            let alternate_urls = said.resolve(at);
+            let alternates: Vec<(&str, &str)> = alternate_urls.iter().map(|(l, u)| (*l, u.as_str())).collect();
+            let (html, _) = postprocess_owned_html(html, &[], crate::head(), &[], &[], None, canonical.as_deref(), &alternates).unwrap();
             let links = html.split("<link rel=\"alternate\" hreflang=\"").skip(1).map(|link| {
                 let (language, rest) = link.split_once("\" href=\"https://example.com").unwrap();
                 (language.to_string(), rest.split_once('"').unwrap().0.to_string())

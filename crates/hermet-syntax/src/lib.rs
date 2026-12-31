@@ -430,6 +430,22 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     lazy_head: Option<LazyHead<'_>>,
     canonical: Option<&str>,
 ) -> Result<PostprocessedHtml<'a>, String> {
+    postprocess_rendered_html_with_alternates(html, registered, head, scripts, styles, lazy_head, canonical, &[])
+}
+
+/// Like [`postprocess_rendered_html_with_lazy`], and also inserts `<link rel="alternate" hreflang="…" href="…">` tags
+/// (after any `<link rel="canonical">`) right before `</head>` in the same single scan and output allocation when
+/// `alternates` is non-empty and `<head>` does not already contain a `<link rel="alternate">` with an `hreflang` attribute.
+pub fn postprocess_rendered_html_with_alternates<'a>(
+    html: &'a str,
+    registered: &[&str],
+    head: &str,
+    scripts: &[ElementScript],
+    styles: &[PageStyle],
+    lazy_head: Option<LazyHead<'_>>,
+    canonical: Option<&str>,
+    alternates: &[(&str, &str)],
+) -> Result<PostprocessedHtml<'a>, String> {
     use std::borrow::Cow;
 
     let b = html.as_bytes();
@@ -447,10 +463,13 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     let mut noscript_opens_in_head: Vec<usize> = Vec::new();
     let mut noscript_closes_in_head: Vec<usize> = Vec::new();
 
-    // For insert_canonical (matches mask_html(html, true, true) + prerender::scan)
+    // For insert_canonical and insert_alternates (matches mask_html(html, true, true) + prerender::scan)
+    let check_canonical = canonical.is_some();
+    let check_alternates = !alternates.is_empty();
     let mut canon_head_open: Option<usize> = None;
     let mut canon_head_close: Option<usize> = None;
     let mut has_canonical_link = false;
+    let mut has_alternate_hreflang = false;
     let mut head_raw_text_end = 0usize;
 
     // For check_islands (matches data_islands: mask_html(html, false, true))
@@ -476,7 +495,10 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     let mut want_data_island = false;
     let mut want_script_type = false;
     let mut want_canonical_link = false;
+    let mut want_alternate_link = false;
     let mut seen_rel = false;
+    let mut link_has_alternate_rel = false;
+    let mut link_has_hreflang = false;
 
     scan_html_inner(html, true, |ev| {
         match ev {
@@ -542,22 +564,30 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                 cur_tag_start = pos;
                 want_data_island = template_depth == 0;
                 want_script_type = track_lazy && ended && template_depth == 0 && name.eq_ignore_ascii_case("script");
-                want_canonical_link = canonical.is_some()
-                    && !has_canonical_link
-                    && template_depth == 0
+                let in_head_link = template_depth == 0
                     && canon_head_open.is_some()
                     && canon_head_close.is_none()
                     && pos >= head_raw_text_end
                     && name.eq_ignore_ascii_case("link");
+                want_canonical_link = check_canonical && !has_canonical_link && in_head_link;
+                want_alternate_link = check_alternates && !has_alternate_hreflang && in_head_link;
                 seen_rel = false;
+                link_has_alternate_rel = false;
+                link_has_hreflang = false;
             }
             HtmlEvent::Attr { name, value } => match value {
                 None => {
                     if want_data_island && data_island_first_pos == usize::MAX && name.eq_ignore_ascii_case("data-island") {
                         data_island_first_pos = cur_tag_start;
                     }
-                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
+                    if (want_canonical_link || want_alternate_link) && !seen_rel && name.eq_ignore_ascii_case("rel") {
                         seen_rel = true;
+                    } else if want_alternate_link && name.eq_ignore_ascii_case("hreflang") {
+                        link_has_hreflang = true;
+                        if link_has_alternate_rel {
+                            has_alternate_hreflang = true;
+                            want_alternate_link = false;
+                        }
                     }
                 }
                 Some(val) => {
@@ -584,10 +614,25 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                         module_script_positions.push(cur_tag_start);
                         want_script_type = false;
                     }
-                    if want_canonical_link && !seen_rel && name.eq_ignore_ascii_case("rel") {
+                    if (want_canonical_link || want_alternate_link) && !seen_rel && name.eq_ignore_ascii_case("rel") {
                         seen_rel = true;
-                        if rel_has_token(&html[val], "canonical") {
+                        let raw = &html[val];
+                        if want_canonical_link && rel_has_token(raw, "canonical") {
                             has_canonical_link = true;
+                            want_canonical_link = false;
+                        }
+                        if want_alternate_link && rel_has_token(raw, "alternate") {
+                            link_has_alternate_rel = true;
+                            if link_has_hreflang {
+                                has_alternate_hreflang = true;
+                                want_alternate_link = false;
+                            }
+                        }
+                    } else if want_alternate_link && name.eq_ignore_ascii_case("hreflang") {
+                        link_has_hreflang = true;
+                        if link_has_alternate_rel {
+                            has_alternate_hreflang = true;
+                            want_alternate_link = false;
                         }
                     }
                 }
@@ -595,8 +640,7 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
             HtmlEvent::StartTagEnd { pos, name, end } => {
                 if name.eq_ignore_ascii_case("template") {
                     template_depth += 1;
-                } else if canonical.is_some()
-                    && !has_canonical_link
+                } else if ((check_canonical && !has_canonical_link) || (check_alternates && !has_alternate_hreflang))
                     && template_depth == 0
                     && canon_head_open.is_some()
                     && canon_head_close.is_none()
@@ -663,13 +707,14 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
         Some(at)
     };
 
-    // 3. Validate canonical placement (when canonical URL is present)
+    // 3. Validate canonical and alternate hreflang placement
+    let head_close = canon_head_open
+        .filter(|&p| p < cut_end)
+        .and_then(|_| canon_head_close.filter(|&p| p < cut_end));
+
     let canon_insert = match canonical {
         Some(url) => {
-            let head_pair = canon_head_open
-                .filter(|&p| p < cut_end)
-                .and_then(|_| canon_head_close.filter(|&p| p < cut_end));
-            let Some(close) = head_pair else {
+            let Some(close) = head_close else {
                 return Err("the page has no <head>…</head> to write <link rel=\"canonical\"> in".into());
             };
             if has_canonical_link {
@@ -678,6 +723,26 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
             Some((close, url))
         }
         None => None,
+    };
+
+    let alternates_insert = if alternates.is_empty() {
+        None
+    } else {
+        let Some(close) = head_close else {
+            return Err("the page has no <head>…</head> to write <link rel=\"alternate\" hreflang> in".into());
+        };
+        if has_alternate_hreflang {
+            None
+        } else {
+            Some((close, alternates))
+        }
+    };
+
+    let head_insert: Option<(usize, Option<&str>, &[(&str, &str)])> = match (canon_insert, alternates_insert) {
+        (None, None) => None,
+        (Some((close, url)), None) => Some((close, Some(url), &[])),
+        (None, Some((close, links))) => Some((close, None, links)),
+        (Some((close, url)), Some((_, links))) => Some((close, Some(url), links)),
     };
 
     // 4. Prune unused ElementScript, PageStyle, and LazyHead tags from {hermet:head} and record retained PageStyle links
@@ -741,7 +806,25 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     let styles_mask = if retained_style_bytes.is_empty() { String::new() } else { hex(&retained_style_bytes) };
 
     // 5. Single-pass output assembly (or return the cut slice directly when no edits apply)
-    let html = match (head_pos.zip(pruned_head), canon_insert) {
+    let write_head_links = |out: &mut String, canon_url: Option<&str>, alt_links: &[(&str, &str)]| {
+        if let Some(url) = canon_url {
+            out.push_str("<link rel=\"canonical\" href=\"");
+            escape_xml(url, "&#39;", out);
+            out.push_str("\">");
+        }
+        for (language, url) in alt_links {
+            out.push_str("<link rel=\"alternate\" hreflang=\"");
+            escape_xml(language, "&#39;", out);
+            out.push_str("\" href=\"");
+            escape_xml(url, "&#39;", out);
+            out.push_str("\">");
+        }
+    };
+    let head_insert_extra = |canon_url: Option<&str>, alt_links: &[(&str, &str)]| -> usize {
+        canon_url.map_or(0, |url| url.len() + 40)
+            + alt_links.iter().map(|(language, url)| language.len() + url.len() + 48).sum::<usize>()
+    };
+    let html = match (head_pos.zip(pruned_head), head_insert) {
         (None, None) => Cow::Borrowed(cut_html),
         (Some((at, page_head)), None) => {
             let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len());
@@ -750,24 +833,20 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
             out.push_str(&cut_html[at + head.len()..]);
             Cow::Owned(out)
         }
-        (None, Some((close, url))) => {
-            let mut out = String::with_capacity(cut_html.len() + url.len() + 40);
+        (None, Some((close, canon_url, alt_links))) => {
+            let mut out = String::with_capacity(cut_html.len() + head_insert_extra(canon_url, alt_links));
             out.push_str(&cut_html[..close]);
-            out.push_str("<link rel=\"canonical\" href=\"");
-            escape_xml(url, "&#39;", &mut out);
-            out.push_str("\">");
+            write_head_links(&mut out, canon_url, alt_links);
             out.push_str(&cut_html[close..]);
             Cow::Owned(out)
         }
-        (Some((at, page_head)), Some((close, url))) => {
-            let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len() + url.len() + 40);
+        (Some((at, page_head)), Some((close, canon_url, alt_links))) => {
+            let mut out = String::with_capacity(cut_html.len() - head.len() + page_head.len() + head_insert_extra(canon_url, alt_links));
             if at + head.len() <= close {
                 out.push_str(&cut_html[..at]);
                 out.push_str(&page_head);
                 out.push_str(&cut_html[at + head.len()..close]);
-                out.push_str("<link rel=\"canonical\" href=\"");
-                escape_xml(url, "&#39;", &mut out);
-                out.push_str("\">");
+                write_head_links(&mut out, canon_url, alt_links);
                 out.push_str(&cut_html[close..]);
                 Cow::Owned(out)
             } else {
@@ -775,7 +854,15 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
                 out.push_str(&cut_html[..at]);
                 out.push_str(&page_head);
                 out.push_str(&cut_html[at + head.len()..]);
-                Cow::Owned(insert_canonical(&out, url)?)
+                if let Some(url) = canon_url {
+                    out = insert_canonical(&out, url)?;
+                }
+                if !alt_links.is_empty() {
+                    if let Some(with_links) = insert_alternates(&out, alt_links)? {
+                        out = with_links;
+                    }
+                }
+                Cow::Owned(out)
             }
         }
     };
@@ -6206,5 +6293,96 @@ mod page_language_tests {
                 "insert_alternates parity mismatch on: {html}"
             );
         }
+    }
+
+    #[test]
+    fn postprocess_with_alternates_matches_two_pass_parity() {
+        let url = "https://example.com/a?b=1&c=\"2\"";
+        let links = [("en", "https://example.com/en?a=1&b=2"), ("ja", "https://example.com/ja")];
+
+        let cases = [
+            // Basic and missing/unclosed head
+            "<!doctype html><html><head><title>a</title></head><body><p>x</p></body></html>",
+            "<html><body><p>no head</p></body></html>",
+            "<html><head><title>unclosed</title><body></body></html>",
+            "<html><header><title>not head</title></header><body></body></html>",
+            "<html><head data-x=\"</head>\"><title>a</title></head><body></body></html>",
+            // Comments, script, style
+            "<html><head><!-- </head> <link rel=\"canonical\" href=\"/x\"> <link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"> --></head><body></body></html>",
+            "<html><head><script>var s = '</head><link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\">';</script></head><body></body></html>",
+            "<html><head><style>/* </head> <link rel=\"canonical\"> <link rel=\"alternate\" hreflang=\"fr\"> */</style></head><body></body></html>",
+            // <template> and nested <template>
+            "<html><template><head><link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\"></head></template><head><title>real</title></head><body></body></html>",
+            "<html><head><template><link rel=\"canonical\" href=\"/x\"><link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></head></template><title>ok</title></head><body></body></html>",
+            "<html><head><template><template><link rel=\"canonical\"></template><link rel=\"alternate\" hreflang=\"fr\"></template></head><body></body></html>",
+            "<html><head><template><p>unclosed</p></head><body></body></html>",
+            "<html><head><template><p>x</p></template><link rel=\"canonical\" href=\"/x\"></head><body></body></html>",
+            "<html><head><template><p>x</p></template><link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            // Raw-text elements inside <head>: title, textarea, xmp, iframe, noembed, noframes
+            "<html><head><title><link rel=\"canonical\" href=\"/x\"><link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></title></head><body></body></html>",
+            "<html><head><TITLE><link rel=\"canonical\"></TITLE><link rel=\"alternate\" hreflang=\"fr\"></head><body></body></html>",
+            "<html><head><textarea><link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\"></textarea></head><body></body></html>",
+            "<html><head><xmp><link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\"></xmp></head><body></body></html>",
+            "<html><head><iframe><link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\"></iframe></head><body></body></html>",
+            "<html><head><noembed><link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\"></noembed></head><body></body></html>",
+            "<html><head><noframes><link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\"></noframes></head><body></body></html>",
+            "<html><head><title>unclosed raw text <link rel=\"canonical\"><link rel=\"alternate\" hreflang=\"fr\"></head><body></body></html>",
+            // Duplicate rel attributes (first-attribute-wins)
+            "<html><head><link rel=\"stylesheet\" rel=\"canonical\" href=\"/x\"></head><body></body></html>",
+            "<html><head><link rel rel=\"canonical\" href=\"/x\"></head><body></body></html>",
+            "<html><head><link rel=\"canonical\" rel=\"stylesheet\" href=\"/x\"></head><body></body></html>",
+            "<html><head><link rel=\"stylesheet\" rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link rel rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link rel=\"alternate\" rel=\"stylesheet\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            // Combined canonical + alternate rel on same link or separate links
+            "<html><head><link rel=\"canonical alternate\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link rel=\"canonical\" href=\"/x\"><link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            // HTML entity-encoded rel values
+            "<html><head><link rel=\"&#99;anonical\" href=\"/x\"></head><body></body></html>",
+            "<html><head><link rel=\"&#x63;anonical\" href=\"/x\"></head><body></body></html>",
+            "<html><head><link rel=\"nofollow &#97;lternate\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link rel=\"&#x61;lternate\" hreflang=\"fr\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link rel=\"canonical&amp;other\" href=\"/x\"></head><body></body></html>",
+            // Boolean and empty hreflang, attribute ordering
+            "<html><head><link rel=\"alternate\" hreflang href=\"/fr\"></head><body></body></html>",
+            "<html><head><link rel=\"alternate\" hreflang=\"\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link HREFLANG rel=\"ALTERNATE\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link hreflang=\"\" rel=\"nofollow alternate\" href=\"/fr\"></head><body></body></html>",
+            "<html><head><link rel=\"alternate\" href=\"/feed.xml\"></head><body></body></html>",
+            // Links in body after </head> and trailing content after </body>
+            "<html><head></head><body><link rel=\"canonical\" href=\"/x\"><link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></body></html>",
+            "<html><head></head><body><p>ok</p></body><link rel=\"alternate\" hreflang=\"fr\" href=\"/fr\"></html>",
+            "<html><body><p>no head before body</p></body><head></head></html>",
+        ];
+
+        for html in cases {
+            for canonical in [None, Some(url)] {
+                let single = postprocess_rendered_html_with_alternates(html, &[], "", &[], &[], None, canonical, &links)
+                    .map(|o| o.html.into_owned());
+                let two_pass = postprocess_rendered_html_with_lazy(html, &[], "", &[], &[], None, canonical)
+                    .and_then(|o| Ok(insert_alternates(&o.html, &links)?.unwrap_or_else(|| o.html.into_owned())));
+                assert_eq!(single, two_pass, "parity mismatch (canonical={canonical:?}) on: {html}");
+            }
+        }
+
+        // Combined head pruning + canonical + alternates preserves exact tag order (canonical before alternates)
+        let unused_script = ElementScript {
+            elements: &["x-chart"],
+            src: "/assets/chart.js",
+            integrity: "sha256-abc",
+        };
+        let head = format!("<link rel=\"stylesheet\" href=\"/site.css\">{}", unused_script.head_tag());
+        let page = format!("<!doctype html><html><head>{head}</head><body><p>plain</p></body></html>");
+        let single = postprocess_rendered_html_with_alternates(&page, &[], &head, &[unused_script], &[], None, Some(url), &links)
+            .unwrap()
+            .html
+            .into_owned();
+        let two_pass = postprocess_rendered_html_with_lazy(&page, &[], &head, &[unused_script], &[], None, Some(url))
+            .and_then(|o| Ok(insert_alternates(&o.html, &links)?.unwrap_or_else(|| o.html.into_owned())))
+            .unwrap();
+        assert_eq!(single, two_pass);
+        assert!(single.contains(
+            "<link rel=\"canonical\" href=\"https://example.com/a?b=1&amp;c=&quot;2&quot;\"><link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/en?a=1&amp;b=2\"><link rel=\"alternate\" hreflang=\"ja\" href=\"https://example.com/ja\"></head>"
+        ));
     }
 }
