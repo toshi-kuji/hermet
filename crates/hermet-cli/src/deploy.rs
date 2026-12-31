@@ -41,10 +41,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex,
-    },
 };
 
 use hermet_build::{
@@ -58,6 +54,7 @@ use crate::{
     access,
     api::{Api, Authentication, Body, Credentials, Reply},
     assets, codes,
+    concurrency::run_bounded,
     manifest_check,
     json::Json,
     print_text,
@@ -736,9 +733,10 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // The token's result comes first, as it explains the failures of the other reads; then the queues'.
     let domains_json = (!me.domains().is_empty()).then(|| me.domains_json());
     let declared_routes = me.routes();
+    let zones = access::Zones::default();
     let (access_res, (queue_res, keys_res), routes_res) = std::thread::scope(|s| {
-        let routes = s.spawn(|| routes::plan(&api, &name, &declared_routes, &me.routes_detached));
-        let token = s.spawn(|| check_access(&api, &me, &script, &name, domains_json.as_deref()));
+        let routes = s.spawn(|| routes::plan_with(&api, &name, &declared_routes, &me.routes_detached, &zones));
+        let token = s.spawn(|| check_access(&api, &me, &script, &name, domains_json.as_deref(), &zones));
         let reads = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
         (token.join().expect("token check thread panicked"), reads, routes.join().expect("routes plan thread panicked"))
     });
@@ -974,74 +972,11 @@ fn print_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String
     print!("{}", format_failure(step, why, done, removed_domains));
 }
 
-/// Maximum number of independent Cloudflare API requests run concurrently in one batch.
-const MAX_API_CONCURRENCY: usize = 4;
-
 fn api_ok(r: Result<Reply, String>) -> Result<Reply, String> {
     match r {
         Ok(reply) if reply.ok() => Ok(reply),
         Ok(reply) => Err(reply.describe()),
         Err(e) => Err(e),
-    }
-}
-
-/// Runs `f` over `items` with at most [`MAX_API_CONCURRENCY`] scoped worker threads, preserving input order.
-/// Skips thread spawning for 0 or 1 item, stops unstarted items on error, waits for in-flight items to finish,
-/// and returns the lowest-index error deterministically when multiple in-flight items fail.
-fn run_bounded<'a, T, R, E, F>(items: &'a [T], f: F) -> Result<Vec<R>, E>
-where
-    T: Sync,
-    R: Send,
-    E: Send,
-    F: Fn(&'a T) -> Result<R, E> + Sync,
-{
-    match items.len() {
-        0 => return Ok(Vec::new()),
-        1 => return f(&items[0]).map(|r| vec![r]),
-        _ => {}
-    }
-    let workers = items.len().min(MAX_API_CONCURRENCY);
-    let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
-    let first_err: Mutex<Option<(usize, E)>> = Mutex::new(None);
-    let results: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
-
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    if failed.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(idx) else {
-                        break;
-                    };
-                    match f(item) {
-                        Ok(val) => {
-                            results.lock().unwrap()[idx] = Some(val);
-                        }
-                        Err(err) => {
-                            failed.store(true, Ordering::Release);
-                            keep_lowest(&mut first_err.lock().unwrap(), idx, err);
-                            break;
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    if let Some((_, err)) = first_err.into_inner().unwrap() {
-        return Err(err);
-    }
-    Ok(results.into_inner().unwrap().into_iter().map(|r| r.expect("every item completed without error")).collect())
-}
-
-/// Keeps the error of the lowest index in `slot`, whichever order the errors come in.
-fn keep_lowest<E>(slot: &mut Option<(usize, E)>, idx: usize, err: E) {
-    if slot.as_ref().is_none_or(|(best, _)| idx < *best) {
-        *slot = Some((idx, err));
     }
 }
 
@@ -1486,14 +1421,14 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
 ///
 /// On a Worker that exists, the custom domains are planned here with the call the step after the upload starts with, so
 /// what would stop that step stops the deploy before the upload. The step plans them again: a name can be taken in between.
-fn check_access(api: &Api, me: &Resolved, script: &str, name: &str, origins: Option<&str>) -> Result<Vec<String>, (&'static str, String)> {
+fn check_access(api: &Api, me: &Resolved, script: &str, name: &str, origins: Option<&str>, zones: &access::Zones) -> Result<Vec<String>, (&'static str, String)> {
     let worker = access::worker(api, name).map_err(|why| ("token", why))?;
     let Some(origins) = origins else { return Ok(Vec::new()) };
     let added = match worker {
         access::Worker::Exists => plan_domains(api, script, name, origins).map_err(|why| ("custom domains", why))?.added,
         access::Worker::New | access::Worker::Unknown => me.domains(),
     };
-    Ok(access::zones(api, &added))
+    Ok(access::zones_with(api, &added, zones))
 }
 
 /// Check queues and, when the manifest needs a session key, read its Worker's secret names concurrently.
@@ -1941,7 +1876,13 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    };
+
     use super::*;
+    use crate::concurrency::{keep_lowest, MAX_API_CONCURRENCY};
 
     /// hermet dev's build keeps the features and gives one profile, whether or not the command names --release
     #[test]
@@ -2953,5 +2894,313 @@ mod tests {
         assert_eq!(queues[0].0, "q-0");
         assert_eq!(queues[202].0, "q-202");
         assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn access_zones_parallelizes_resolution_and_probing_with_bounded_concurrency_and_order() {
+        use std::sync::Arc;
+
+        let resolve_overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let probe_overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let resolve_srv = Arc::clone(&resolve_overlap);
+        let probe_srv = Arc::clone(&probe_overlap);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            if let Some(rest) = path.strip_prefix("/zones?name=") {
+                let name = rest.split('&').next().unwrap();
+                let idx: usize = name.strip_prefix('z').unwrap().strip_suffix(".example").unwrap().parse().unwrap();
+                return resolve_srv.call(|| {
+                    if idx == 0 {
+                        resolve_srv.wait_done(MAX_API_CONCURRENCY - 1);
+                    }
+                    (200, format!(r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"zone{idx}"}}]}}"#))
+                });
+            }
+            if let Some(rest) = path.strip_prefix("/zones/") {
+                let id = rest.strip_suffix("/workers/routes").unwrap();
+                let idx: usize = id.strip_prefix("zone").unwrap().parse().unwrap();
+                return probe_srv.call(|| {
+                    if idx == 0 {
+                        probe_srv.wait_done(MAX_API_CONCURRENCY - 1);
+                    }
+                    (403, r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"result":null}"#.to_string())
+                });
+            }
+            panic!("unexpected request: {method} {path}");
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let hosts: Vec<String> = (0..6).map(|i| format!("z{i}.example")).collect();
+        let lines = access::zones(&api, &hosts);
+
+        assert_eq!(resolve_overlap.peak(), MAX_API_CONCURRENCY, "expected MAX_API_CONCURRENCY zone resolutions in flight");
+        assert!(resolve_overlap.kept(), "zone resolution wait ran out");
+        assert_eq!(probe_overlap.peak(), MAX_API_CONCURRENCY, "expected MAX_API_CONCURRENCY zone probes in flight");
+        assert!(probe_overlap.kept(), "zone probe wait ran out");
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        for (i, line) in lines.iter().enumerate() {
+            assert!(line.contains(&format!("of the zone z{i}.example")), "expected warning order preserved at {i}: {line}");
+        }
+    }
+
+    #[test]
+    fn routes_plan_parallelizes_resolution_and_listing_with_bounded_concurrency_and_order() {
+        use std::sync::Arc;
+
+        let resolve_overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let list_overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let resolve_srv = Arc::clone(&resolve_overlap);
+        let list_srv = Arc::clone(&list_overlap);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            if let Some(rest) = path.strip_prefix("/zones?name=") {
+                let name = rest.split('&').next().unwrap();
+                let idx: usize = name.strip_prefix('z').unwrap().strip_suffix(".example").unwrap().parse().unwrap();
+                return resolve_srv.call(|| {
+                    if idx == 0 {
+                        resolve_srv.wait_done(MAX_API_CONCURRENCY - 1);
+                    }
+                    (200, format!(r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"zone{idx}"}}]}}"#))
+                });
+            }
+            if let Some(rest) = path.strip_prefix("/zones/") {
+                let id = rest.strip_suffix("/workers/routes").unwrap();
+                let idx: usize = id.strip_prefix("zone").unwrap().parse().unwrap();
+                return list_srv.call(|| {
+                    if idx == 0 {
+                        list_srv.wait_done(MAX_API_CONCURRENCY - 1);
+                    }
+                    (
+                        200,
+                        format!(
+                            r#"{{"success":true,"errors":[],"result":[
+                                {{"id":"u{idx}","pattern":"z{idx}.example/extra/*","script":"app"}},
+                                {{"id":"o{idx}","pattern":"z{idx}.example/old/*","script":"app"}},
+                                {{"id":"s{idx}","pattern":"*z{idx}.example/*","script":"front"}}
+                            ]}}"#
+                        ),
+                    )
+                });
+            }
+            panic!("unexpected request: {method} {path}");
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let routes: Vec<String> = (0..6).map(|i| format!("z{i}.example/new/*")).collect();
+        let detached: Vec<String> = (0..6).map(|i| format!("z{i}.example/old/*")).collect();
+        let plan = routes::plan(&api, "app", &routes, &detached).expect("plan succeeds");
+
+        assert_eq!(resolve_overlap.peak(), MAX_API_CONCURRENCY, "expected MAX_API_CONCURRENCY host resolutions in flight");
+        assert!(resolve_overlap.kept(), "host resolution wait ran out");
+        assert_eq!(list_overlap.peak(), MAX_API_CONCURRENCY, "expected MAX_API_CONCURRENCY in_zone calls in flight");
+        assert!(list_overlap.kept(), "in_zone wait ran out");
+        assert_eq!(plan.undeclared, (0..6).map(|i| format!("z{i}.example/extra/*")).collect::<Vec<_>>());
+        assert_eq!(plan.removed(), detached);
+        assert_eq!(plan.notes.len(), 6, "{:?}", plan.notes);
+        for (i, note) in plan.notes.iter().enumerate() {
+            assert!(note.starts_with(&format!("z{i}.example/new/* shares paths with *z{i}.example/*")), "expected note order preserved at {i}: {note}");
+        }
+    }
+
+    #[test]
+    fn routes_apply_runs_add_then_remove_in_bounded_batches() {
+        use std::sync::Arc;
+
+        let add_overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let remove_overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let add_done = Arc::new(AtomicUsize::new(0));
+        let remove_before_add_done = Arc::new(AtomicBool::new(false));
+        let add_srv = Arc::clone(&add_overlap);
+        let remove_srv = Arc::clone(&remove_overlap);
+        let add_done_srv = Arc::clone(&add_done);
+        let order_flag = Arc::clone(&remove_before_add_done);
+
+        let server = MockServer::start(move |method, path| match (method.as_str(), path.as_str()) {
+            ("GET", p) if p.starts_with("/zones?name=") => {
+                let name = p.strip_prefix("/zones?name=").unwrap().split('&').next().unwrap();
+                let idx = name.strip_prefix('z').unwrap().strip_suffix(".example").unwrap();
+                (200, format!(r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"zone{idx}"}}]}}"#))
+            }
+            ("GET", p) if p.ends_with("/workers/routes") => {
+                let idx = p.strip_prefix("/zones/zone").unwrap().strip_suffix("/workers/routes").unwrap();
+                (200, format!(r#"{{"success":true,"errors":[],"result":[{{"id":"old{idx}","pattern":"z{idx}.example/old/*","script":"app"}}]}}"#))
+            }
+            ("POST", p) if p.ends_with("/workers/routes") => add_srv.call(|| {
+                add_done_srv.fetch_add(1, Ordering::SeqCst);
+                (200, r#"{"success":true,"errors":[],"result":{"id":"new1"}}"#.to_string())
+            }),
+            ("GET", p) if p.contains("/workers/routes/old") => {
+                if add_done_srv.load(Ordering::SeqCst) < 6 {
+                    order_flag.store(true, Ordering::SeqCst);
+                }
+                let idx = p.rsplit("/old").next().unwrap();
+                remove_srv.call(|| (200, format!(r#"{{"success":true,"errors":[],"result":{{"id":"old{idx}","pattern":"z{idx}.example/old/*","script":"app"}}}}"#)))
+            }
+            ("DELETE", p) if p.contains("/workers/routes/old") => {
+                if add_done_srv.load(Ordering::SeqCst) < 6 {
+                    order_flag.store(true, Ordering::SeqCst);
+                }
+                (200, r#"{"success":true,"errors":[],"result":{"id":"old"}}"#.to_string())
+            }
+            other => panic!("unexpected request: {other:?}"),
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let routes: Vec<String> = (0..6).map(|i| format!("z{i}.example/new/*")).collect();
+        let detached: Vec<String> = (0..6).map(|i| format!("z{i}.example/old/*")).collect();
+        let plan = routes::plan(&api, "app", &routes, &detached).expect("plan succeeds");
+        routes::apply(&api, "app", &plan).expect("apply succeeds");
+
+        assert_eq!(add_overlap.peak(), MAX_API_CONCURRENCY, "expected MAX_API_CONCURRENCY adds in flight");
+        assert!(add_overlap.kept(), "add overlap wait ran out");
+        assert_eq!(remove_overlap.peak(), MAX_API_CONCURRENCY, "expected MAX_API_CONCURRENCY removes in flight");
+        assert!(remove_overlap.kept(), "remove overlap wait ran out");
+        assert!(!remove_before_add_done.load(Ordering::SeqCst), "plan.remove started before all plan.add items finished");
+    }
+
+    #[test]
+    fn preflight_shares_zone_cache_between_routes_and_custom_domains() {
+        use std::sync::Arc;
+
+        let zone_queries = Arc::new(Mutex::new(Vec::<String>::new()));
+        let queries_srv = Arc::clone(&zone_queries);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            if let Some(rest) = path.strip_prefix("/zones?name=") {
+                let name = rest.split('&').next().unwrap().to_string();
+                queries_srv.lock().unwrap().push(name.clone());
+                // Brief sleep to widen the window where concurrent preflight threads hit the same zone name.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                return match name.as_str() {
+                    "alpha.example" => (200, r#"{"success":true,"errors":[],"result":[{"name":"alpha.example","id":"za"}]}"#.to_string()),
+                    "beta.example" => (200, r#"{"success":true,"errors":[],"result":[{"name":"beta.example","id":"zb"}]}"#.to_string()),
+                    _ => (200, r#"{"success":true,"errors":[],"result":[]}"#.to_string()),
+                };
+            }
+            if path.ends_with("/workers/routes") {
+                return (200, r#"{"success":true,"errors":[],"result":[]}"#.to_string());
+            }
+            panic!("unexpected request: {method} {path}");
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let zones = access::Zones::default();
+        let routes = vec!["api.alpha.example/v1/*".to_string(), "api.beta.example/v1/*".to_string()];
+        let domains = vec!["www.alpha.example".to_string(), "www.beta.example".to_string()];
+
+        let (plan_res, domain_lines) = std::thread::scope(|s| {
+            let p = s.spawn(|| routes::plan_with(&api, "app", &routes, &[], &zones));
+            let d = s.spawn(|| access::zones_with(&api, &domains, &zones));
+            (p.join().unwrap(), d.join().unwrap())
+        });
+        assert!(plan_res.is_ok(), "{plan_res:?}");
+        assert!(domain_lines.is_empty(), "{domain_lines:?}");
+
+        let asked = zone_queries.lock().unwrap().clone();
+        for shared_zone in ["alpha.example", "beta.example"] {
+            assert_eq!(
+                asked.iter().filter(|q| q.as_str() == shared_zone).count(),
+                1,
+                "expected {shared_zone} to be queried once across routes::plan and access::zones, got: {asked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn routes_apply_reports_lowest_index_error_and_actual_concurrent_outcomes() {
+        use std::sync::Arc;
+
+        // 4 routes to add (all in flight together) + 1 route to remove:
+        // - index 0 (z0) fails AFTER index 2 finishes (verifying lowest-index error wins)
+        // - index 1 (z1) succeeds concurrently
+        // - index 2 (z2) fails first
+        // - index 3 (z3) succeeds concurrently
+        // Expect: z0's error returned, Done lists z1 and z3 in plan order, Not done lists z0, z2, and the unstarted remove.
+        let overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let overlap_srv = Arc::clone(&overlap);
+
+        let server = MockServer::start(move |method, path| match (method.as_str(), path.as_str()) {
+            ("GET", p) if p.starts_with("/zones?name=") => {
+                let name = p.strip_prefix("/zones?name=").unwrap().split('&').next().unwrap();
+                let idx = name.strip_prefix('z').unwrap().strip_suffix(".example").unwrap();
+                (200, format!(r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"zone{idx}"}}]}}"#))
+            }
+            ("GET", "/zones/zone0/workers/routes") => (200, r#"{"success":true,"errors":[],"result":[{"id":"old0","pattern":"z0.example/old/*","script":"app"}]}"#.to_string()),
+            ("GET", p) if p.ends_with("/workers/routes") => (200, r#"{"success":true,"errors":[],"result":[]}"#.to_string()),
+            ("POST", p) if p.ends_with("/workers/routes") => {
+                let idx: usize = p.strip_prefix("/zones/zone").unwrap().strip_suffix("/workers/routes").unwrap().parse().unwrap();
+                overlap_srv.call(|| match idx {
+                    0 => {
+                        overlap_srv.wait_done(1);
+                        (500, r#"{"success":false,"errors":[{"code":10000,"message":"z0 boom"}],"result":null}"#.to_string())
+                    }
+                    2 => (500, r#"{"success":false,"errors":[{"code":10000,"message":"z2 boom"}],"result":null}"#.to_string()),
+                    _ => (200, r#"{"success":true,"errors":[],"result":{"id":"ok"}}"#.to_string()),
+                })
+            }
+            other => panic!("unexpected request: {other:?}"),
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let routes: Vec<String> = (0..4).map(|i| format!("z{i}.example/new/*")).collect();
+        let detached = vec!["z0.example/old/*".to_string()];
+        let plan = routes::plan(&api, "app", &routes, &detached).expect("plan succeeds");
+        let err = routes::apply(&api, "app", &plan).unwrap_err();
+
+        assert!(overlap.kept(), "all 4 add calls did not overlap as expected");
+        assert!(err.starts_with("z0.example/new/*: HTTP 500: z0 boom (10000)."), "expected lowest-index error (z0), got: {err}");
+        assert!(
+            err.ends_with("Done before it, and it stays: z1.example/new/* added, z3.example/new/* added. Not done: z0.example/new/* (to add), z2.example/new/* (to add), z0.example/old/* (to remove)"),
+            "unexpected partial outcome summary: {err}"
+        );
+
+        // Partial failure during plan.remove after plan.add succeeds:
+        // - 1 route added (z0.example/new/*) succeeds
+        // - 4 routes removed in parallel: index 0 fails AFTER index 2 fails, while index 1 and 3 succeed
+        // Expect: index 0's error wins, Done lists the added route plus z1 and z3 removed in plan order,
+        // Not done lists z0 and z2 (to remove).
+        let rem_overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let rem_srv = Arc::clone(&rem_overlap);
+        let server = MockServer::start(move |method, path| match (method.as_str(), path.as_str()) {
+            ("GET", p) if p.starts_with("/zones?name=") => {
+                let name = p.strip_prefix("/zones?name=").unwrap().split('&').next().unwrap();
+                let idx = name.strip_prefix('z').unwrap().strip_suffix(".example").unwrap();
+                (200, format!(r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"zone{idx}"}}]}}"#))
+            }
+            ("GET", p) if p.ends_with("/workers/routes") => {
+                let idx = p.strip_prefix("/zones/zone").unwrap().strip_suffix("/workers/routes").unwrap();
+                (200, format!(r#"{{"success":true,"errors":[],"result":[{{"id":"old{idx}","pattern":"z{idx}.example/old/*","script":"app"}}]}}"#))
+            }
+            ("POST", p) if p.ends_with("/workers/routes") => (200, r#"{"success":true,"errors":[],"result":{"id":"new0"}}"#.to_string()),
+            ("GET", p) if p.contains("/workers/routes/old") => {
+                let idx: usize = p.rsplit("/old").next().unwrap().parse().unwrap();
+                rem_srv.call(|| match idx {
+                    0 => {
+                        rem_srv.wait_done(1);
+                        (500, r#"{"success":false,"errors":[{"code":10000,"message":"rem0 boom"}],"result":null}"#.to_string())
+                    }
+                    2 => (500, r#"{"success":false,"errors":[{"code":10000,"message":"rem2 boom"}],"result":null}"#.to_string()),
+                    _ => (200, format!(r#"{{"success":true,"errors":[],"result":{{"id":"old{idx}","pattern":"z{idx}.example/old/*","script":"app"}}}}"#)),
+                })
+            }
+            ("DELETE", p) if p.contains("/workers/routes/old") => (200, r#"{"success":true,"errors":[],"result":{"id":"old"}}"#.to_string()),
+            other => panic!("unexpected request: {other:?}"),
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let routes = vec!["z0.example/new/*".to_string()];
+        let detached: Vec<String> = (0..4).map(|i| format!("z{i}.example/old/*")).collect();
+        let plan = routes::plan(&api, "app", &routes, &detached).expect("plan succeeds");
+        let err = routes::apply(&api, "app", &plan).unwrap_err();
+
+        assert!(rem_overlap.kept(), "all 4 remove calls did not overlap as expected");
+        assert!(err.starts_with("z0.example/old/*: HTTP 500: rem0 boom (10000)."), "expected lowest-index remove error (z0), got: {err}");
+        assert!(
+            err.ends_with("Done before it, and it stays: z0.example/new/* added, z1.example/old/* removed, z3.example/old/* removed. Not done: z0.example/old/* (to remove), z2.example/old/* (to remove)"),
+            "unexpected remove partial outcome summary: {err}"
+        );
     }
 }

@@ -10,7 +10,11 @@
 //! take a route from another Worker. Reading the routes is open to a token that may only read them, so a passed read does
 //! not say that a route can be added: that is known when it is.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use hermet_build::{Diagnostic, Severity, CONFIG_RS};
 use hermet_syntax::prerender;
@@ -18,6 +22,7 @@ use hermet_syntax::prerender;
 use crate::{
     access,
     api::{Api, Body, Reply},
+    concurrency::{run_bounded, run_bounded_outcomes},
     json::Json,
 };
 
@@ -333,23 +338,55 @@ fn in_zone(api: &Api, zone: &str) -> Result<Vec<Route>, String> {
 
 /// Reads the routes of the zones of `routes` and `detached` and says what a deploy adds and removes. Writes nothing.
 /// `Err` stops the deploy: a zone or its routes cannot be read, or a pattern is another Worker's.
+#[cfg(test)]
 pub(crate) fn plan(api: &Api, worker: &str, routes: &[String], detached: &[String]) -> Result<Plan, String> {
+    plan_with(api, worker, routes, detached, &access::Zones::default())
+}
+
+/// Same as [`plan`], sharing a thread-safe [`access::Zones`] cache with other preflight checks.
+pub(crate) fn plan_with(api: &Api, worker: &str, routes: &[String], detached: &[String], zones: &access::Zones) -> Result<Plan, String> {
     let mut plan = Plan::default();
-    let mut zones = access::Zones::default();
+    if routes.is_empty() && detached.is_empty() {
+        return Ok(plan);
+    }
+
+    let mut seen_hosts: BTreeSet<&str> = BTreeSet::new();
+    let mut unique_hosts: Vec<(&str, &str)> = Vec::new();
+    for route in routes.iter().chain(detached) {
+        let (host, _) = split(route);
+        if seen_hosts.insert(host) {
+            unique_hosts.push((host, route.as_str()));
+        }
+    }
+    let resolved_hosts = run_bounded(&unique_hosts, |&(host, route)| {
+        zones.of(api, host).ok_or_else(|| {
+            format!("the token does not show the zone of {host}, so what is at the route {route} is not known. The host must be in a zone of the same Cloudflare account, and the token needs Zone: Read and Workers Routes: Edit on that zone")
+        })
+    })?;
+    let host_zones: BTreeMap<&str, (String, String)> = unique_hosts.into_iter().map(|(host, _)| host).zip(resolved_hosts).collect();
+
+    let mut seen_zone_ids: BTreeSet<String> = BTreeSet::new();
+    let mut unique_zones: Vec<(String, String)> = Vec::new();
+    for route in routes.iter().chain(detached) {
+        let (host, _) = split(route);
+        let (name, id) = &host_zones[host];
+        if seen_zone_ids.insert(id.clone()) {
+            unique_zones.push((id.clone(), name.clone()));
+        }
+    }
+    let fetched = run_bounded(&unique_zones, |(id, name)| in_zone(api, id).map_err(|why| format!("the Workers routes of the zone {name} could not be read: {why}")))?;
     // The routes of each zone, read once
-    let mut there: BTreeMap<String, Vec<Route>> = BTreeMap::new();
+    let there: BTreeMap<String, Vec<Route>> = unique_zones.into_iter().map(|(id, _)| id).zip(fetched).collect();
+
+    let mut recorded_zones: BTreeSet<String> = BTreeSet::new();
     let mut taken = Vec::new();
     for route in routes.iter().chain(detached) {
         let (host, path) = split(route);
-        let Some((name, id)) = zones.of(api, host) else {
-            return Err(format!("the token does not show the zone of {host}, so what is at the route {route} is not known. The host must be in a zone of the same Cloudflare account, and the token needs Zone: Read and Workers Routes: Edit on that zone"));
-        };
-        if !there.contains_key(&id) {
-            let read = in_zone(api, &id).map_err(|why| format!("the Workers routes of the zone {name} could not be read: {why}"))?;
-            plan.undeclared.extend(read.iter().filter(|r| r.worker.as_deref() == Some(worker) && !routes.contains(&r.pattern) && !detached.contains(&r.pattern)).map(|r| r.pattern.clone()));
-            there.insert(id.clone(), read);
+        let (_, id) = &host_zones[host];
+        let here = &there[id];
+        if recorded_zones.insert(id.clone()) {
+            plan.undeclared.extend(here.iter().filter(|r| r.worker.as_deref() == Some(worker) && !routes.contains(&r.pattern) && !detached.contains(&r.pattern)).map(|r| r.pattern.clone()));
         }
-        let here = &there[&id];
         let remove = detached.contains(route);
         match here.iter().find(|r| r.pattern == *route) {
             Some(Route { worker: Some(owner), id: route_id, .. }) if owner == worker => {
@@ -391,31 +428,47 @@ fn shares(pattern: &str, host: &str, path: &str) -> bool {
     same_host && meet(if its_path.is_empty() { "/" } else { its_path }, path)
 }
 
-/// Adds the routes of the plan and then removes the ones it gives up, one after the other: a route that takes the place of
-/// another is there before the other goes. Nothing is sent when there is nothing to change. `Err`: what failed, with what
-/// was done before it, which stays.
+/// Adds the routes of the plan and then removes the ones it gives up, in two bounded batches: every route to add is
+/// there before any route to remove goes. Nothing is sent when there is nothing to change. `Err`: what failed, with
+/// what was done before it, which stays.
 pub(crate) fn apply(api: &Api, worker: &str, plan: &Plan) -> Result<(), String> {
-    let mut done: Vec<String> = Vec::new();
-    let stopped = |why: String, done: &[String]| {
-        let all: Vec<String> = plan.add.iter().map(|(_, route)| format!("{route} added")).chain(plan.remove.iter().map(|(.., route)| format!("{route} removed"))).collect();
-        let left: Vec<String> = all[done.len()..].iter().map(|change| change.replace(" added", " (to add)").replace(" removed", " (to remove)")).collect();
+    let stopped = |why: String, done: &[String], left: &[String]| {
         format!("{why}. Done before it, and it stays: {}. Not done: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") }, left.join(", "))
     };
-    for (zone, route) in &plan.add {
+    if let Err((why, completed)) = run_bounded_outcomes(&plan.add, |(zone, route)| {
         let body = format!("{{\"pattern\":{},\"script\":{}}}", hermet_build::diag::json_string(route), hermet_build::diag::json_string(worker));
         let reply = api.call_zone("POST", &format!("/zones/{zone}/workers/routes"), Body::Json(&body));
         // The list can miss a route made a moment before (seen on 2026-12-30, right after a deploy that had stopped), and
         // then the route is refused as one that exists. It is as declared when it is this Worker's
         let there = || in_zone(api, zone).is_ok_and(|read| read.iter().any(|r| r.pattern == *route && r.worker.as_deref() == Some(worker)));
         if !reply.as_ref().is_ok_and(|r| r.codes().contains(&PATTERN_EXISTS) && there()) {
-            sent(reply).map_err(|why| stopped(format!("{route}: {why}"), &done))?;
+            sent(reply).map_err(|why| format!("{route}: {why}"))?;
         }
-        done.push(format!("{route} added"));
+        Ok(())
+    }) {
+        let done: Vec<String> = plan.add.iter().zip(&completed).filter(|(_, ok)| **ok).map(|((_, route), _)| format!("{route} added")).collect();
+        let left: Vec<String> = plan
+            .add
+            .iter()
+            .zip(&completed)
+            .filter(|(_, ok)| !**ok)
+            .map(|((_, route), _)| format!("{route} (to add)"))
+            .chain(plan.remove.iter().map(|(.., route)| format!("{route} (to remove)")))
+            .collect();
+        return Err(stopped(why, &done, &left));
     }
-    for (zone, id, route) in &plan.remove {
+    if let Err((why, completed)) = run_bounded_outcomes(&plan.remove, |(zone, id, route)| {
         let path = format!("/zones/{zone}/workers/routes/{id}");
-        remove(api, worker, &path, route).map_err(|why| stopped(format!("{route}: {why}"), &done))?;
-        done.push(format!("{route} removed"));
+        remove(api, worker, &path, route).map_err(|why| format!("{route}: {why}"))
+    }) {
+        let done: Vec<String> = plan
+            .add
+            .iter()
+            .map(|(_, route)| format!("{route} added"))
+            .chain(plan.remove.iter().zip(&completed).filter(|(_, ok)| **ok).map(|((.., route), _)| format!("{route} removed")))
+            .collect();
+        let left: Vec<String> = plan.remove.iter().zip(&completed).filter(|(_, ok)| !**ok).map(|((.., route), _)| format!("{route} (to remove)")).collect();
+        return Err(stopped(why, &done, &left));
     }
     Ok(())
 }

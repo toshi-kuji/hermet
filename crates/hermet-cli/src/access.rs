@@ -15,10 +15,15 @@
 //! Seen on Cloudflare the same day: the read of a Worker that does not exist answers 404 with 10007, and one in an
 //! account the token cannot use 403 with 10000. Tokens of limited permissions were not tried.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
+    sync::{Condvar, Mutex},
+};
 
 use crate::{
     api::{Api, Body, Reply},
+    concurrency::run_bounded,
     json::Json,
 };
 
@@ -113,42 +118,124 @@ fn verify(api: &Api) -> Token {
 
 /// What to say about the token and the zones of the domains a deploy adds, one line per zone or per domain whose zone
 /// the token does not see. Empty when it may read the Workers routes of every zone. Never a reason to stop.
+#[cfg(test)]
 pub(crate) fn zones(api: &Api, hosts: &[String]) -> Vec<String> {
+    zones_with(api, hosts, &Zones::default())
+}
+
+/// Same as [`zones`], sharing a thread-safe [`Zones`] cache with other preflight checks.
+pub(crate) fn zones_with(api: &Api, hosts: &[String], zones: &Zones) -> Vec<String> {
     const NEEDED: &str = "Adding a custom domain takes the permission Workers Routes: Edit on its zone";
-    let mut zones = Zones::default();
-    let mut checked: Vec<String> = Vec::new();
+    if hosts.is_empty() {
+        return Vec::new();
+    }
+    let mut seen_hosts: BTreeSet<&str> = BTreeSet::new();
+    let unique_hosts: Vec<&str> = hosts.iter().map(String::as_str).filter(|host| seen_hosts.insert(*host)).collect();
+    let found = run_bounded(&unique_hosts, |&host| Ok::<_, Infallible>(zones.of(api, host))).unwrap();
+    let resolved: BTreeMap<&str, Option<(String, String)>> = unique_hosts.into_iter().zip(found).collect();
+
+    let mut seen_zones: BTreeSet<String> = BTreeSet::new();
+    let mut unique_zones: Vec<(String, String)> = Vec::new();
+    for host in hosts {
+        if let Some((zone, id)) = resolved.get(host.as_str()).and_then(Option::as_ref) {
+            if seen_zones.insert(zone.clone()) {
+                unique_zones.push((zone.clone(), id.clone()));
+            }
+        }
+    }
+    let probed = run_bounded(&unique_zones, |(zone, id)| {
+        let line = match api.call_root(&format!("/zones/{id}/workers/routes")) {
+            Ok(reply) if reply.ok() => None,
+            Ok(reply) if refused(&reply) => Some(format!("the token cannot read the Workers routes of the zone {zone}, so the step \"custom domains\" may fail. {NEEDED}")),
+            _ => Some(format!("whether the token may add a domain in the zone {zone} could not be read. {NEEDED}")),
+        };
+        Ok::<_, Infallible>(line)
+    })
+    .unwrap();
+    let warnings: BTreeMap<String, Option<String>> = unique_zones.into_iter().map(|(zone, _)| zone).zip(probed).collect();
+
+    let mut checked: BTreeSet<String> = BTreeSet::new();
     let mut lines = Vec::new();
     for host in hosts {
-        let Some((zone, id)) = zones.of(api, host) else {
+        let Some((zone, _)) = resolved.get(host.as_str()).and_then(Option::as_ref) else {
             lines.push(format!("the token does not show the zone of {host}, so whether it may add this domain is not known. {NEEDED}"));
             continue;
         };
-        if checked.contains(&zone) {
-            continue;
+        if checked.insert(zone.clone()) {
+            if let Some(Some(line)) = warnings.get(zone) {
+                lines.push(line.clone());
+            }
         }
-        match api.call_root(&format!("/zones/{id}/workers/routes")) {
-            Ok(reply) if reply.ok() => {}
-            Ok(reply) if refused(&reply) => lines.push(format!("the token cannot read the Workers routes of the zone {zone}, so the step \"custom domains\" may fail. {NEEDED}")),
-            _ => lines.push(format!("whether the token may add a domain in the zone {zone} could not be read. {NEEDED}")),
-        }
-        checked.push(zone);
     }
     lines
 }
 
-/// The zones asked for by name, each once.
+enum ZoneEntry {
+    InFlight,
+    Ready(Option<String>),
+}
+
+/// Cleans up an [`ZoneEntry::InFlight`] marker if a lookup panics, so waiting threads never hang.
+struct InFlightGuard<'a> {
+    zones: &'a Zones,
+    name: Option<String>,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take() {
+            let mut entries = self.zones.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(entries.get(&name), Some(ZoneEntry::InFlight)) {
+                entries.remove(&name);
+            }
+            drop(entries);
+            self.zones.ready.notify_all();
+        }
+    }
+}
+
+/// The zones asked for by name, each once across concurrent threads.
 #[derive(Default)]
-pub(crate) struct Zones(BTreeMap<String, Option<String>>);
+pub(crate) struct Zones {
+    entries: Mutex<BTreeMap<String, ZoneEntry>>,
+    ready: Condvar,
+}
 
 impl Zones {
     /// The name and the ID of the zone `host` is in, if the token shows it: the zone of a.b.example.com is that name or
     /// one of its parents, the longest first; a last label is no zone.
-    pub(crate) fn of(&mut self, api: &Api, host: &str) -> Option<(String, String)> {
+    pub(crate) fn of(&self, api: &Api, host: &str) -> Option<(String, String)> {
         let labels: Vec<&str> = host.split('.').collect();
         (0..labels.len().saturating_sub(1)).map(|i| labels[i..].join(".")).find_map(|name| {
-            let id = self.0.entry(name.clone()).or_insert_with(|| zone_id(api, &name)).clone()?;
+            let id = self.lookup(api, &name)?;
             Some((name, id))
         })
+    }
+
+    fn lookup(&self, api: &Api, name: &str) -> Option<String> {
+        {
+            let mut entries = self.entries.lock().unwrap();
+            loop {
+                match entries.get(name) {
+                    Some(ZoneEntry::Ready(id)) => return id.clone(),
+                    Some(ZoneEntry::InFlight) => {
+                        entries = self.ready.wait(entries).unwrap();
+                    }
+                    None => {
+                        entries.insert(name.to_string(), ZoneEntry::InFlight);
+                        break;
+                    }
+                }
+            }
+        }
+        let mut guard = InFlightGuard { zones: self, name: Some(name.to_string()) };
+        let id = zone_id(api, name);
+        let mut entries = self.entries.lock().unwrap();
+        guard.name = None;
+        entries.insert(name.to_string(), ZoneEntry::Ready(id.clone()));
+        drop(entries);
+        self.ready.notify_all();
+        id
     }
 }
 
