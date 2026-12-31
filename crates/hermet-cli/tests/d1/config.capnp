@@ -1,4 +1,5 @@
 # For run.sh: worker.js with its D1 binding served by src/dev/d1.js (copied next to this file), as hermet dev wires it.
+# The socket "files" is for files.mjs: what the hermet CLI asks of the same Durable Object.
 using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
@@ -9,5 +10,8 @@ const config :Workerd.Config = (
       bindings = [(name = "DATABASE", durableObjectNamespace = "Database")])),
     (name = "state", disk = (path = "state", writable = true)),
   ],
-  sockets = [(name = "http", address = "127.0.0.1:8792", http = (), service = "site")],
+  sockets = [
+    (name = "http", address = "127.0.0.1:8792", http = (), service = "site"),
+    (name = "files", address = "127.0.0.1:8791", http = (), service = "d1-DB"),
+  ],
 );

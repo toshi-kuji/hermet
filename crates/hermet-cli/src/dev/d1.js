@@ -8,7 +8,59 @@ import { DurableObject } from "cloudflare:workers";
 // What Wrangler's local D1 says for SQL with no statement in it (workerd's SQLite words it differently)
 const NOTHING = "No SQL statements detected.";
 
+// The most bytes of one statement, as on D1. workerd's SQLite applies it to the text of each sql.exec() call
+const STATEMENT_MAX = 100_000;
+
+// The statements of an SQL file, each with its ";" and without the comments between them. A ";" in a string, a quoted name, a
+// comment or a trigger's body does not end one. A trigger ends at "; END ;", the rule of SQLite's sqlite3_complete().
+function statements(text) {
+  const found = [];
+  let start = 0; // the statement's first token
+  let end = 0; // the end of its latest token
+  let words = []; // the first tokens of the statement: enough to know CREATE TRIGGER
+  let last = ["", ""]; // its latest two tokens
+  const isTrigger = () => /^(EXPLAIN (QUERY PLAN )?)?CREATE (TEMP |TEMPORARY )?TRIGGER\b/.test(words.join(" "));
+  const after = (mark, from) => { const at = text.indexOf(mark, from); return at < 0 ? text.length : at + mark.length; };
+  const word = /[\w$\u0080-\uffff]+/y;
+  for (let at = 0; at < text.length; ) {
+    const c = text[at];
+    if (" \t\n\f\r\ufeff".includes(c)) { at += 1; continue; }
+    if (text.startsWith("--", at)) { at = after("\n", at); continue; }
+    if (text.startsWith("/*", at)) { at = after("*/", at + 2); continue; }
+    if (words.length === 0) start = at;
+    let token = c;
+    word.lastIndex = at;
+    if (c === "'" || c === '"' || c === "`") at = after(c, at + 1);
+    else if (c === "[") at = after("]", at);
+    else if (word.test(text)) { token = text.slice(at, word.lastIndex).toUpperCase(); at = word.lastIndex; }
+    else at += 1;
+    if (token === ";" && (!isTrigger() || (last[0] === ";" && last[1] === "END"))) {
+      if (words.length > 0) found.push(text.slice(start, at));
+      words = [];
+      last = ["", ""];
+      continue;
+    }
+    if (words.length < 6) words.push(token);
+    last = [last[1], token];
+    end = at;
+  }
+  if (words.length > 0) found.push(text.slice(start, end));
+  return found;
+}
+
 export class Database extends DurableObject {
+  // Runs an SQL file, one statement at a time: the limit is on a statement, not on the file. Call it in a transaction.
+  runFile(text) {
+    const found = statements(text);
+    // No statement at all: SQLite's own answer
+    for (const sql of found.length > 0 ? found : [text]) {
+      const bytes = new TextEncoder().encode(sql).length;
+      if (bytes > STATEMENT_MAX) throw new Error(`statement too long: a statement of ${bytes} bytes is over D1's limit of ${STATEMENT_MAX} bytes for one statement: ${sql.slice(0, 60)}...`);
+      // Read every row: a statement that gives rows runs only as far as they are read, and an error can come at a later one
+      for (const _row of this.ctx.storage.sql.exec(sql).raw()) { /* not used */ }
+    }
+  }
+
   run(query, format) {
     const sql = this.ctx.storage.sql;
     const before = sql.exec("SELECT total_changes() AS n").one().n;
@@ -36,7 +88,7 @@ export class Database extends DurableObject {
       if (url.pathname === "/apply") {
         const { sql, record } = await request.json();
         this.ctx.storage.transactionSync(() => {
-          this.ctx.storage.sql.exec(sql);
+          this.runFile(sql);
           this.ctx.storage.sql.exec(record.sql, ...record.params);
         });
         return Response.json({ success: true });
@@ -46,7 +98,7 @@ export class Database extends DurableObject {
         const before = sql.exec("SELECT total_changes() AS n").one().n;
         const text = await request.text();
         this.ctx.storage.transactionSync(() => {
-          sql.exec(text);
+          this.runFile(text);
         });
         return Response.json({ success: true, changes: sql.exec("SELECT total_changes() AS n").one().n - before });
       }

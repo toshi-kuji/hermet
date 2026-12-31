@@ -841,7 +841,8 @@ jobs:
       - name: hermet dev's R2 stand-in, as Wrangler's local R2 answered (crates/hermet-cli/tests/r2/run.sh)
         run: bash crates/hermet-cli/tests/r2/run.sh
       # The same for the D1 and KV stand-ins (src/dev/d1.js, kv.js): the calls of a Worker on each binding (the value
-      # types, the limits, the refusals and their words) against what Wrangler 4.177.0's local D1 and KV gave. No Wrangler here
+      # types, the limits, the refusals and their words) against what Wrangler 4.177.0's local D1 and KV gave. No Wrangler here.
+      # d1/run.sh then runs SQL files over the limit of one statement (files.mjs)
       - name: hermet dev's D1 stand-in, as Wrangler's local D1 answered (crates/hermet-cli/tests/d1/run.sh)
         run: bash crates/hermet-cli/tests/d1/run.sh
       - name: hermet dev's KV stand-in, as Wrangler's local KV answered (crates/hermet-cli/tests/kv/run.sh)
