@@ -4,7 +4,7 @@
 // and "record" do not build: the test builds them without the routes too.
 use hermet_config::*;
 
-/// The sessions of the members' route (tests/members.py). Only Hermet reads and writes it
+/// The sessions of the members' route (tests/members.mjs). Only Hermet reads and writes it
 pub const SESSIONS: Kv = Kv::binding("SESSIONS");
 /// The brake of the routes under /limited/: 3 a minute
 pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");

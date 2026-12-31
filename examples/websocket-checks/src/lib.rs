@@ -6,7 +6,7 @@
 //! the record of each user's revocations (`Worker::revocation_record`). `tests/modes.mjs` builds each and looks at
 //! what the build says and what the Worker exports; `tests/record.mjs` revokes users where the Worker has the record
 //! (with the routes and without them) and where it has none, and looks at the marker in the session store; `tests/rooms.mjs` connects to the rooms of the first two routes below, on
-//! `hermet dev`; `tests/members.py` logs in and connects to the route for members, and ends the session, revokes the
+//! `hermet dev`; `tests/members.mjs` logs in and connects to the route for members, and ends the session, revokes the
 //! user and takes the user out of a room while connected; `tests/logout.cjs` opens the logout form's two pages in a
 //! browser.
 //!

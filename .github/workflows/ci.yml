@@ -525,7 +525,7 @@ jobs:
       - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.mjs)
         working-directory: examples/websocket-checks
         run: node tests/rooms.mjs
-      # Members on a route, in the same test site: tests/members.py logs in through the site's APIs and connects with
+      # Members on a route, in the same test site: tests/members.mjs logs in through the site's APIs and connects with
       # the same client. Who a route with only_for lets in, and a limit on handshakes and on a GET API; what a callback reads of the
       # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
       # connections they cover and no others, with the Close code of each; a session's expiry; the answers Complete,
@@ -533,9 +533,9 @@ jobs:
       # hermet's `test-faults` feature for that); the rooms a session left (two tabs in one room, a reconnect, closes
       # that were interrupted, a connection accepted while the others closed): each room that can still hold a
       # connection is told before Complete, and no other; a mode whose routes are stopped
-      - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
+      - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.mjs)
         working-directory: examples/websocket-checks
-        run: python3 tests/members.py
+        run: node tests/members.mjs
       # The revocation of a user and the record that orders it, in the same test site: tests/record.mjs revokes users
       # in a mode with the routes and in one that has the record alone (Worker::revocation_record), and looks at the
       # marker in the local session KV. Two revocations that overlap leave the later time, also when the earlier

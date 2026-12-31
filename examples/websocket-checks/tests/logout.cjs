@@ -3,7 +3,7 @@
 // Usage (in examples/websocket-checks, after hermet build --mode default, with hermet dev running on that build):
 //   node tests/logout.cjs http://127.0.0.1:8805
 //
-// tests/members.py reads the form's answers (303, where to, the cookie). Here a browser follows them:
+// tests/members.mjs reads the form's answers (303, where to, the cookie). Here a browser follows them:
 //  1. A logout whose marker cannot be written (hermet's test-faults): the browser is on the site's page that says the
 //     logout could not be confirmed, the cookie is kept, and the session is still accepted. The button on that page
 //     sends the logout again: the browser is on the top page, the cookie is gone, and the session is not accepted
