@@ -1,9 +1,9 @@
 // Shared keyboard skip-link regression checks for example apps, in Chromium against hermet dev.
 // Usage:
-//   node scripts/check-skip-links.cjs [--dark] <base URL> <route> [<route> ...]
+//   node scripts/check-skip-links.mjs [--dark] <base URL> <route> [<route> ...]
 // Example (from examples/shop after hermet build):
-//   sh ../../scripts/with-hermet-dev.sh 8788 /products default node ../../scripts/check-skip-links.cjs http://127.0.0.1:8788 /products /products/1 /about /login /cart
-const { chromium } = require("playwright");
+//   sh ../../scripts/with-hermet-dev.sh 8788 /products default node ../../scripts/check-skip-links.mjs http://127.0.0.1:8788 /products /products/1 /about /login /cart
+import { chromium } from "./playwright.mjs";
 
 const args = process.argv.slice(2);
 let schemes = ["light"];
@@ -19,7 +19,7 @@ while (args[0] && args[0].startsWith("--")) {
 
 const [base, ...routes] = args;
 if (!base || routes.length === 0) {
-  console.error("usage: node scripts/check-skip-links.cjs [--dark] <base URL> <route> [<route> ...]");
+  console.error("usage: node scripts/check-skip-links.mjs [--dark] <base URL> <route> [<route> ...]");
   process.exit(2);
 }
 

@@ -1,6 +1,6 @@
 //! Tests the trusted-HTML check (D29) with randomly generated HTML.
 //! Checks that it never panics or hangs, and writes the accepted inputs to `HERMET_TRUSTED_OUT`.
-//! `tests/trusted_browser.cjs` loads them in Chromium and compares the structure the check expects with the browser's.
+//! `tests/trusted_browser.mjs` loads them in Chromium and compares the structure the check expects with the browser's.
 
 use hermet_syntax::{check_trusted_html, validate_trusted_html};
 

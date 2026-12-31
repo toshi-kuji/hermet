@@ -4,7 +4,7 @@ members = ["crates/*", "examples/shop", "examples/law", "examples/guide", "examp
 # Plain `cargo test` / `cargo build` cover only crates. The examples are Workers-only, so worker-build builds them
 default-members = ["crates/*"]
 # crates/hermet-cli is a separate workspace. If the CLI's local-only dependencies (HTTP and TLS) shared this Cargo.lock,
-# Cargo would unify their features across every user, and they would leak into the check of crates that go into the site's Wasm (scripts/check-deps.cjs)
+# Cargo would unify their features across every user, and they would leak into the check of crates that go into the site's Wasm (scripts/check-deps.mjs)
 exclude = ["crates/hermet-cli"]
 
 [workspace.dependencies]

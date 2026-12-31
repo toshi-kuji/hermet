@@ -6,11 +6,11 @@
 //     The baseline is a small project in a temporary directory that depends only on worker, resolved with the same Cargo.lock so the versions match.
 //     Counting worker's dependencies inside the same workspace does not work: Cargo unifies features across every user,
 //     so crates Hermet adds through features would show up on worker's side too (confirmed on 2026-11-18)
-// Usage: node scripts/check-deps.cjs (reads cargo metadata)
-const { execFileSync } = require("child_process");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
+// Usage: node scripts/check-deps.mjs (reads cargo metadata)
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 // For each Hermet crate, the external crates it may use directly
 const ALLOWED = {
@@ -40,7 +40,7 @@ const ALLOWED = {
 const SEPARATE = ["hermet-cli"];
 const ROOT = "worker";
 
-const root = path.join(__dirname, "..");
+const root = path.join(import.meta.dirname, "..");
 const metadata = (dir, locked) =>
   JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", ...(locked ? ["--locked"] : []), "--filter-platform", "wasm32-unknown-unknown"], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 }));
 

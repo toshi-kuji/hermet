@@ -21,15 +21,15 @@
 // SW_JS=<path> runs the same deploys with another sw.js (an earlier one, to compare what it stored and downloaded);
 // the checks then report what differs and the test fails.
 //
-// Usage: node crates/hermet-build/tests/sw_headers_browser.cjs   (Playwright's Chromium; NODE_PATH names where it is)
-const crypto = require("crypto");
-const fs = require("fs");
-const http = require("http");
-const path = require("path");
-const { chromium } = require("playwright");
+// Usage: node crates/hermet-build/tests/sw_headers_browser.mjs   (Playwright's Chromium; NODE_PATH names where it is)
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { chromium } from "../../../scripts/playwright.mjs";
 
-const TEMPLATE = fs.readFileSync(process.env.SW_JS || path.join(__dirname, "../src/service_worker/sw.js"), "utf8");
-const REGISTER = fs.readFileSync(path.join(__dirname, "../src/service_worker/register.js"), "utf8").trim().replace("__HERMET_SW_SCOPE__", '"/"');
+const TEMPLATE = fs.readFileSync(process.env.SW_JS || path.join(import.meta.dirname, "../src/service_worker/sw.js"), "utf8");
+const REGISTER = fs.readFileSync(path.join(import.meta.dirname, "../src/service_worker/register.js"), "utf8").trim().replace("__HERMET_SW_SCOPE__", '"/"');
 const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
 const H1 = { "x-headers": "one", "x-removed": "yes", "cross-origin-resource-policy": "same-origin" };

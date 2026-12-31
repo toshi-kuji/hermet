@@ -11,13 +11,13 @@
 // Before 2026-12-06 the policy was created inside the load listener, and only with navigator.serviceWorker: the module
 // got the name, and Hermet's createPolicy then threw.
 //
-// Usage: node crates/hermet-build/tests/sw_policy_browser.cjs   (Playwright's Chromium; NODE_PATH names where it is)
-const fs = require("fs");
-const http = require("http");
-const path = require("path");
-const { chromium } = require("playwright");
+// Usage: node crates/hermet-build/tests/sw_policy_browser.mjs   (Playwright's Chromium; NODE_PATH names where it is)
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { chromium } from "../../../scripts/playwright.mjs";
 
-const script = fs.readFileSync(path.join(__dirname, "../src/service_worker/register.js"), "utf8").trim().replace("__HERMET_SW_SCOPE__", '"/"');
+const script = fs.readFileSync(path.join(import.meta.dirname, "../src/service_worker/register.js"), "utf8").trim().replace("__HERMET_SW_SCOPE__", '"/"');
 // What the module does stands for a script written so that the build's search for the API's names does not see them
 const MODULE = `
   const tt = window["trusted" + "Types"];

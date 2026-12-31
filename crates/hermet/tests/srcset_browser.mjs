@@ -3,12 +3,13 @@
 // for no other candidate.
 //
 // Usage: HERMET_SRCSET_OUT=/path/cases.json cargo test -p hermet --test srcset
-//        node crates/hermet/tests/srcset_browser.cjs /path/cases.json
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
+//        node crates/hermet/tests/srcset_browser.mjs /path/cases.json
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import * as playwright from "../../../scripts/playwright.mjs";
 const browserName = process.env.HERMET_BROWSER || "chromium";
 if (!["chromium", "webkit", "firefox"].includes(browserName)) { console.error(`HERMET_BROWSER must be chromium, webkit, or firefox: ${browserName}`); process.exit(2); }
-const browserType = require("playwright")[browserName];
+const browserType = playwright[browserName];
 
 const cases = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const ORIGIN = "https://srcset.example";

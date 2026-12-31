@@ -1,11 +1,11 @@
 // Unit tests for Service Worker cache reuse (src/service_worker/sw.js) in Node.js.
-// Usage: node crates/hermet-build/tests/sw_reuse.cjs
+// Usage: node crates/hermet-build/tests/sw_reuse.mjs
 //
 // Executes the real sw.js template inside a vm context with mocked Cache Storage, fetch, and crypto.subtle.digest
 // to verify:
 // Every fetch of an installation downloads in full (cache: "reload"): the browser's HTTP cache can hold the same URL
 // and bytes with the headers of an earlier deploy, and a 304 cannot take a header away (Issue #292;
-// sw_headers_browser.cjs checks this in Chromium).
+// sw_headers_browser.mjs checks this in Chromium).
 //
 //  1. First deploy fetches all entries and writes COMPLETE with hermet-sw-headers.
 //  2. Second deploy with 1 changed page, 1 changed HASHED asset, and 1 changed FIXED asset performs O(changed)
@@ -32,13 +32,13 @@
 //     version, a deploy that changes no page reuses every page, and a deploy that changes one page fetches all of
 //     them; going back to a version each fetches every page. A page answered with another version than the one
 //     expected is not stored.
-const assert = require("assert");
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
-const vm = require("vm");
+import assert from "node:assert";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
 
-const TEMPLATE = fs.readFileSync(path.join(__dirname, "../src/service_worker/sw.js"), "utf8");
+const TEMPLATE = fs.readFileSync(path.join(import.meta.dirname, "../src/service_worker/sw.js"), "utf8");
 const ORIGIN = "https://example.test";
 
 function sha256Hex(text) {

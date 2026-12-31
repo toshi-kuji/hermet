@@ -1,6 +1,6 @@
 //! `srcset` in a template (#242): the URL of each candidate is a `SrcsetUrl`, and its descriptor is text.
 //!
-//! With `HERMET_SRCSET_OUT=/path/cases.json`, the HTML is also written for `tests/srcset_browser.cjs`, which checks the
+//! With `HERMET_SRCSET_OUT=/path/cases.json`, the HTML is also written for `tests/srcset_browser.mjs`, which checks the
 //! candidate a browser chooses.
 
 use hermet::{SrcsetUrl, Template, Url};
