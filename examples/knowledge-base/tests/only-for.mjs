@@ -8,7 +8,7 @@
 // decided before the body and the query are looked at; HEAD on the GET API follows GET; another site gets 403 first.
 // The POST API at logged_in(…) lets in any logged-in user, in the same order of checks.
 // The GET APIs that answer a text and a file: the same statuses in the same order, for a part of the file
-// (Range) and for HEAD too, and never cached. (Their limit is in examples/websocket-checks/tests/members.py.) A handler that
+// (Range) and for HEAD too, and never cached. (Their limit is in examples/websocket-checks/tests/members.mjs.) A handler that
 // returns None: null with 200 for JSON, 404 for a text and a file.
 // Also in this build: an API whose handler returns Reject::Invalid (a form's answer, with a page) answers a bare 422.
 import assert from "node:assert/strict";
