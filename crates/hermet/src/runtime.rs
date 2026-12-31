@@ -7500,6 +7500,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not loa
 
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
+        let generated = crate::with_named_files(generated);
         crate::set_head(generated.head);
         let fixed_files = if generated.fixed_files.is_empty() {
             Vec::new()

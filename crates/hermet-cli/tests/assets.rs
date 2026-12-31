@@ -138,9 +138,17 @@ fn only_what_the_site_names_is_published() {
     let page = "        .page(\n            Page::at(\"/\", home::load)";
     assert_eq!(manifest.matches(page).count(), 1, "{manifest}");
     let now = "        .page(Page::at(\"/now\", home::now).layout(layout(\"now\")).cache(hermet::Cache::Ttl(60)).keep_across_deploys(1))\n";
+    // The generated values in a static of the site's own, which takes a constant (the second review of #735)
+    let (new, kept) = (
+        "App::new(hermet::generated!())",
+        "static SITE: &hermet::Generated = hermet::generated!();\n    App::new(SITE)",
+    );
+    assert_eq!(manifest.matches(new).count(), 1, "{manifest}");
     put(
         "src/manifest.rs",
-        &manifest.replace(page, &format!("{now}{page}")),
+        &manifest
+            .replace(page, &format!("{now}{page}"))
+            .replace(new, kept),
     );
     put("src/pages/home.rs", HOME);
     put(

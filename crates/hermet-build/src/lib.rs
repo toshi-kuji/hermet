@@ -2419,7 +2419,7 @@ fn try_generate_parts_into(
         page_styles.join(", "),
     );
     let assets = if assets::in_use(root) {
-        assets::section(&statics, csp.len(), serves, &html_key)
+        assets::section(&statics, &csp, serves, &html_key)
     } else {
         String::new()
     };

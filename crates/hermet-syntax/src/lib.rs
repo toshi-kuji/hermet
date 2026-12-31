@@ -4130,7 +4130,8 @@ pub const PUBLIC_FILES_SECTION: &str = "hermet_public_files";
 /// - `rust <rel>\t<url>`: written by each `hermet::asset_url!` where it is expanded, so the compiler decides which there
 ///   are (an alias, `cfg`, a call from another macro). One in a function that is never called is there too
 /// - `css <rel>\t<url>`: a `url(…)` of the site's CSS, from the build script (`hermet::generated!()` writes it)
-/// - `policy <bytes>`: the length of the Content-Security-Policy the build script wrote, before the references were known
+/// - `policy <bytes> <images> <fonts>`: the length of the Content-Security-Policy the build script wrote, before the
+///   references were known, and the bytes that images and fonts add to it ([`csp_with_files`])
 /// - `serves`: the configuration serves the public directory
 /// - `key <html_key>`: the value the build script gave `Generated::html_key`, before the references were known
 ///

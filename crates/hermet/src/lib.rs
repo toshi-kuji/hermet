@@ -139,7 +139,8 @@ pub use queue::{MessageOf, QueueSender};
 pub struct Generated {
     /// The `<script>` placed at `{hermet:head}`
     pub head: &'static str,
-    /// A Content-Security-Policy built from hashes only (plan chapter 11)
+    /// A Content-Security-Policy built from hashes only (plan chapter 11). The policy the site sends also allows the images and
+    /// the fonts that `asset_url!` names, which are known once the site is compiled: [`App::new`] adds them
     pub csp: &'static str,
     /// External origins a form submission may redirect to (`form_redirects` in Cargo.toml). The same normalized list as the CSP `form-action`
     pub form_redirects: &'static [&'static str],
@@ -232,11 +233,10 @@ pub fn set_head(head: &'static str) {
 }
 
 /// What the build decided, with the policy the site's `asset_url!` ask for. Which files they name is known once the site is
-/// compiled, after the policy was written: the build writes the answer into the Wasm
+/// compiled, after the policy was written: the build writes the answer into the Wasm, and `App::new` reads it here
 /// ([`hermet_syntax::ASSETS_POLICY_MARK`]). On the build machine the policy is the written one, and static generation adds
-/// the same to the headers of the generated pages. Not an API.
-#[doc(hidden)]
-pub fn __generated(generated: &'static Generated) -> &'static Generated {
+/// the same to the headers of the generated pages.
+pub(crate) fn with_named_files(generated: &'static Generated) -> &'static Generated {
     #[cfg(not(target_arch = "wasm32"))]
     return generated;
     #[cfg(target_arch = "wasm32")]
@@ -252,7 +252,10 @@ pub fn __generated(generated: &'static Generated) -> &'static Generated {
             text[MARK.len() + 1] = b' ';
             text
         };
-        static WITH_FILES: OnceLock<Generated> = OnceLock::new();
+        thread_local! {
+            // One for each `Generated`, however often the site makes its `App`
+            static WITH_FILES: std::cell::RefCell<Vec<(&'static Generated, &'static Generated)>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
         // SAFETY: a reference to a static is valid to read. Volatile, so that the compiler does not take the digits it sees
         // for the ones that will be there
         let kinds = unsafe { std::ptr::read_volatile(&KINDS) };
@@ -260,9 +263,16 @@ pub fn __generated(generated: &'static Generated) -> &'static Generated {
         if !images && !fonts {
             return generated;
         }
-        WITH_FILES.get_or_init(|| Generated {
-            csp: hermet_syntax::csp_with_files(generated.csp, images, fonts).leak(),
-            ..*generated
+        WITH_FILES.with_borrow_mut(|made| {
+            if let Some((_, with)) = made.iter().find(|(from, _)| std::ptr::eq(*from, generated)) {
+                return *with;
+            }
+            let with: &'static Generated = Box::leak(Box::new(Generated {
+                csp: hermet_syntax::csp_with_files(generated.csp, images, fonts).leak(),
+                ..*generated
+            }));
+            made.push((generated, with));
+            with
         })
     }
 }
@@ -313,7 +323,7 @@ macro_rules! generated {
             static NAMED: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets")).len()] = *include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets"));
         };
         static GENERATED: $crate::Generated = include!(concat!(env!("OUT_DIR"), "/hermet_gen.rs"));
-        $crate::__generated(&GENERATED)
+        &GENERATED
     }};
 }
 

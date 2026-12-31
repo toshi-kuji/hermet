@@ -188,12 +188,19 @@ impl Kinds {
 
 /// What the build script writes for `hermet::generated!()` to put into the section: the files the CSS names, the
 /// length of the policy, whether the public directory is served, and the key. Empty on a site that does not use `assets/`.
-pub(crate) fn section(css: &[StaticFile], policy: usize, serves: bool, key: &str) -> String {
+pub(crate) fn section(css: &[StaticFile], policy: &str, serves: bool, key: &str) -> String {
     let mut text: String = css
         .iter()
         .map(|f| format!("css {}\t{}\n", f.rel, f.url))
         .collect();
-    text.push_str(&format!("policy {policy}\n"));
+    let more =
+        |images, fonts| hermet_syntax::csp_with_files(policy, images, fonts).len() - policy.len();
+    text.push_str(&format!(
+        "policy {} {} {}\n",
+        policy.len(),
+        more(true, false),
+        more(false, true)
+    ));
     if serves {
         text.push_str("serves\n");
     }
@@ -208,8 +215,8 @@ struct Named {
     rust: BTreeSet<(String, String)>,
     /// The same, from the CSS
     css: BTreeSet<(String, String)>,
-    /// The length of the policy the build script wrote
-    policy: usize,
+    /// The length of the policy the build script wrote, and what images and fonts add to it
+    policy: [usize; 3],
     serves: bool,
     key: Option<String>,
 }
@@ -228,7 +235,12 @@ impl Named {
                 Some(("css", rest)) => file(rest).map(|f| {
                     self.css.insert(f);
                 }),
-                Some(("policy", bytes)) => bytes.parse().ok().map(|n| self.policy = n),
+                Some(("policy", bytes)) => bytes
+                    .split(' ')
+                    .map(|n| n.parse().ok())
+                    .collect::<Option<Vec<usize>>>()
+                    .and_then(|all| all.try_into().ok())
+                    .map(|all| self.policy = all),
                 None if line == "serves" => {
                     self.serves = true;
                     Some(())
@@ -373,16 +385,9 @@ fn publish_from(root: &Path, wasm: &[std::path::PathBuf]) -> Result<Named, Strin
     }
     // The build script checked its own policy (check_csp_size). Here the files of asset_url! are added to it
     let kinds = Kinds::of(named.rust.iter().map(|(rel, _)| rel));
-    let css = Kinds::of(named.css.iter().map(|(rel, _)| rel));
-    let length = named.policy
-        + [
-            (kinds.images && !css.images, "; img-src 'self'"),
-            (kinds.fonts && !css.fonts, "; font-src 'self'"),
-        ]
-        .iter()
-        .filter(|(added, _)| *added)
-        .map(|(_, text)| text.len())
-        .sum::<usize>();
+    let [written, images, fonts] = named.policy;
+    let length =
+        written + if kinds.images { images } else { 0 } + if kinds.fonts { fonts } else { 0 };
     if length > hermet_syntax::CSP_LIMIT {
         return Err(format!("the CSP header is {length} bytes with the files of {ASSETS_DIR}/ that asset_url! names, over the limit of {} bytes. Merge <style> elements to reduce the number of hashes", hermet_syntax::CSP_LIMIT));
     }
@@ -695,7 +700,7 @@ mod tests {
             self.data().split("html_key: \"").nth(1).unwrap()[..32].to_string()
         }
 
-        /// The policy the Worker sends: `Generated::csp`, with what `hermet::__generated` reads in the data.
+        /// The policy the Worker sends: `Generated::csp`, with what `hermet::App::new` reads in the data.
         fn policy(&self) -> String {
             let data = self.data();
             let csp = data.split("csp: \"").nth(1).unwrap();
@@ -785,7 +790,7 @@ mod tests {
                     ),
                     (
                         hermet_syntax::ASSETS_SECTION,
-                        section(&[], 100, true, &"0".repeat(32)).as_bytes(),
+                        section(&[], "", true, &"0".repeat(32)).as_bytes(),
                     ),
                 ],
                 &data(""),
@@ -951,7 +956,7 @@ mod tests {
     fn the_policy_has_to_hold_the_named_files() {
         let site = Folder::new("limit");
         site.put("assets/a.png", "a");
-        let publish = |policy: usize, data: &str| {
+        let publish = |policy: &str, data: &str| {
             fs::create_dir_all(site.0.join("build")).unwrap();
             fs::write(site.0.join("build/index.js"), "").unwrap();
             fs::write(
@@ -971,11 +976,16 @@ mod tests {
             site.publish()
         };
         let most = hermet_syntax::CSP_LIMIT - "; img-src 'self'".len();
-        publish(most, &data("")).unwrap();
-        assert!(publish(most + 1, &data(""))
+        let policy = |length: usize, end: &str| "x".repeat(length - end.len()) + end;
+        publish(&policy(most, ""), &data("")).unwrap();
+        // The images of public/ are in the written policy, so nothing is added to it (the second review of #735)
+        for length in [most + 1, hermet_syntax::CSP_LIMIT] {
+            publish(&policy(length, "; img-src 'self'"), &data("")).unwrap();
+        }
+        assert!(publish(&policy(most + 1, ""), &data(""))
             .unwrap_err()
             .contains("over the limit"));
-        assert!(publish(most, "")
+        assert!(publish(&policy(most, ""), "")
             .unwrap_err()
             .contains("the same version of hermet and hermet-build"));
     }
