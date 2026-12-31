@@ -244,6 +244,10 @@ jobs:
           node-version: 26
       - name: The generated guide on hermet dev (tests/dev.mjs)
         run: sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.mjs http://127.0.0.1:8786
+      # The same pages under a base path (Config::base_path; Issue #625), with the parts this sample's render program adds
+      # itself: the registration of its Service Worker, its manifest and its icons
+      - name: The guide under a base path (scripts/check-base-path.mjs)
+        run: node ../../scripts/check-base-path.mjs /guide
 
   samples:
     name: Samples in a running Worker, on hermet dev (shop, law, the forms, the knowledge base, languages; macro and build checks)
@@ -804,6 +808,16 @@ jobs:
       - name: Pages from a folder of Markdown (examples/markdown/tests/markdown.mjs)
         working-directory: examples/markdown
         run: node tests/markdown.mjs
+      # The same pages under a base path (Config::base_path; Issue #625): scripts/check-base-path.mjs builds a sample at the
+      # root and under the path, and compares every page. Every link and image has the base path exactly once, those of
+      # a page function with body_with_images too, and so does a part a render package of its own makes before it writes
+      # the first page (examples/search). Each base path is also a path of the sample's own pages
+      - name: Markdown - the same pages under a base path (scripts/check-base-path.mjs)
+        working-directory: examples/markdown
+        run: node ../../scripts/check-base-path.mjs /docs
+      - name: Search - the pages of a render package of its own under a base path (scripts/check-base-path.mjs)
+        working-directory: examples/search
+        run: node ../../scripts/check-base-path.mjs /notes
       # A page generated at build time is not in the Worker (Page::prerender_each on wasm32 keeps neither its load nor its list
       # of URLs; Page::prerender, which has no list, keeps no load). Each page's text is in the generated HTML, and must
       # not be in the Wasm of the same build: the note (prerender_each), the about page (prerender), the page in a

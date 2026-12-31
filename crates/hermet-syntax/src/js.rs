@@ -340,9 +340,13 @@ pub fn raw_fetches(src: &str) -> Vec<(usize, String)> {
         if &src[start..end] != "fetch" {
             return;
         }
+        // The name can be the last thing in the file (`export default fetch`)
         let open = skip_blank(b, end);
+        if b.get(open) != Some(&b'(') {
+            return;
+        }
         let quote = skip_blank(b, open + 1);
-        if b.get(open) != Some(&b'(') || !matches!(b.get(quote), Some(b'"' | b'\'' | b'`')) {
+        if !matches!(b.get(quote), Some(b'"' | b'\'' | b'`')) {
             return;
         }
         let url = &src[quote + 1..];
@@ -710,6 +714,30 @@ mod tests {
         ] {
             assert!(raw_fetches(no).is_empty(), "{no}");
         }
+    }
+
+    /// A file can end at any place, and its last word can be the one that is looked for
+    #[test]
+    fn a_file_that_ends_anywhere_is_read() {
+        for no in [
+            "const send = fetch",
+            "export default fetch",
+            "export default fetch\n",
+            "fetch(",
+            "fetch /* a",
+        ] {
+            assert!(raw_fetches(no).is_empty(), "{no}");
+        }
+        let all = "import a from \"/a\";\nfetch /* b */ ( `/c${ hermet . siteUrl (\"/d\") }` ); // e\nx = /f/g; y = hermet\n.siteUrl";
+        for (end, _) in all.char_indices() {
+            raw_fetches(&all[..end]);
+            let _ = with_site_url(&all[..end], "/blog");
+            static_imports(&all[..end]);
+        }
+        assert_eq!(
+            with_site_url("export default hermet.siteUrl", "/blog").map(|js| js.contains("/blog")),
+            Ok(true)
+        );
     }
 
     fn forms(src: &str) -> Vec<(usize, &'static str)> {

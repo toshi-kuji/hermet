@@ -4,8 +4,10 @@
 // - The version (VERSION) is derived from the generated pages and this file. When a page changes, /sw.js changes too, so the browser fetches the update
 // - install: fetch every generated page into this version's cache. If any page fails, delete the partly built cache;
 //   this version is not installed (the current version keeps serving its stored pages). Activate right away
-// - activate: delete only this guide's old version caches (hermet-guide-...) and the caches of the current site being migrated from
-//   (pages-v1, static-v1). Cache Storage is shared by the whole origin, so other caches are left alone. Take control of open pages
+// - activate: delete the caches of this scope that are not this version's. Cache Storage is shared by the whole origin,
+//   so the caches of another scope, such as another copy of this guide under a path of the host, are left alone. A guide
+//   at the root also deletes what was at the root before: its own caches from when they had no scope in their name, and
+//   those of the site being migrated from (pages-v1, static-v1). Take control of open pages
 // - navigation: ask the network for each generated page, including when a copy is stored. Honor redirects and HTTP errors.
 //   Only if fetch fails, use the copy saved at install time. Other URLs (search results etc.) bypass the Service Worker.
 //
@@ -14,10 +16,12 @@
 
 const VERSION = "__HERMET_GUIDE_SW_VERSION__";
 const PAGES = __HERMET_GUIDE_SW_PAGES__;
-const PREFIX = "hermet-guide-";
+// Cache names: "hermet-guide <scope> <version>". A path has no space, so no scope is the start of another's name
+const SCOPE = new URL(self.registration.scope).pathname;
+const PREFIX = `hermet-guide ${SCOPE} `;
 const CACHE = `${PREFIX}${VERSION}`;
-// Caches of the site being migrated from (the current learn-workers-rs sw.js)
-const LEGACY = ["pages-v1", "static-v1"];
+// The caches a guide at the root takes over: the current learn-workers-rs sw.js, and this file before the scope was in the names
+const LEGACY = (name) => SCOPE === "/" && (name === "pages-v1" || name === "static-v1" || name.startsWith("hermet-guide-"));
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -42,7 +46,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       for (const name of await caches.keys()) {
-        if (name !== CACHE && (name.startsWith(PREFIX) || LEGACY.includes(name))) await caches.delete(name);
+        if (name !== CACHE && (name.startsWith(PREFIX) || LEGACY(name))) await caches.delete(name);
       }
       await self.clients.claim();
     })(),

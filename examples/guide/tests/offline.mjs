@@ -22,6 +22,13 @@ const server = createServer((req, res) => {
   const login = () => res.writeHead(302, { Location: "/login" }).end();
   if (path === "/") return res.end(`<!doctype html><script>${register}</script>`);
   if (path === "/login") return res.end("sign in");
+  // The same guide under /blog/, as the render program writes it there (the paths of the PWA with the base path)
+  if (path === "/blog/") return res.end(`<!doctype html><script>${register.replaceAll('"/', '"/blog/')}</script>`);
+  if (path === "/blog/sw.js") {
+    res.setHeader("Content-Type", "text/javascript");
+    return res.end(source.replace("__HERMET_GUIDE_SW_VERSION__", "blog-one").replace("__HERMET_GUIDE_SW_PAGES__", '["/blog/guide"]'));
+  }
+  if (path === "/blog/guide") return res.end("blog");
   if (path === "/sw.js") {
     if (blockScript) return login();
     res.setHeader("Content-Type", "text/javascript");
@@ -73,9 +80,15 @@ async function update(page) {
       assert.equal(await page.locator("body").innerText(), body);
     };
     const caches = () => page.evaluate(() => window.caches.keys());
+    // What was at the root before: the site that was migrated from, and this guide when its caches had no scope in their name
+    await page.goto(base + "/login");
+    await page.evaluate(() => Promise.all(["pages-v1", "static-v1", "hermet-guide-0123456789abcdef", "of another program"].map((name) => window.caches.open(name))));
     await page.goto(base);
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
-    assert.deepEqual(await caches(), ["hermet-guide-one"]);
+    await page.waitForFunction(async () => (await window.caches.keys()).length === 2);
+    assert.deepEqual((await caches()).sort(), ["hermet-guide / one", "of another program"]);
+    await page.evaluate(() => window.caches.delete("of another program"));
+    assert.deepEqual(await caches(), ["hermet-guide / one"]);
 
     content = "current";
     await visit("/guide?q=1", 200, "current /guide?q=1");
@@ -95,7 +108,7 @@ async function update(page) {
     assert.equal(await update(page), "script unavailable");
     blockScript = false;
     assert.equal(await update(page), "redundant");
-    assert.deepEqual(await caches(), ["hermet-guide-one"]);
+    assert.deepEqual(await caches(), ["hermet-guide / one"]);
     console.log("OK failed updates preserve the installed version");
 
     await page.context().setOffline(true);
@@ -106,10 +119,23 @@ async function update(page) {
     await page.context().setOffline(false);
     status = 200;
     assert.equal(await update(page), "activated");
-    assert.deepEqual(await caches(), ["hermet-guide-two"]);
+    assert.deepEqual(await caches(), ["hermet-guide / two"]);
     await page.context().setOffline(true);
     await visit("/guide", 200, "current /guide");
     console.log("OK restored access allows a new offline snapshot");
+
+    // A guide under /blog/ on the same host leaves every cache of the root alone, and the root leaves those of /blog/
+    await page.context().setOffline(false);
+    await page.evaluate(() => Promise.all(["pages-v1", "static-v1", "hermet-guide /blog/ old"].map((name) => window.caches.open(name))));
+    await page.goto(base + "/blog/");
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/blog/sw.js"));
+    await page.waitForFunction(async () => !(await window.caches.keys()).includes("hermet-guide /blog/ old"));
+    assert.deepEqual((await caches()).sort(), ["hermet-guide / two", "hermet-guide /blog/ blog-one", "pages-v1", "static-v1"]);
+    version = "three";
+    await page.goto(base + "/");
+    assert.equal(await update(page), "activated");
+    assert.deepEqual((await caches()).sort(), ["hermet-guide / three", "hermet-guide /blog/ blog-one"]);
+    console.log("OK two guides on one host keep their caches apart");
   } finally {
     await browser.close();
     server.close();

@@ -247,7 +247,42 @@ pub fn __base_path() -> &'static str {
     if let Some(base) = BASE_PATH_OF_TEST.get() {
         return base;
     }
-    BASE_PATH.get().copied().unwrap_or("")
+    BASE_PATH.get().copied().unwrap_or_else(base_path_of_build)
+}
+
+/// The base path before anything has set it: a program that renders at build time can make a part of a page
+/// (`Markup::of`) before it writes the first page. A build gives the base path to the program in the environment, and
+/// Cargo gives a site's tests what the site's build script says (`hermet_build::run_site`).
+#[cfg(not(target_arch = "wasm32"))]
+fn base_path_of_build() -> &'static str {
+    static GIVEN: OnceLock<String> = OnceLock::new();
+    GIVEN.get_or_init(|| {
+        [
+            hermet_syntax::base_path::BASE_PATH_ENV,
+            "HERMET_SITE_BASE_PATH",
+        ]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|base| !base.is_empty()))
+        .unwrap_or_default()
+    })
+}
+
+/// A Worker has no environment of a build. `cached_app!` sets the base path before the manifest runs.
+#[cfg(target_arch = "wasm32")]
+fn base_path_of_build() -> &'static str {
+    ""
+}
+
+/// What the build script of the crate that calls it says (`hermet_build::run_site`; nothing for a site without a base
+/// path), so that a part made in the manifest before `App::new` has the base path too. Not an API.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __set_base_path_of_site {
+    () => {
+        if let Some(base) = option_env!("HERMET_SITE_BASE_PATH") {
+            $crate::set_base_path(base);
+        }
+    };
 }
 
 #[doc(hidden)]
@@ -373,6 +408,7 @@ macro_rules! generated {
 #[macro_export]
 macro_rules! cached_app {
     ($build:expr) => {{
+        $crate::__set_base_path_of_site!();
         $crate::cached_app($build)
     }};
 }

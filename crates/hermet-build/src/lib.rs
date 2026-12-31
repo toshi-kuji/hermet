@@ -209,6 +209,10 @@ pub fn run_site(site: &hermet_config::Site) {
         "cargo:rustc-env=HERMET_BUILD_PRERENDER={}",
         u8::from(prerender)
     );
+    // For what the manifest renders before App::new (hermet::cached_app!), and for the site's tests
+    if let Some(base) = resolved.base_path() {
+        println!("cargo:rustc-env=HERMET_SITE_BASE_PATH={base}");
+    }
     for line in hermet_classes_cfg(resolved.websockets(), resolved.revocation_record()) {
         println!("{line}");
     }
