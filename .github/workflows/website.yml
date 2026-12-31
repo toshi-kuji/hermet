@@ -111,6 +111,11 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ]; then
             # GitHub expressions compare strings without regard to case.
             if [ "$REF" != refs/heads/main ]; then
+              # The weekly update of the crates (crates.yml) starts the build of its branch. The deploy job needs main
+              if [[ "$REF" =~ ^refs/heads/automation/crates-[0-9]+-[0-9]+$ ]]; then
+                echo "build=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               echo "::error::Run Website on the main branch."
               exit 1
             fi
@@ -190,7 +195,7 @@ jobs:
         working-directory: website
         run: node tests/book-app.cjs
       - name: Build and serve the Beginner’s Book practice sites (Section 2-7 and Chapter 33)
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || github.ref != 'refs/heads/main'
         env:
           # Reuse the dependencies just built for the website.
           CARGO_TARGET_DIR: ${{ github.workspace }}/website/target
