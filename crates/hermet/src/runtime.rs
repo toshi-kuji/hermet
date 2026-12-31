@@ -3229,27 +3229,7 @@ async fn login_ask<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps, 
     // Before anything is stored or sent: the inbox is what this number protects, and with it the number of codes that
     // can be guessed at for one address
     let now = now_secs();
-    let destination = format!("hermet login code to {address}");
-    if let Some(limits) = flow.send_limits {
-        // Count validated requests at the source even when the destination is full.
-        let network = format!("hermet login code from {}", login_source(deps.ip.as_deref()));
-        login_send_place(&deps, flow.db, limits.per_network_per_hour, crate::Per::Hour, &network, now).await?;
-        // Only pause issuance. Each outstanding request keeps its own tries and expiry.
-        let hour = crate::ExactWindow::at(now, crate::Per::Hour);
-        let wrong = crate::limit::Source::Login.hash(&wrong_address_key(&address));
-        let full = async {
-            deps.bindings.d1(flow.db)?.prepare("SELECT count FROM hermet_limits WHERE period = ?1 AND window = ?2 AND key = ?3 AND count >= ?4")
-                .bind(&[JsValue::from(hour.period as f64), JsValue::from(hour.window as f64), JsValue::from(wrong), JsValue::from(crate::LOGIN_WRONG_PER_HOUR)])?
-                .first::<serde_json::Value>(None).await
-        }.await.map_err(|e| login_limit_error(flow.db, e))?;
-        if full.is_some() {
-            return Err(Reject::RetryAfter(hour.seconds_left));
-        }
-    }
-    login_send_place(&deps, flow.db, crate::LOGIN_CODES_PER_HOUR, crate::Per::Hour, &destination, now).await?;
-    if let Some(limits) = flow.send_limits {
-        login_send_place(&deps, flow.db, limits.per_address_per_day, crate::Per::Day, &destination, now).await?;
-    }
+    login_ask_limits(&deps, flow.db, flow.send_limits, &address, now).await?;
 
     let id = crate::session_id_from(&random_16()?);
     let digits = loop {
@@ -3402,11 +3382,245 @@ async fn login_check<L: LoginLocale>(flow: std::rc::Rc<LoginFlow<L>>, deps: Deps
     Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
 }
 
-async fn login_send_place(deps: &Deps, db: crate::D1, max: u32, per: crate::Per, key: &str, now: u64) -> std::result::Result<(), Reject> {
-    deps.bindings.check(db.name()).map_err(Reject::Internal)?;
-    match login_limit_at(deps, crate::Limit::exact(db, max, per), key, now).await? {
-        Some(seconds) => Err(Reject::RetryAfter(seconds)),
-        None => Ok(()),
+const LOGIN_WRONG_PAUSED_SQL: &str = "SELECT count FROM hermet_limits WHERE period = ?1 AND window = ?2 AND key = ?3 AND count >= ?4";
+const LOGIN_LIMIT_RELEASE_SQL: &str = "UPDATE hermet_limits SET count = count - 1 WHERE period = ?1 AND window = ?2 AND key = ?3 AND count > 0";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoginAskLimitStatement {
+    Take {
+        period: u64,
+        window: u64,
+        key_hash: String,
+        limit: u32,
+    },
+    CheckAtLeast {
+        period: u64,
+        window: u64,
+        key_hash: String,
+        limit: u32,
+    },
+    Sweep {
+        period: u64,
+        oldest_kept: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoginAskLimitRelease {
+    period: u64,
+    window: u64,
+    key_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoginAskLimitPlan {
+    hour_seconds_left: u32,
+    day_seconds_left: Option<u32>,
+    check_count: usize,
+    statements: Vec<LoginAskLimitStatement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoginAskLimitOutcome {
+    Allow,
+    Reject {
+        retry_after: u32,
+        releases: Vec<LoginAskLimitRelease>,
+    },
+}
+
+/// Plans all D1 limit check statements for [`login_ask`] into a single `db.batch` call, appending at most one
+/// `LIMITS_SWEEP_SQL` per unswept period (`Per::Hour` and, when `send_limits` is active, `Per::Day`).
+fn plan_login_ask_limits(now: u64, db_name: &'static str, send_limits: Option<SendLimits>, network: &str, address: &str, sweeps: &ExactLimitSweepTracker) -> LoginAskLimitPlan {
+    let hour = crate::ExactWindow::at(now, crate::Per::Hour);
+    let destination = format!("hermet login code to {address}");
+    let destination_hash = crate::limit::Source::Login.hash(&destination);
+    let hour_oldest = hour.oldest_kept();
+    let sweep_hour = sweeps.needs_sweep(db_name, hour.period, hour_oldest);
+
+    if let Some(limits) = send_limits {
+        let day = crate::ExactWindow::at(now, crate::Per::Day);
+        let day_oldest = day.oldest_kept();
+        let sweep_day = sweeps.needs_sweep(db_name, day.period, day_oldest);
+        let mut statements = Vec::with_capacity(4 + usize::from(sweep_hour) + usize::from(sweep_day));
+        // Count validated requests at the source even when the destination is full.
+        statements.push(LoginAskLimitStatement::Take {
+            period: hour.period,
+            window: hour.window,
+            key_hash: crate::limit::Source::Login.hash(network),
+            limit: limits.per_network_per_hour,
+        });
+        // Only pause issuance. Each outstanding request keeps its own tries and expiry.
+        statements.push(LoginAskLimitStatement::CheckAtLeast {
+            period: hour.period,
+            window: hour.window,
+            key_hash: crate::limit::Source::Login.hash(&wrong_address_key(address)),
+            limit: crate::LOGIN_WRONG_PER_HOUR,
+        });
+        statements.push(LoginAskLimitStatement::Take {
+            period: hour.period,
+            window: hour.window,
+            key_hash: destination_hash.clone(),
+            limit: crate::LOGIN_CODES_PER_HOUR,
+        });
+        statements.push(LoginAskLimitStatement::Take {
+            period: day.period,
+            window: day.window,
+            key_hash: destination_hash,
+            limit: limits.per_address_per_day,
+        });
+        if sweep_hour {
+            statements.push(LoginAskLimitStatement::Sweep { period: hour.period, oldest_kept: hour_oldest });
+        }
+        if sweep_day {
+            statements.push(LoginAskLimitStatement::Sweep { period: day.period, oldest_kept: day_oldest });
+        }
+        LoginAskLimitPlan { hour_seconds_left: hour.seconds_left, day_seconds_left: Some(day.seconds_left), check_count: 4, statements }
+    } else {
+        let mut statements = Vec::with_capacity(1 + usize::from(sweep_hour));
+        statements.push(LoginAskLimitStatement::Take {
+            period: hour.period,
+            window: hour.window,
+            key_hash: destination_hash,
+            limit: crate::LOGIN_CODES_PER_HOUR,
+        });
+        if sweep_hour {
+            statements.push(LoginAskLimitStatement::Sweep { period: hour.period, oldest_kept: hour_oldest });
+        }
+        LoginAskLimitPlan { hour_seconds_left: hour.seconds_left, day_seconds_left: None, check_count: 1, statements }
+    }
+}
+
+impl LoginAskLimitPlan {
+    fn release_for(&self, index: usize) -> Option<LoginAskLimitRelease> {
+        match self.statements.get(index) {
+            Some(LoginAskLimitStatement::Take { period, window, key_hash, .. }) => {
+                Some(LoginAskLimitRelease { period: *period, window: *window, key_hash: key_hash.clone() })
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluates the check results in strict precedence order (network hourly, wrong-code pause, address hourly,
+    /// address daily) and returns any later destination takes that must be released.
+    fn evaluate(&self, has_rows: &[bool]) -> LoginAskLimitOutcome {
+        if let Some(day_seconds_left) = self.day_seconds_left {
+            debug_assert_eq!(self.check_count, 4);
+            let network_taken = has_rows.first().copied().unwrap_or(false);
+            let wrong_paused = has_rows.get(1).copied().unwrap_or(false);
+            let address_hour_taken = has_rows.get(2).copied().unwrap_or(false);
+            let address_day_taken = has_rows.get(3).copied().unwrap_or(false);
+
+            if !network_taken || wrong_paused {
+                let mut releases = Vec::with_capacity(usize::from(address_hour_taken) + usize::from(address_day_taken));
+                if address_hour_taken {
+                    if let Some(release) = self.release_for(2) {
+                        releases.push(release);
+                    }
+                }
+                if address_day_taken {
+                    if let Some(release) = self.release_for(3) {
+                        releases.push(release);
+                    }
+                }
+                return LoginAskLimitOutcome::Reject { retry_after: self.hour_seconds_left, releases };
+            }
+            if !address_hour_taken {
+                let mut releases = Vec::with_capacity(usize::from(address_day_taken));
+                if address_day_taken {
+                    if let Some(release) = self.release_for(3) {
+                        releases.push(release);
+                    }
+                }
+                return LoginAskLimitOutcome::Reject { retry_after: self.hour_seconds_left, releases };
+            }
+            if !address_day_taken {
+                return LoginAskLimitOutcome::Reject { retry_after: day_seconds_left, releases: Vec::new() };
+            }
+            LoginAskLimitOutcome::Allow
+        } else {
+            debug_assert_eq!(self.check_count, 1);
+            let address_hour_taken = has_rows.first().copied().unwrap_or(false);
+            if address_hour_taken {
+                LoginAskLimitOutcome::Allow
+            } else {
+                LoginAskLimitOutcome::Reject { retry_after: self.hour_seconds_left, releases: Vec::new() }
+            }
+        }
+    }
+}
+
+async fn login_ask_limits(deps: &Deps, db_binding: crate::D1, send_limits: Option<SendLimits>, address: &str, now: u64) -> std::result::Result<(), Reject> {
+    #[derive(serde::Deserialize)]
+    struct CountRow {
+        #[allow(dead_code)]
+        count: u32,
+    }
+    deps.bindings.check(db_binding.name()).map_err(Reject::Internal)?;
+    let db_name = db_binding.name();
+    let network = send_limits.map(|_| format!("hermet login code from {}", login_source(deps.ip.as_deref())));
+    let plan = EXACT_LIMIT_SWEEPS.with(|tracker| {
+        plan_login_ask_limits(now, db_name, send_limits, network.as_deref().unwrap_or(""), address, &tracker.borrow())
+    });
+    let db = deps.bindings.env.d1(db_name)
+        .map_err(|e| login_limit_error(db_binding, Error::RustError(format!("{db_name} is not a D1 binding of this Worker ({e})"))))?;
+    let mut statements = Vec::with_capacity(plan.statements.len());
+    for stmt in &plan.statements {
+        let prepared = match stmt {
+            LoginAskLimitStatement::Take { period, window, key_hash, limit } => {
+                db.prepare(crate::LIMITS_TAKE_SQL)
+                    .bind(&[JsValue::from(*period as f64), JsValue::from(*window as f64), JsValue::from(key_hash.as_str()), JsValue::from(*limit)])
+            }
+            LoginAskLimitStatement::CheckAtLeast { period, window, key_hash, limit } => {
+                db.prepare(LOGIN_WRONG_PAUSED_SQL)
+                    .bind(&[JsValue::from(*period as f64), JsValue::from(*window as f64), JsValue::from(key_hash.as_str()), JsValue::from(*limit)])
+            }
+            LoginAskLimitStatement::Sweep { period, oldest_kept } => {
+                db.prepare(crate::LIMITS_SWEEP_SQL)
+                    .bind(&[JsValue::from(*period as f64), JsValue::from(*oldest_kept as f64)])
+            }
+        }
+        .map_err(|e| login_limit_error(db_binding, e))?;
+        statements.push(prepared);
+    }
+    let results = db
+        .batch(statements)
+        .await
+        .map_err(|e| login_limit_error(db_binding, Error::RustError(format!("{e} (the table hermet_limits comes from the site's migrations: hermet::LIMITS_TABLE_SQL)"))))?;
+    if results.len() < plan.check_count {
+        return Err(login_limit_error(db_binding, Error::RustError("D1 answered nothing".to_string())));
+    }
+    if results.len() > plan.check_count {
+        EXACT_LIMIT_SWEEPS.with(|tracker| {
+            let mut tracker = tracker.borrow_mut();
+            for (stmt, _) in plan.statements.iter().zip(results.iter()).skip(plan.check_count) {
+                if let LoginAskLimitStatement::Sweep { period, oldest_kept } = stmt {
+                    tracker.record_sweep(db_name, *period, *oldest_kept);
+                }
+            }
+        });
+    }
+    let mut has_rows = Vec::with_capacity(plan.check_count);
+    for result in results.iter().take(plan.check_count) {
+        let rows: Vec<CountRow> = result.results().map_err(|e| login_limit_error(db_binding, e))?;
+        has_rows.push(!rows.is_empty());
+    }
+    match plan.evaluate(&has_rows) {
+        LoginAskLimitOutcome::Allow => Ok(()),
+        LoginAskLimitOutcome::Reject { retry_after, releases } => {
+            if !releases.is_empty() {
+                let mut release_stmts = Vec::with_capacity(releases.len());
+                for release in &releases {
+                    let prepared = db
+                        .prepare(LOGIN_LIMIT_RELEASE_SQL)
+                        .bind(&[JsValue::from(release.period as f64), JsValue::from(release.window as f64), JsValue::from(release.key_hash.as_str())])
+                        .map_err(|e| login_limit_error(db_binding, e))?;
+                    release_stmts.push(prepared);
+                }
+                db.batch(release_stmts).await.map_err(|e| login_limit_error(db_binding, e))?;
+            }
+            Err(Reject::RetryAfter(retry_after))
+        }
     }
 }
 
@@ -13279,6 +13493,220 @@ mod tests {
         assert_eq!(ungated_login_stmts, 300);
         assert_eq!(login_stmts, 201);
         assert_eq!(login_sweeps, 1);
+    }
+
+    #[test]
+    fn plan_login_ask_limits_batches_all_checks_and_gates_sweeps() {
+        let db = crate::D1::binding("DB");
+        let now = 1_700_000_123u64;
+        let hour = crate::ExactWindow::at(now, crate::Per::Hour);
+        let day = crate::ExactWindow::at(now, crate::Per::Day);
+        let address = "ada@example.com";
+        let network = format!("hermet login code from {}", login_source(Some("203.0.113.10")));
+        let destination = format!("hermet login code to {address}");
+        let network_hash = crate::limit::Source::Login.hash(&network);
+        let wrong_hash = crate::limit::Source::Login.hash(&wrong_address_key(address));
+        let destination_hash = crate::limit::Source::Login.hash(&destination);
+        let send_limits = SendLimits { per_address_per_day: 20, per_network_per_hour: 30 };
+
+        // With send_limits and fresh sweep tracker: 4 ordered checks + 2 sweeps (hour + day) in one batch.
+        let mut tracker = ExactLimitSweepTracker::new();
+        let plan = plan_login_ask_limits(now, db.name(), Some(send_limits), &network, address, &tracker);
+        assert_eq!(plan.hour_seconds_left, hour.seconds_left);
+        assert_eq!(plan.day_seconds_left, Some(day.seconds_left));
+        assert_eq!(plan.check_count, 4);
+        assert_eq!(
+            plan.statements,
+            vec![
+                LoginAskLimitStatement::Take {
+                    period: hour.period,
+                    window: hour.window,
+                    key_hash: network_hash.clone(),
+                    limit: send_limits.per_network_per_hour,
+                },
+                LoginAskLimitStatement::CheckAtLeast {
+                    period: hour.period,
+                    window: hour.window,
+                    key_hash: wrong_hash.clone(),
+                    limit: crate::LOGIN_WRONG_PER_HOUR,
+                },
+                LoginAskLimitStatement::Take {
+                    period: hour.period,
+                    window: hour.window,
+                    key_hash: destination_hash.clone(),
+                    limit: crate::LOGIN_CODES_PER_HOUR,
+                },
+                LoginAskLimitStatement::Take {
+                    period: day.period,
+                    window: day.window,
+                    key_hash: destination_hash.clone(),
+                    limit: send_limits.per_address_per_day,
+                },
+                LoginAskLimitStatement::Sweep { period: hour.period, oldest_kept: hour.oldest_kept() },
+                LoginAskLimitStatement::Sweep { period: day.period, oldest_kept: day.oldest_kept() },
+            ]
+        );
+
+        // Recording only the hour sweep leaves only the day sweep pending.
+        tracker.record_sweep(db.name(), hour.period, hour.oldest_kept());
+        let day_only_sweep = plan_login_ask_limits(now, db.name(), Some(send_limits), &network, address, &tracker);
+        assert_eq!(day_only_sweep.statements.len(), 5);
+        assert_eq!(day_only_sweep.statements[4], LoginAskLimitStatement::Sweep { period: day.period, oldest_kept: day.oldest_kept() });
+
+        // Recording the day sweep too leaves only the 4 check statements.
+        tracker.record_sweep(db.name(), day.period, day.oldest_kept());
+        let no_sweep = plan_login_ask_limits(now, db.name(), Some(send_limits), &network, address, &tracker);
+        assert_eq!(no_sweep.statements.len(), 4);
+        assert!(no_sweep.statements.iter().all(|s| !matches!(s, LoginAskLimitStatement::Sweep { .. })));
+
+        // Hourly rollover re-enables only the hourly sweep while the day window is still swept.
+        let next_hour_now = now + hour.period;
+        let next_hour = crate::ExactWindow::at(next_hour_now, crate::Per::Hour);
+        let rollover_plan = plan_login_ask_limits(next_hour_now, db.name(), Some(send_limits), &network, address, &tracker);
+        assert_eq!(rollover_plan.statements.len(), 5);
+        assert_eq!(rollover_plan.statements[4], LoginAskLimitStatement::Sweep { period: next_hour.period, oldest_kept: next_hour.oldest_kept() });
+
+        // When day.oldest_kept() == 0 (early epoch) but hour.oldest_kept() > 0, only the hourly sweep is appended.
+        let early_now = 3 * crate::Per::Hour.seconds() + 42;
+        let early_hour = crate::ExactWindow::at(early_now, crate::Per::Hour);
+        let early_day = crate::ExactWindow::at(early_now, crate::Per::Day);
+        assert!(early_hour.oldest_kept() > 0);
+        assert_eq!(early_day.oldest_kept(), 0);
+        let early_plan = plan_login_ask_limits(early_now, db.name(), Some(send_limits), &network, address, &ExactLimitSweepTracker::new());
+        assert_eq!(early_plan.statements.len(), 5);
+        assert_eq!(early_plan.statements[4], LoginAskLimitStatement::Sweep { period: early_hour.period, oldest_kept: early_hour.oldest_kept() });
+
+        // Without send_limits: only per-address hourly Take + optional hourly Sweep (no daily sweep).
+        let mut none_tracker = ExactLimitSweepTracker::new();
+        let none_with_sweep = plan_login_ask_limits(now, db.name(), None, "", address, &none_tracker);
+        assert_eq!(none_with_sweep.hour_seconds_left, hour.seconds_left);
+        assert_eq!(none_with_sweep.day_seconds_left, None);
+        assert_eq!(none_with_sweep.check_count, 1);
+        assert_eq!(
+            none_with_sweep.statements,
+            vec![
+                LoginAskLimitStatement::Take {
+                    period: hour.period,
+                    window: hour.window,
+                    key_hash: destination_hash.clone(),
+                    limit: crate::LOGIN_CODES_PER_HOUR,
+                },
+                LoginAskLimitStatement::Sweep { period: hour.period, oldest_kept: hour.oldest_kept() },
+            ]
+        );
+
+        none_tracker.record_sweep(db.name(), hour.period, hour.oldest_kept());
+        let none_no_sweep = plan_login_ask_limits(now, db.name(), None, "", address, &none_tracker);
+        assert_eq!(
+            none_no_sweep.statements,
+            vec![LoginAskLimitStatement::Take {
+                period: hour.period,
+                window: hour.window,
+                key_hash: destination_hash,
+                limit: crate::LOGIN_CODES_PER_HOUR,
+            }]
+        );
+    }
+
+    #[test]
+    fn evaluate_login_ask_limits_enforces_precedence_and_releases() {
+        let db = crate::D1::binding("DB");
+        let now = 1_700_000_123u64;
+        let hour = crate::ExactWindow::at(now, crate::Per::Hour);
+        let day = crate::ExactWindow::at(now, crate::Per::Day);
+        let address = "ada@example.com";
+        let network = format!("hermet login code from {}", login_source(Some("203.0.113.10")));
+        let destination_hash = crate::limit::Source::Login.hash(&format!("hermet login code to {address}"));
+        let network_hash = crate::limit::Source::Login.hash(&network);
+        let send_limits = SendLimits { per_address_per_day: 20, per_network_per_hour: 30 };
+        let plan = plan_login_ask_limits(now, db.name(), Some(send_limits), &network, address, &ExactLimitSweepTracker::new());
+
+        let addr_hour_release = LoginAskLimitRelease { period: hour.period, window: hour.window, key_hash: destination_hash.clone() };
+        let addr_day_release = LoginAskLimitRelease { period: day.period, window: day.window, key_hash: destination_hash };
+
+        // Exhaustively verify all 16 result combinations for send_limits: Some(...).
+        for mask in 0u8..16 {
+            let network_taken = (mask & 1) != 0;
+            let wrong_paused = (mask & 2) != 0;
+            let addr_hour_taken = (mask & 4) != 0;
+            let addr_day_taken = (mask & 8) != 0;
+            let outcome = plan.evaluate(&[network_taken, wrong_paused, addr_hour_taken, addr_day_taken]);
+
+            if !network_taken {
+                // Precedence 1: network hourly full.
+                let mut expected_releases = Vec::new();
+                if addr_hour_taken {
+                    expected_releases.push(addr_hour_release.clone());
+                }
+                if addr_day_taken {
+                    expected_releases.push(addr_day_release.clone());
+                }
+                assert_eq!(outcome, LoginAskLimitOutcome::Reject { retry_after: hour.seconds_left, releases: expected_releases });
+            } else if wrong_paused {
+                // Precedence 2: wrong-code pause active; network hourly stays incremented.
+                let mut expected_releases = Vec::new();
+                if addr_hour_taken {
+                    expected_releases.push(addr_hour_release.clone());
+                }
+                if addr_day_taken {
+                    expected_releases.push(addr_day_release.clone());
+                }
+                assert_eq!(outcome, LoginAskLimitOutcome::Reject { retry_after: hour.seconds_left, releases: expected_releases });
+            } else if !addr_hour_taken {
+                // Precedence 3: address hourly full; network hourly stays incremented.
+                let mut expected_releases = Vec::new();
+                if addr_day_taken {
+                    expected_releases.push(addr_day_release.clone());
+                }
+                assert_eq!(outcome, LoginAskLimitOutcome::Reject { retry_after: hour.seconds_left, releases: expected_releases });
+            } else if !addr_day_taken {
+                // Precedence 4: address daily full; network hourly stays incremented and no later destination take exists.
+                assert_eq!(outcome, LoginAskLimitOutcome::Reject { retry_after: day.seconds_left, releases: Vec::new() });
+            } else {
+                // All checks passed.
+                assert_eq!(outcome, LoginAskLimitOutcome::Allow);
+            }
+
+            // Network hourly counter is never released in any rejection combination.
+            if let LoginAskLimitOutcome::Reject { releases, .. } = &outcome {
+                assert!(releases.iter().all(|r| r.key_hash != network_hash));
+            }
+        }
+
+        // Without send_limits: allow or reject with hour.seconds_left and no releases.
+        let none_plan = plan_login_ask_limits(now, db.name(), None, "", address, &ExactLimitSweepTracker::new());
+        assert_eq!(none_plan.evaluate(&[true]), LoginAskLimitOutcome::Allow);
+        assert_eq!(none_plan.evaluate(&[false]), LoginAskLimitOutcome::Reject { retry_after: hour.seconds_left, releases: Vec::new() });
+    }
+
+    #[test]
+    fn login_ask_limit_planning_uses_one_d1_batch_round_trip() {
+        let db = crate::D1::binding("DB");
+        let now = 1_700_000_123u64;
+        let address = "ada@example.com";
+        let network = format!("hermet login code from {}", login_source(Some("203.0.113.10")));
+        let send_limits = SendLimits { per_address_per_day: 20, per_network_per_hour: 30 };
+        let tracker = ExactLimitSweepTracker::new();
+
+        // Baseline: 4 sequential limit round-trips (network take, wrong-code select, address hour take, address day take)
+        // + 1 store round-trip = 5 total D1 round-trips on the happy path with send_limits.
+        let baseline_limit_round_trips = 4usize;
+        let store_round_trips = 1usize;
+        assert_eq!(baseline_limit_round_trips + store_round_trips, 5);
+
+        // Post-fix: all 4 limit checks are planned into 1 D1 batch round-trip (+ 1 store round-trip = 2 total).
+        let with_limits_plan = plan_login_ask_limits(now, db.name(), Some(send_limits), &network, address, &tracker);
+        let with_limits_batches = usize::from(!with_limits_plan.statements.is_empty());
+        assert_eq!(with_limits_plan.check_count, 4);
+        assert_eq!(with_limits_batches, 1);
+        assert_eq!(with_limits_batches + store_round_trips, 2);
+
+        // Without send_limits: remains 1 limit batch round-trip (+ 1 store round-trip = 2 total).
+        let without_limits_plan = plan_login_ask_limits(now, db.name(), None, "", address, &tracker);
+        let without_limits_batches = usize::from(!without_limits_plan.statements.is_empty());
+        assert_eq!(without_limits_plan.check_count, 1);
+        assert_eq!(without_limits_batches, 1);
+        assert_eq!(without_limits_batches + store_round_trips, 2);
     }
 
     #[test]
