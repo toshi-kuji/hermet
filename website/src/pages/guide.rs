@@ -533,7 +533,7 @@ mod tests {
                     _ => blocks.push(format!("{tag}{attrs}")),
                 }
                 if tag == "pre" {
-                    continue; // tests/languages.cjs compares the code samples
+                    continue; // tests/languages.mjs compares the code samples
                 }
                 parts(children, blocks, inline);
             }

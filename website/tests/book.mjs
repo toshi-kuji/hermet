@@ -1,9 +1,9 @@
 // Check the actual files produced by hermet build against both manuscripts.
-const assert = require("node:assert/strict");
-const crypto = require("node:crypto");
-const fs = require("node:fs");
-const path = require("node:path");
-const publicDir = path.join(__dirname, "..", ".hermet/public");
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+const publicDir = path.join(import.meta.dirname, "..", ".hermet/public");
 const read = (file) => fs.readFileSync(path.join(publicDir, file), "utf8");
 const sitemap = read("sitemap.xml");
 const headersText = read("_headers");
@@ -67,11 +67,11 @@ assert.ok(
   "_headers must reuse /assets/* without adding a dedicated figures rule",
 );
 assert.match(read("index.html"), /<a [^>]*href="\/book\/" target="_blank" rel="noopener">Book /);
-assert.ok(!fs.existsSync(path.join(__dirname, "../.hermet/public/ja/index.html")));
+assert.ok(!fs.existsSync(path.join(import.meta.dirname, "../.hermet/public/ja/index.html")));
 
 const hrefs = html => Array.from(html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g), m => m[1]);
 // A manually published 0.12 site predates the book's release tag.
-const manifest = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8");
+const manifest = fs.readFileSync(path.join(import.meta.dirname, "../Cargo.toml"), "utf8");
 const bookRef = /^version = "0\.12\./m.test(manifest) ? "82b4394580755cfeab1a8d6c4958af5a321e04d4" : "v0.14.0";
 // Each example mentioned in prose needs a link on that page. Repeated paths
 // and paths in commands do not each need their own link.
@@ -83,7 +83,7 @@ function checkExamples(html, ref, page) {
     const match = href.match(/^https:\/\/github\.com\/toshi-kuji\/hermet\/(tree|blob)\/([^/]+)\/(examples\/[^?#]+)/);
     if (!match) continue;
     const [, kind, revision, sample] = match;
-    const target = fs.statSync(path.join(__dirname, "../..", sample), { throwIfNoEntry: false });
+    const target = fs.statSync(path.join(import.meta.dirname, "../..", sample), { throwIfNoEntry: false });
     assert.ok(target, page + " links to a missing path: " + sample);
     assert.equal(kind, target.isDirectory() ? "tree" : "blob", page + " " + href);
     assert.equal(revision, ref, page + " " + href);
@@ -93,7 +93,7 @@ function checkExamples(html, ref, page) {
     assert.ok(linked.has(sample), page + " missing link to " + sample);
   }
 }
-for (const file of fs.readdirSync(path.join(__dirname, "../.hermet/public/guide"))) {
+for (const file of fs.readdirSync(path.join(import.meta.dirname, "../.hermet/public/guide"))) {
   if (file.endsWith(".html")) checkExamples(read("guide/" + file), "main", file);
 }
 
@@ -105,7 +105,7 @@ const japanese = note.match(/<a\b[^>]*href="\/ja\/book\/"[^>]*>/)?.[0];
 assert.match(japanese, / lang="ja"/);
 assert.match(japanese, / hreflang="ja"/);
 
-const diagrams = fs.readFileSync(path.join(__dirname, "../src/pages/book/diagrams.txt"), "utf8").trim().split(/\s+/);
+const diagrams = fs.readFileSync(path.join(import.meta.dirname, "../src/pages/book/diagrams.txt"), "utf8").trim().split(/\s+/);
 const illustrated = [
   "1-11", "1-18", "1-19", "1-20", "1-21", "1-22",
   "10-12", "10-13", "11-5", "13-3", "29-9", "33-3", "34-1",
@@ -114,10 +114,10 @@ const emittedHashedFiles = new Set();
 for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"], ["ja", "/ja/book/", "en", "/book/"]]) {
   const seen = new Set();
   const image = "og-book-" + lang + ".png";
-  const png = fs.readFileSync(path.join(__dirname, "../.hermet/public", image));
+  const png = fs.readFileSync(path.join(import.meta.dirname, "../.hermet/public", image));
   assert.equal(png.toString("ascii", 1, 4), "PNG");
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630], image);
-  const toc = fs.readFileSync(path.join(__dirname, "../../docs/beginners-book", lang, "contents.md"), "utf8");
+  const toc = fs.readFileSync(path.join(import.meta.dirname, "../../docs/beginners-book", lang, "contents.md"), "utf8");
   const sections = Array.from(toc.matchAll(/^- \[.*?\]\(([^)]+)\.md\)/gm), m => m[1] + "/");
   assert.ok(sections.length > 0);
   const pages = ["", ...sections];
@@ -237,7 +237,7 @@ for (const [lang, root, other, alternate] of [["en", "/book/", "ja", "/ja/book/"
         assert.equal(hash, actualHash, file + " content hash mismatch");
         const svg = bytes.toString("utf8");
         if (isArt) {
-          const source = fs.readFileSync(path.join(__dirname, "../art/figures", canonical), "utf8");
+          const source = fs.readFileSync(path.join(import.meta.dirname, "../art/figures", canonical), "utf8");
           assert.equal(svg, source, file + " artwork in the rendered site");
         }
         assert.ok(svg.includes(`lang="${lang}"`), file);

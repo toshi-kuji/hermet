@@ -4,12 +4,12 @@
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
-//   node tests/book-app.cjs
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+//   node tests/book-app.mjs
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
-const root = path.resolve(process.argv[2] || path.join(__dirname, "../.hermet/public"));
+const root = path.resolve(process.argv[2] || path.join(import.meta.dirname, "../.hermet/public"));
 let pages = 0, others = 0;
 for (const file of fs.readdirSync(root, { recursive: true })) {
   if (!file.endsWith(".html")) continue;

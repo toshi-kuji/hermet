@@ -94,11 +94,11 @@ program writes both the custom illustrations and the diagrams it draws from the 
 `/assets/figures/` with 16-character SHA-256 content hashes in their filenames, so they inherit
 immutable caching from `/assets/*` alongside the `/*.svg` security headers. Each custom illustration has
 a wide and a narrow SVG in both English and Japanese. When an example changes, update the artwork
-and its descriptions in `src/pages/book/figures.rs`. The `illustrated` list in `tests/book.cjs`
+and its descriptions in `src/pages/book/figures.rs`. The `illustrated` list in `tests/book.mjs`
 checks that both layouts appear in both editions.
 
 Run `hermet build` from `website/` after editing the manuscripts outside the site directory.
-Run `node tests/book.cjs` to check the contents, diagrams, navigation, sitemap and sharing metadata in both editions.
+Run `node tests/book.mjs` to check the contents, diagrams, navigation, sitemap and sharing metadata in both editions.
 
 The Website build on pull requests and pushes to main also checks the shared practice files once for both editions.
 It uses the `hermet` command and the crates of this checkout, so a change to Hermet that breaks the practice files fails
@@ -115,7 +115,7 @@ Only the pages of the book link to it (`src/pages/book.html`). Its scope is `/`,
 no other folder in common: with a narrower one, one of the languages would be outside the app. The site has no Service
 Worker: the app shows pages from the network, as a browser tab does, and does not work offline.
 
-Run `node tests/book-app.cjs` after `hermet build`: it checks which pages have the link, and the sizes of the icons.
+Run `node tests/book-app.mjs` after `hermet build`: it checks which pages have the link, and the sizes of the icons.
 
 ## Languages
 
@@ -148,7 +148,7 @@ Every page is in both. `llms.txt` and `llms-full.txt` are in English only.
 - Keep the `id` of each heading and the code of the samples as they are in English; the comments are in the page's
   language. Hermet writes the `hreflang` links and the sitemap entries.
 
-Run `node tests/languages.cjs` after `hermet build`: it checks the language, sharing images, links, ids and code samples of
+Run `node tests/languages.mjs` after `hermet build`: it checks the language, sharing images, links, ids and code samples of
 the pages outside the book, and that the links of Japanese pages go to Japanese pages.
 
 ## The guide

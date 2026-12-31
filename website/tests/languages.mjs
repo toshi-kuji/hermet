@@ -1,4 +1,4 @@
-// Languages of the pages outside the book, on the files hermet build writes (tests/book.cjs has the same for the book):
+// Languages of the pages outside the book, on the files hermet build writes (tests/book.mjs has the same for the book):
 //  - every page is in both languages
 //  - every page's <html lang> is the language of its URL, and its canonical and og:url name that URL
 //  - the sharing image and its alternative text match the language of the page
@@ -8,14 +8,14 @@
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
-//   node tests/languages.cjs
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+//   node tests/languages.mjs
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
-const root = path.resolve(process.argv[2] || path.join(__dirname, "../.hermet/public"));
+const root = path.resolve(process.argv[2] || path.join(import.meta.dirname, "../.hermet/public"));
 const origin = "https://hermet.build";
-const version = fs.readFileSync(path.join(__dirname, "../Cargo.toml"), "utf8").match(/^version = "([^"]+)"/m)?.[1];
+const version = fs.readFileSync(path.join(import.meta.dirname, "../Cargo.toml"), "utf8").match(/^version = "([^"]+)"/m)?.[1];
 assert.ok(version, "website/Cargo.toml version");
 const pages = new Map(); // URL path -> HTML
 for (const file of fs.readdirSync(root, { recursive: true })) {
