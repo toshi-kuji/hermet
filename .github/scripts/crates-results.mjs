@@ -47,7 +47,11 @@ export function table(sha) {
   const lines = ROWS.map(({ name, workflow, job, expected }) => {
     if (!runs.has(workflow)) runs.set(workflow, lastRun(workflow, sha));
     let run = runs.get(workflow);
-    if (run && job) run = outside.get(`actions/runs/${run.id}/jobs?per_page=100`).jobs.find((one) => one.name.includes(job)) ?? run;
+    if (run && job) {
+      const found = outside.get(`actions/runs/${run.id}/jobs?per_page=100`).jobs.find((one) => one.name.includes(job));
+      // Without the job, the result of the run says nothing about this system
+      run = found ?? (run.status === "completed" ? undefined : { ...run, status: "queued" });
+    }
     if (run && run.status !== "completed") running = true;
     if (!run && expected) missing = true;
     return `| ${name} | ${result(run)} |`;
@@ -65,11 +69,20 @@ export function put(body, text) {
 export async function main(branch) {
   if (!BRANCH.test(branch)) throw new Error(`not a branch of crates.yml: ${branch}`);
   const query = `pulls?state=open&base=main&head=${REPO.split("/")[0]}:${branch}`;
+  const read = () => outside.get(query).find((one) => one.head.repo?.full_name === REPO && one.head.ref === branch);
   for (let minute = 0; ; minute++) {
     // Read again each time: a new commit starts the table anew, and a closed pull request ends the wait
-    const pull = outside.get(query).find((one) => one.head.repo?.full_name === REPO && one.head.ref === branch);
+    let pull = read();
+    let results;
+    for (let sha; pull && pull.head.sha !== sha; ) {
+      sha = pull.head.sha;
+      results = table(sha);
+      // Reading the results takes a moment. The text and the commit are read again right before the text is written, so
+      // that an edit made meanwhile stays. GitHub has no way to write only if nothing changed since
+      pull = read();
+    }
     if (!pull) return console.log(`No open pull request from ${branch}.`);
-    const { text, running, missing } = table(pull.head.sha);
+    const { text, running, missing } = results;
     const body = put(pull.body ?? "", text);
     if (body !== pull.body) outside.write(pull.number, body);
     // A run that was just started can take a moment to be listed

@@ -10,9 +10,11 @@ const { START, END } = results;
 const BRANCH = "automation/crates-12-1";
 const run = (id, status, conclusion = null, started = "2027-01-04T05:00:00Z") => ({ id, status, conclusion, run_started_at: started, html_url: `https://example.com/${id}` });
 
-// `steps` is what GitHub answers at each minute: the pull request's commit (null once it is closed) and the runs
+// `steps` is what GitHub answers at each minute: the pull request's commit (null once it is closed) and the runs.
+// `meanwhile` is what a person does while the results of that minute are read
 function github(t, steps) {
   let minute = 0;
+  let asked;
   let body = `Before\n\n${START}\nold\n${END}\n\nAfter`;
   const written = [];
   t.mock.method(console, "log", () => {});
@@ -21,12 +23,19 @@ function github(t, steps) {
   t.mock.method(results.outside, "get", (path) => {
     const { sha, runs = {}, jobs = [] } = steps[minute];
     if (path.startsWith("pulls?")) {
+      asked = sha;
       const pull = (number, full_name) => ({ number, body, head: { ref: BRANCH, sha, repo: { full_name } } });
       return sha ? [pull(6, "fork/repo"), pull(7, "owner/repo")] : [];
     }
     if (path.includes("/jobs?")) return { jobs };
+    const { meanwhile } = steps[minute];
+    if (meanwhile) {
+      delete steps[minute].meanwhile;
+      if (meanwhile.edit) body = meanwhile.edit(body);
+      if ("sha" in meanwhile) steps[minute].sha = meanwhile.sha;
+    }
     const [, workflow, commit] = path.match(/^actions\/workflows\/([^/]+)\/runs\?head_sha=(\w+)&/);
-    assert.equal(commit, sha);
+    assert.equal(commit, asked);
     return { workflow_runs: runs[workflow] ?? [] };
   });
   return written;
@@ -83,6 +92,35 @@ test("macOS and Windows are read from the jobs of one run", async (t) => {
   await results.main(BRANCH);
   assert.match(written[0], /macOS \| \[✅ Passed\]\(https:\/\/example.com\/mac\) \|\n\| Windows \| \[⏳ Running\]/);
   assert.match(written[1], /Windows \| \[✅ Passed\]/);
+});
+
+test("a system whose job is missing never takes the result of the run", async (t) => {
+  const windows = { name: "hermet CLI on windows-latest", status: "completed", conclusion: "success", html_url: "https://example.com/win" };
+  const os = (...state) => ({ ...passed, "cli-os.yml": [run(3, ...state)] });
+  const written = github(t, [
+    { sha: A, runs: os("in_progress"), jobs: [windows] },
+    { sha: A, runs: os("completed", "success"), jobs: [windows] },
+  ]);
+  await results.main(BRANCH);
+  assert.match(written[0], /macOS \| \[⏳ Waiting\].*\n\| Windows \| \[✅ Passed\]/);
+  assert.match(written[1], /macOS \| ⚪ Not run \|\n\| Windows \| \[✅ Passed\]/);
+});
+
+test("an edit made while the results are read stays", async (t) => {
+  const written = github(t, [{ sha: A, runs: passed, meanwhile: { edit: (body) => body.replace("After", "After, edited") } }]);
+  await results.main(BRANCH);
+  assert.equal(written.length, 1);
+  assert.match(written[0], /✅ Passed[^]*After, edited$/);
+});
+
+test("a commit or a close while the results are read", async (t) => {
+  let written = github(t, [{ sha: A, runs: passed, meanwhile: { sha: B } }]);
+  await results.main(BRANCH);
+  assert.equal(written.length, 1);
+  assert.match(written[0], /bbbbbbbb/);
+  written = github(t, [{ sha: A, runs: passed, meanwhile: { sha: null } }]);
+  await results.main(BRANCH);
+  assert.equal(written.length, 0);
 });
 
 test("a run held for approval does not count, and the last started run does", async (t) => {
