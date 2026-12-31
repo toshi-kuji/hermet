@@ -37,8 +37,8 @@ take on instead?
   worth adding, say so first.
 - A pull request that adds or fixes a feature also updates the README and the
   website's guide (`website/src/components/guide/chapters/`).
-- Do not run `cargo fmt` on existing files. The code is not formatted with
-  rustfmt, so it rewrites unrelated lines.
+- Run `cargo fmt` before you commit Rust code, in each workspace you changed:
+  the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
 
