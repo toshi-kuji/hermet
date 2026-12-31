@@ -88,7 +88,7 @@ The shop serves its Client Island JS from Static Assets (Hermet adds the public 
 
 1. In the repository's "Actions" tab, select "Deploy shop sample".
 2. Click "Run workflow", choose the branch to deploy, and run it.
-3. The build job (`hermet build`: configuration check, build, public-directory check, build record) produces the artifacts, and the deploy job uploads them with `hermet deploy --no-build` (neither Node.js nor Wrangler is used). Three things are handed over: `build/`, `.hermet/public`, and `.hermet/build-record.json`.
+3. The build job (`hermet build`: configuration check, build, public-directory check, build record) produces the artifacts, and the deploy job uploads them with `hermet deploy --no-build`. The `hermet` command uses neither Node.js nor Wrangler; the deploy job runs one script on Node.js, which checks the artifacts and copies them into its checkout. Three things are handed over: `build/`, `.hermet/public`, and `.hermet/build-record.json`.
 4. When it finishes, the run's "Summary" shows the commit used and the `hermet deploy` result (target, public files, workers.dev URL).
 
 The required settings are the same as for the law sample: the secret `CLOUDFLARE_API_TOKEN` (an API token that can edit Workers scripts) and the variable `CLOUDFLARE_ACCOUNT_ID` (repository Settings → Secrets and variables → Actions).

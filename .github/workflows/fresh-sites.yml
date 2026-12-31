@@ -52,78 +52,108 @@ jobs:
           fi
           echo "HERMET_TAG=v$version" >> "$GITHUB_ENV"
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
       - name: Generate, check and build the projects as a user would
-        shell: python
+        shell: node {0}
         run: |
-          import os
-          from pathlib import Path
-          import re
-          import subprocess
-          import tempfile
-          import tomllib
+          const { execFileSync } = require("node:child_process");
+          const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } = require("node:fs");
+          const { tmpdir } = require("node:os");
+          const path = require("node:path");
 
-          def check_dependencies(site):
-              manifest = tomllib.loads((site / "Cargo.toml").read_text())
-              tag = os.environ["HERMET_TAG"]
-              for key, name in [("dependencies", "hermet"), ("build-dependencies", "hermet-build"),
-                                ("build-dependencies", "hermet-config")]:
-                  dep = manifest[key][name]
-                  if dep.get("git") != "https://github.com/toshi-kuji/hermet" or dep.get("tag") != tag or "path" in dep:
-                      raise ValueError(f"expected {name} from Hermet at {tag}, got {dep}")
-              worker = manifest["dependencies"]["worker"]
-              if worker.get("git") != "https://github.com/cloudflare/workers-rs" or not re.fullmatch("[0-9a-f]{40}", worker.get("rev", "")):
-                  raise ValueError(f"expected worker at a pinned workers-rs revision, got {worker}")
+          const run = (cwd, ...command) => execFileSync(command[0], command.slice(1), { cwd, stdio: "inherit" });
 
-          def page(path, *expected):
-              html = path.read_text()
-              if not html.strip():
-                  raise ValueError(f"{path} is empty")
-              for text in expected:
-                  if text not in html:
-                      raise ValueError(f"{path} is missing {text!r}")
+          // Cargo reads the manifest; --no-deps resolves nothing, so it writes no lock file
+          function checkDependencies(site) {
+            const metadata = execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd: site, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+            const [{ dependencies }] = JSON.parse(metadata).packages;
+            const find = (name, kind) => {
+              const found = dependencies.filter((dep) => dep.name === name && dep.kind === kind);
+              if (found.length !== 1) throw new Error(`expected one ${kind ?? "normal"} dependency ${name}, got ${found.length}`);
+              return found[0];
+            };
+            const tag = process.env.HERMET_TAG;
+            for (const [name, kind] of [["hermet", null], ["hermet-build", "build"], ["hermet-config", "build"]]) {
+              const dep = find(name, kind);
+              if (dep.source !== `git+https://github.com/toshi-kuji/hermet?tag=${tag}` || dep.path) {
+                throw new Error(`expected ${name} from Hermet at ${tag}, got ${JSON.stringify(dep)}`);
+              }
+            }
+            const worker = find("worker", null);
+            if (!/^git\+https:\/\/github\.com\/cloudflare\/workers-rs\?rev=[0-9a-f]{40}$/.test(worker.source)) {
+              throw new Error(`expected worker at a pinned workers-rs revision, got ${JSON.stringify(worker)}`);
+            }
+          }
 
-          def check_project(root, name, template):
-              site = root / name
-              if template == "blog":
-                  site.mkdir()
-                  subprocess.run(["hermet", "new", ".", "--template", "blog"], cwd=site, check=True)
-              else:
-                  options = ["--template", template] if template else []
-                  subprocess.run(["hermet", "new", name, *options], cwd=root, check=True)
-              check_dependencies(site)
-              lock = site / "Cargo.lock"
-              if lock.exists():
-                  raise ValueError("the new site already has a lock file")
-              try:
-                  subprocess.run(["hermet", "check", "--full"], cwd=site, check=True)
-                  subprocess.run(["hermet", "build"], cwd=site, check=True)
-              finally:
-                  # Keep the resolution in the run log before the temporary site is removed.
-                  if lock.exists():
-                      print(f"::group::{name} dependency versions", flush=True)
-                      for dep in tomllib.loads(lock.read_text())["package"]:
-                          print(dep["name"], dep["version"], dep.get("source", "local"))
-                      print("::endgroup::", flush=True)
-                  else:
-                      print(f"{name} has no Cargo.lock. See Cargo's resolution diagnostics.", flush=True)
-              public = site / ".hermet/public"
-              if not template:
-                  page(public / "index.html", "Hello, Hermet!", "src/pages/home.html")
-              elif template == "docs":
-                  page(public / "index.html")
-                  page(public / "about/index.html")
-              elif template == "i18n":
-                  page(public / "two-languages/index.html", '<html lang="en"', 'aria-label="Pages"', "Previous article: Home")
-                  page(public / "ja/two-languages/index.html", '<html lang="ja"', 'aria-label="ページ一覧"', "前の記事：ホーム")
-              elif template == "blog":
-                  page(public / "blog/index.html")
-                  page(public / "blog/first-post/index.html")
+          function page(file, ...expected) {
+            const html = readFileSync(file, "utf8");
+            if (!html.trim()) throw new Error(`${file} is empty`);
+            for (const text of expected) {
+              if (!html.includes(text)) throw new Error(`${file} is missing ${JSON.stringify(text)}`);
+            }
+          }
 
-          for name, template in [("my-site", None), ("my-docs", "docs"), ("my-guide", "i18n"),
-                                 ("my-list", "todo"), ("my-blog", "blog")]:
-              print(f"Checking {name}", flush=True)
-              try:
-                  with tempfile.TemporaryDirectory() as root:
-                      check_project(Path(root), name, template)
-              except Exception as error:
-                  raise SystemExit(f"::error::{name} failed. {error}") from error
+          // Name, version and source of each package of a Cargo.lock, which Cargo writes one value to a line
+          function printLock(file) {
+            for (const entry of readFileSync(file, "utf8").split("[[package]]").slice(1)) {
+              const value = (key) => entry.match(new RegExp(`^${key} = "(.*)"$`, "m"))?.[1];
+              console.log(value("name"), value("version"), value("source") ?? "local");
+            }
+          }
+
+          function checkProject(root, name, template) {
+            const site = path.join(root, name);
+            if (template === "blog") {
+              mkdirSync(site);
+              run(site, "hermet", "new", ".", "--template", "blog");
+            } else {
+              run(root, "hermet", "new", name, ...(template ? ["--template", template] : []));
+            }
+            checkDependencies(site);
+            const lock = path.join(site, "Cargo.lock");
+            if (existsSync(lock)) throw new Error("the new site already has a lock file");
+            try {
+              run(site, "hermet", "check", "--full");
+              run(site, "hermet", "build");
+            } finally {
+              // Keep the resolution in the run log before the temporary site is removed.
+              if (existsSync(lock)) {
+                console.log(`::group::${name} dependency versions`);
+                printLock(lock);
+                console.log("::endgroup::");
+              } else {
+                console.log(`${name} has no Cargo.lock. See Cargo's resolution diagnostics.`);
+              }
+            }
+            const built = (file, ...expected) => page(path.join(site, ".hermet/public", file), ...expected);
+            if (!template) {
+              built("index.html", "Hello, Hermet!", "src/pages/home.html");
+            } else if (template === "docs") {
+              built("index.html");
+              built("about/index.html");
+            } else if (template === "i18n") {
+              built("two-languages/index.html", '<html lang="en"', 'aria-label="Pages"', "Previous article: Home");
+              built("ja/two-languages/index.html", '<html lang="ja"', 'aria-label="ページ一覧"', "前の記事：ホーム");
+            } else if (template === "blog") {
+              built("blog/index.html");
+              built("blog/first-post/index.html");
+            }
+          }
+
+          for (const [name, template] of [["my-site", null], ["my-docs", "docs"], ["my-guide", "i18n"], ["my-list", "todo"], ["my-blog", "blog"]]) {
+            console.log(`Checking ${name}`);
+            const root = mkdtempSync(path.join(tmpdir(), "fresh-site-"));
+            try {
+              checkProject(root, name, template);
+            } catch (error) {
+              console.log(`::error::${name} failed. ${error.message}`);
+              process.exitCode = 1;
+              break;
+            } finally {
+              rmSync(root, { recursive: true, force: true });
+            }
+          }

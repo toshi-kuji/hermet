@@ -1,7 +1,8 @@
 # For the existing sample, scope Workers Editor to hermet-status. Change the scope when copying the site.
 # Review the CLI, locked dependencies and cloudflare.rs before deploying. See docs/ci-examples/README.md.
-# Deploys the status demo (examples/status) to the Worker hermet-status (manual runs only). Uses none of Node.js, npm, or
-# Wrangler, as deploy-guide.yml:
+# Deploys the status demo (examples/status) to the Worker hermet-status (manual runs only), as
+# deploy-guide.yml does. hermet uses none of Node.js, npm, or Wrangler. Node.js runs only the
+# script that checks the outputs and copies them into the checkout of the deploy job (.github/scripts/stage-deploy.mjs).
 #   1. build: cargo test of the sample -> hermet build (no API token, no API calls): the checks, the Worker
 #      (worker-build), static generation of the help pages (the render program, natively), the build record ->
 #      hermet-check-public -> save the outputs
@@ -85,7 +86,7 @@ jobs:
           name: status-build
           path: ${{ runner.temp }}/site-build
       - name: Stage the build outputs in the site
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build"
+        run: node "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.mjs" "$RUNNER_TEMP/site-build"
       # Before the deploy: every migration file must be applied already. A Worker deployed before the table it reads exists
       # fails where it reads it (2026-11-28: the knowledge base's scheduled job logged "no such table" every minute until
       # the migration was applied). This only reads the database's history and writes nothing: applying stays a decision

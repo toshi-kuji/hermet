@@ -6,7 +6,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/workerd.yml"
-      - ".github/scripts/*workerd*.py"
+      - ".github/scripts/*workerd*.mjs"
       - ".github/scripts/compare-wrangler.sh"
 
 defaults:
@@ -37,10 +37,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 .github/scripts/test-workerd.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node --test .github/scripts/update-workerd.test.mjs
       - id: registry
         if: github.event_name != 'pull_request'
-        run: python3 .github/scripts/update-workerd.py discover >> "$GITHUB_OUTPUT"
+        run: node .github/scripts/update-workerd.mjs discover >> "$GITHUB_OUTPUT"
 
   compare:
     needs: resolve
@@ -82,7 +86,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 .github/scripts/update-workerd.py apply
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node .github/scripts/update-workerd.mjs apply
       - uses: ./.github/actions/hermet-tools
       - name: CLI regression tests
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
@@ -110,7 +118,11 @@ jobs:
     steps:
       # Fresh runner. No npm install, downloaded executables or files from the test jobs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 .github/scripts/update-workerd.py apply
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node .github/scripts/update-workerd.mjs apply
       - name: Open one review per Wrangler release
         id: pr
         env:

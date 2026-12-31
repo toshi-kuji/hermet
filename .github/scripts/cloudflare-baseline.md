@@ -37,13 +37,13 @@ last release left it, and the weekly workerd update does not change it.
 4. `next-steps.txt` lists the lines that still name the previous Wrangler. They
    say what was read or tried with it. Change one only after looking again.
 5. Put `summary.md` in the pull request: the versions and a link to the results.
-   After the review, `python3 .github/scripts/cloudflare-baseline.py summary`
+   After the review, `node .github/scripts/cloudflare-baseline.mjs summary`
    prints it with the decisions.
 
 The same steps work without the workflow: `capture`, `run.sh record` for each of
 the four suites in `crates/hermet-cli/tests`, and `compared`. The commands are
-described at the top of [cloudflare-baseline.py](cloudflare-baseline.py). Node.js
-is needed for Wrangler only.
+described at the top of [cloudflare-baseline.mjs](cloudflare-baseline.mjs)
+and need Node.js, as Wrangler does.
 
 ## What is checked
 

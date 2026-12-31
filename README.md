@@ -442,7 +442,7 @@ No CI build needs Wrangler either:
 | Static generation (`[package.metadata.hermet.prerender] native = "…"`; `examples/guide`, `examples/prerender-worker`) | Not needed (the pages are rendered by a program of the site's, natively) |
 | The deploy job (`hermet deploy --no-build`) | Not needed (only Rust and `hermet`; neither the site's `build.rs` nor worker-build runs) |
 
-The samples (shop, law, guide) use neither Node.js nor Wrangler in CI, for building or deploying. For a working example to adapt to your own CI, see [docs/ci-examples/deploy-guide.yml](docs/ci-examples/deploy-guide.yml) (`hermet build` and check → hand over the artifacts → `hermet deploy --no-build`). The guide sample is configured in `cloudflare.rs`, so three things are handed over together: the Worker's folder (`build/`), `.hermet/public`, and the build record `.hermet/build-record.json`; `hermet deploy --no-build` sends nothing unless they match.
+The Hermet CLI builds and deploys a site without Node.js or Wrangler. The example CI workflows of the samples use Node.js 22 or later for one step of their own: a script checks the build's outputs and copies them into the fresh checkout of the deploy job. For a working example to adapt to your own CI, see [docs/ci-examples/deploy-guide.yml](docs/ci-examples/deploy-guide.yml) (`hermet build` and check → hand over the artifacts → `hermet deploy --no-build`). The guide sample is configured in `cloudflare.rs`, so three things are handed over together: the Worker's folder (`build/`), `.hermet/public`, and the build record `.hermet/build-record.json`; `hermet deploy --no-build` sends nothing unless they match.
 
 **A. Develop without a local Worker**
 

@@ -3,7 +3,9 @@
 # Deploys the law sample (examples/law) to the production Worker (manual runs only).
 # Also uploads the public files (fonts and images in static/; plan 11.2).
 # Public file uploads do not get through from the work environment (the proxy replaces Authorization), so it deploys from here.
-# Since 2026-11-22, uses none of Node.js, npm, or Wrangler (same shape as learn-workers-rs):
+# Since 2026-11-22, builds and deploys with hermet, which uses none of Node.js, npm, or Wrangler. Node.js runs only the
+# script that checks the outputs and copies them into the checkout of the deploy job (.github/scripts/stage-deploy.mjs).
+# Same shape as learn-workers-rs:
 #   1. build: install the Mincho font (tools/fonts.sh; fetches the tarball from the npm registry and verifies its SHA-512)
 #      -> hermet build (no API token, no API calls): the checks of hermet check --deploy -> the build in cloudflare.rs
 #      (worker-build --release) -> the build record (.hermet/build-record.json) -> public directory checks -> save the outputs
@@ -101,7 +103,7 @@ jobs:
           name: law-build
           path: ${{ runner.temp }}/site-build
       - name: Stage the build outputs in the site
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build" --fonts
+        run: node "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.mjs" "$RUNNER_TEMP/site-build" --fonts
       # Before the deploy: every migration file must be applied already (as in deploy-knowledge-base.yml). This only reads
       # the database's history and writes nothing; applying stays by hand (hermet d1 migrate DB). The statutes' text is
       # data, loaded apart from the migrations

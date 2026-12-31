@@ -74,7 +74,8 @@ The deployment job runs the CLI and evaluates `cloudflare.rs` even with `--no-bu
 
 ## Transfer the build
 
-Copy [stage-deploy.py](../../.github/scripts/stage-deploy.py) to `.github/scripts/` too. The deploy job downloads
+Copy [stage-deploy.mjs](../../.github/scripts/stage-deploy.mjs) to `.github/scripts/` too. It needs Node.js 22 or
+later, which GitHub's runners have. The deploy job downloads
 the artifact to `$RUNNER_TEMP/site-build`. Before any step uses the Cloudflare token, the script checks the
 download and copies only `build/`, `.hermet/build-record.json` and, when present, `.hermet/public/` into the
 fresh site checkout. The law sample also needs `static/fonts/*.woff2` for its CSS checks (`--fonts`).
