@@ -769,11 +769,11 @@ mod tests {
             integrity: "BBB=".into(),
             body: String::new(),
         }];
-        assert_eq!(import_map(&modules, &[]), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\"}}");
+        assert_eq!(import_map(&modules, &[], ""), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\"}}");
         assert_eq!(
             import_map(&[], &later, ""),
             "{\"imports\":{},\"integrity\":{\"/assets/menu.2.js\":\"sha256-BBB=\"}}"
         );
-        assert_eq!(import_map(&modules, &later), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\",\"/assets/menu.2.js\":\"sha256-BBB=\"}}");
+        assert_eq!(import_map(&modules, &later, ""), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\",\"/assets/menu.2.js\":\"sha256-BBB=\"}}");
     }
 }

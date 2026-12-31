@@ -4392,13 +4392,16 @@ mod tests {
             &format!("\",{late_path:?}:\"sha256-{late_integrity}\"}}}}"),
             1,
         );
-        let loader = hermet_syntax::client::loader(&[hermet_syntax::client::Later {
-            elements: vec!["x-late".into()],
-            when: hermet_syntax::client::When::Visible,
-            path: late_path.clone(),
-            integrity: late_integrity.clone(),
-            body: String::new(),
-        }]);
+        let loader = hermet_syntax::client::loader(
+            &[hermet_syntax::client::Later {
+                elements: vec!["x-late".into()],
+                when: hermet_syntax::client::When::Visible,
+                path: late_path.clone(),
+                integrity: late_integrity.clone(),
+                body: String::new(),
+            }],
+            "",
+        );
         assert!(
             loader.contains(&format!("[\"x-late\",{late_path:?}]")) && !loader.contains("x-menu"),
             "{loader}"
