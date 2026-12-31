@@ -1,0 +1,140 @@
+name: Update the crates in the lock files
+
+# Once a week, cargo update takes the newest version of each crate that the Cargo.toml files allow, in the three lock
+# files, and one pull request proposes them together: one run of the checks for all. A person decides on the merge.
+#
+# It does not change a Cargo.toml. A crate that is held there stays where it is: workers-rs, by its commit, and
+# pulldown-cmark, by `=`. The newer versions that a Cargo.toml does not allow are listed in the pull request and in the
+# summary of the run, to be looked at one by one.
+#
+# While its pull request is open, a run proposes nothing more. When the pull request is out of date or conflicts with
+# main, close it and run this workflow by hand on main.
+#
+# Known vulnerabilities are looked for by audit.yml.
+on:
+  schedule:
+    - cron: "7 5 * * 1"
+  workflow_dispatch:
+  # A change to this file: what the update would be, without a pull request
+  pull_request:
+    paths:
+      - ".github/workflows/crates.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crates-update-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Take no version that needs a newer Rust than the rust-version of the Cargo.toml files
+  CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+  CARGO_TERM_COLOR: never
+
+jobs:
+  # Reads the crates.io index and builds nothing: no code of a crate runs here or in the job below
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - id: update
+        run: |
+          mkdir "$RUNNER_TEMP/update"
+          report="$RUNNER_TEMP/update/report.md"
+          for dir in . crates/hermet-cli website; do
+            lock="${dir#.}/Cargo.lock"
+            lock="${lock#/}"
+            log="$RUNNER_TEMP/log"
+            if ! cargo update --verbose --manifest-path "$dir/Cargo.toml" 2> "$log"; then
+              cat "$log" >&2
+              exit 1
+            fi
+            cat "$log"
+            {
+              echo "### \`$lock\`"
+              echo
+              echo '```'
+              grep -E '^ +(Updating|Adding|Removing|Downgrading) [^ ]+ v[0-9]' "$log" || echo "Nothing to update"
+              echo '```'
+              echo
+              if held=$(grep -E '^ +Unchanged .*\(available: ' "$log"); then
+                echo "Newer versions that are not taken:"
+                echo
+                echo '```'
+                echo "$held"
+                echo '```'
+                echo
+              fi
+            } >> "$report"
+          done
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          git diff --binary > "$RUNNER_TEMP/update/locks.patch"
+          if [[ -s "$RUNNER_TEMP/update/locks.patch" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crates-update
+          path: ${{ runner.temp }}/update
+          retention-days: 7
+
+  propose:
+    needs: update
+    if: github.event_name != 'pull_request' && needs.update.outputs.changed == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crates-update
+          path: ${{ runner.temp }}/update
+      - name: Open one pull request for the three lock files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Actions string comparisons ignore case. Only main can produce an update.
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          open=$(
+            gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main |
+              jq -r --arg repo "$GITHUB_REPOSITORY" '
+                .[] | select(.head.repo.full_name == $repo and (.head.ref | startswith("automation/crates-")))
+                | .html_url'
+          )
+          if [[ -n "$open" ]]; then
+            echo "Still open: $open" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git apply --index "$RUNNER_TEMP/update/locks.patch"
+          # The patch holds the lock files and nothing else
+          test -z "$(git diff --cached --name-only | grep -vxE '(crates/hermet-cli/|website/)?Cargo\.lock')"
+          title="Update the crates in the lock files ($(date -u +%F))"
+          branch="automation/crates-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "$title"
+          git push origin "HEAD:refs/heads/$branch"
+          {
+            cat <<EOF
+          The newest versions that the \`Cargo.toml\` files allow, from \`cargo update\` ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). No \`Cargo.toml\` changes.
+
+          **CI and Website start when a maintainer selects "Approve workflows to run" below**: GitHub holds the checks of a pull request that a workflow opened. Merge when they pass. For the CLI on macOS and Windows, run \`cli-os.yml\` on this branch by hand.
+
+          EOF
+            cat "$RUNNER_TEMP/update/report.md"
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"
