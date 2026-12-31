@@ -52,8 +52,8 @@ on:
       - "!.github/scripts/release-checks.sh"
       - "!.github/scripts/release-checks.test.sh"
       - "!.github/scripts/cloudflare-baseline.md"
-      - "!.github/scripts/cloudflare-baseline.py"
-      - "!.github/scripts/test-cloudflare-baseline.py"
+      - "!.github/scripts/cloudflare-baseline.mjs"
+      - "!.github/scripts/cloudflare-baseline.test.mjs"
   pull_request:
     paths: *ci-paths
   workflow_dispatch:
@@ -148,6 +148,9 @@ jobs:
         run: |
           command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
           HERMET_SITEMAP_XSD="$GITHUB_WORKSPACE/.github/schemas/sitemap-0.9/sitemap.xsd" cargo test --locked -p hermet-syntax --lib -- --exact tests::a_sitemap_with_dates_is_valid_against_the_sitemap_schema
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
       # The script tests also check the versions in the checkout. Keep that quick
       # check for ordinary code changes, including changes mixed with README edits.
       - name: Check the versions in the manifests, install commands and guide
@@ -160,16 +163,13 @@ jobs:
         run: |
           bash .github/scripts/publish-crates.test.sh
           bash .github/scripts/release-checks.test.sh
-          python3 .github/scripts/test-cloudflare-baseline.py
+          node --test .github/scripts/cloudflare-baseline.test.mjs
       - name: cargo test (CLI, separate workspace)
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
       - name: cargo test (hermet-build with the experimental feature experimental-island-bundle; used by the shop in production; plan 9.2)
         run: cargo test --locked -p hermet-build --features experimental-island-bundle
       - name: Fuzzing (20,000 cases) and inputs for the differential tests against a browser
         run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
       - name: Dependency allowlist (plan 3.3)
         run: node scripts/check-deps.cjs
       - name: Pinned contrast pairs of the examples

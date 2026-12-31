@@ -46,8 +46,8 @@ on:
       - "scripts/with-hermet-dev.sh"
       - ".github/workflows/website.yml"
       - ".github/actions/hermet-tools/**"
-      - ".github/scripts/stage-deploy.py"
-      - ".github/scripts/test-stage-deploy.py"
+      - ".github/scripts/stage-deploy.mjs"
+      - ".github/scripts/stage-deploy.test.mjs"
   pull_request:
     paths:
       - "website/**"
@@ -58,8 +58,8 @@ on:
       - "scripts/with-hermet-dev.sh"
       - ".github/workflows/website.yml"
       - ".github/actions/hermet-tools/**"
-      - ".github/scripts/stage-deploy.py"
-      - ".github/scripts/test-stage-deploy.py"
+      - ".github/scripts/stage-deploy.mjs"
+      - ".github/scripts/stage-deploy.test.mjs"
   workflow_dispatch:
   # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch).
   # Release must pass the secret by name. Both entry points use the website-production
@@ -138,8 +138,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Node.js runs the test scripts only
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
       - name: Test the transfer of build outputs to a fresh checkout
-        run: python3 -I .github/scripts/test-stage-deploy.py
+        run: node --test .github/scripts/stage-deploy.test.mjs
       - name: Rust (stable) and wasm32
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --target wasm32-unknown-unknown
@@ -174,11 +179,6 @@ jobs:
       - name: cargo test (the site's own tests)
         working-directory: website
         run: cargo test --locked --lib
-      # Node.js runs the regression test scripts only
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          package-manager-cache: false
       - name: Book contents, navigation, languages and page URLs
         working-directory: website
         run: node tests/book.cjs
@@ -276,8 +276,12 @@ jobs:
           # The run that built this commit: this one, or the push build the plan found
           run-id: ${{ needs.plan.outputs.built_run || github.run_id }}
           github-token: ${{ github.token }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
       - name: Stage the build outputs in the site
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build"
+        run: node "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.mjs" "$RUNNER_TEMP/site-build"
       - name: hermet deploy --no-build
         shell: bash
         env:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests release-checks.sh on copies of the files that name the version: the repository as it is passes, and each place
 # left at another version is found and named. Also reads the two workflows for the checks they run. Builds nothing and
-# asks no server (`locks`, `package` and `tag` are run by the workflows themselves; test-cloudflare-baseline.py has the cases of `baseline`). Needs bash, sed and grep.
+# asks no server (`locks`, `package` and `tag` are run by the workflows themselves; cloudflare-baseline.test.mjs has the cases of `baseline`). Needs bash, sed, grep and Node.js.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)

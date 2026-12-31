@@ -91,6 +91,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
       # The checks before the tag are the script's (.github/scripts/release-checks.sh): the same ones run on a pull
       # request that changes the version (release-checks.yml), so a mistake shows there, before the merge
       - name: The version of the release

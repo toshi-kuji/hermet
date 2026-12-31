@@ -84,7 +84,7 @@ jobs:
           name: min-form-build
           path: ${{ runner.temp }}/site-build
       - name: Stage the build outputs in the site
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build"
+        run: node "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.mjs" "$RUNNER_TEMP/site-build"
       - name: hermet deploy --no-build
         shell: bash
         env:

@@ -101,7 +101,7 @@ jobs:
           name: law-build
           path: ${{ runner.temp }}/site-build
       - name: Stage the build outputs in the site
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build" --fonts
+        run: node "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.mjs" "$RUNNER_TEMP/site-build" --fonts
       # Before the deploy: every migration file must be applied already (as in deploy-knowledge-base.yml). This only reads
       # the database's history and writes nothing; applying stays by hand (hermet d1 migrate DB). The statutes' text is
       # data, loaded apart from the migrations

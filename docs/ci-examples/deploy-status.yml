@@ -85,7 +85,7 @@ jobs:
           name: status-build
           path: ${{ runner.temp }}/site-build
       - name: Stage the build outputs in the site
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build"
+        run: node "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.mjs" "$RUNNER_TEMP/site-build"
       # Before the deploy: every migration file must be applied already. A Worker deployed before the table it reads exists
       # fails where it reads it (2026-11-28: the knowledge base's scheduled job logged "no such table" every minute until
       # the migration was applied). This only reads the database's history and writes nothing: applying stays a decision

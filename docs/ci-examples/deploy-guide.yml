@@ -88,7 +88,7 @@ jobs:
           name: guide-build
           path: ${{ runner.temp }}/site-build
       - name: Stage the build outputs in the site
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.py" "$RUNNER_TEMP/site-build"
+        run: node "$GITHUB_WORKSPACE/.github/scripts/stage-deploy.mjs" "$RUNNER_TEMP/site-build"
       # Checks (the artifacts against the build record, before any API call) -> public file upload -> Worker -> workers.dev
       # settings. The deploy target is mode default of cloudflare.rs (the job evaluates it; the token is not passed to that)
       - name: hermet deploy --no-build
