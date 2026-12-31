@@ -12,11 +12,9 @@
 //     the queue
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import https from "node:https";
 import path from "node:path";
 import { test } from "node:test";
-import { baseUrl, excludes, hermetDev, includes, seconds, wait } from "../../../scripts/site-test.mjs";
+import { baseUrl, excludes, hermetDev, includes, seconds, sessionKv, wait } from "../../../scripts/site-test.mjs";
 import { SAME, fromCache, site, split } from "./site.mjs";
 
 const base = baseUrl("http://127.0.0.1:8790");
@@ -114,18 +112,11 @@ await test("the header gives the editor the Review link, and no New post", () =>
 await test("the header shows the fixed (editor) display field", () => includes(header, "<strong>(editor)</strong>"));
 // On hermet dev (tests/local.sh, and CI) this must run: a missing admin.json is a failure, not a skip
 if (base.startsWith("http://127.0.0.1:")) {
-  const admin = JSON.parse(readFileSync(path.join(SITE, ".hermet/dev/default/admin.json"), "utf8"));
   // The cookie is tag.sessionID.keyNumber.expiry.MAC; the KV key is session:<sessionID>
   const parts = (editor.get("__Host-hermet-session") ?? "").split(".");
   await test("the editor's session cookie has its five parts (tag, session ID, key number, expiry, MAC)", () => assert.equal(parts.length, 5));
   await test("the editor session stored in KV holds (editor) and never EDITOR_NAME", async () => {
-    const stored = await new Promise((resolve, reject) => {
-      https.get({ host: "127.0.0.1", port: admin.port, path: `/kv/SESSIONS/session:${parts[1]}`, ca: admin.certificate, headers: { "x-hermet-dev-token": admin.token }, timeout: 5000 }, (response) => {
-        let text = "";
-        response.on("data", (chunk) => (text += chunk));
-        response.on("end", () => (response.statusCode === 200 ? resolve(text) : reject(new Error(`session KV returned HTTP ${response.statusCode}`))));
-      }).on("error", reject);
-    });
+    const stored = await sessionKv(SITE, "default", `session:${parts[1]}`);
     assert.equal(Object.fromEntries(JSON.parse(stored).values).name, "(editor)");
     excludes(stored, EDITOR);
   });
