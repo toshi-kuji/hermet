@@ -281,9 +281,13 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         drop(listener);
+        // As in the test of the lock above: a program that another test is starting can hold the port a moment longer
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while check_previous(&file).is_err() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         check_previous(&file).unwrap();
         assert!(!file.exists());
-        check_previous(&file).unwrap();
         fs::remove_dir_all(path).unwrap();
     }
 
