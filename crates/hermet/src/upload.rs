@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use futures_util::stream;
 use wasm_bindgen::{JsCast, JsValue};
-use worker::js_sys::{Function, Object, Promise, Reflect, Uint8Array};
+use worker::js_sys::{ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array};
 use worker::{Error, Headers, Request, Response, Result};
 
 use crate::{BodyLimit, FileKind, FormData, Reject, BODY_LIMIT, R2};
@@ -70,6 +70,7 @@ pub struct IncomingFile {
 struct Body {
     reader: JsValue,
     read: Function,
+    buffer: Option<ArrayBuffer>,
 }
 
 impl Body {
@@ -80,18 +81,26 @@ impl Body {
         let get: Function = Reflect::get(&stream, &"getReader".into())?.dyn_into()?;
         let reader = get.call1(&stream, &options)?;
         let read = Reflect::get(&reader, &"read".into())?.dyn_into()?;
-        Ok(Some(Body { reader, read }))
+        Ok(Some(Body { reader, read, buffer: None }))
     }
 
     /// The next piece. `None` at the end, and after an error
     async fn next(&mut self) -> Option<Result<Vec<u8>>> {
+        let buffer = self.buffer.take().unwrap_or_else(|| ArrayBuffer::new(64 * 1024));
         let answer: std::result::Result<Option<Vec<u8>>, JsValue> = async {
-            let promise: Promise = self.read.call1(&self.reader, &Uint8Array::new_with_length(64 * 1024))?.dyn_into()?;
+            let view = Uint8Array::new(&buffer);
+            let promise: Promise = self.read.call1(&self.reader, &view)?.dyn_into()?;
             let got = wasm_bindgen_futures::JsFuture::from(promise).await?;
             if Reflect::get(&got, &"done".into())?.is_truthy() {
                 return Ok(None);
             }
-            Ok(Some(Reflect::get(&got, &"value".into())?.dyn_into::<Uint8Array>()?.to_vec()))
+            let value: Uint8Array = Reflect::get(&got, &"value".into())?.dyn_into()?;
+            let bytes = value.to_vec();
+            let returned = value.buffer();
+            if returned.byte_length() > 0 {
+                self.buffer = Some(returned);
+            }
+            Ok(Some(bytes))
         }
         .await;
         answer.map_err(Error::from).transpose()
@@ -277,7 +286,7 @@ pub(crate) async fn run(upload: Upload, req: Request, bucket: worker::Bucket, ca
             }
             // A short file with a field after it is seen here, before the handler runs. One further on is seen by store(),
             // or below when the handler does not call it
-            if find(&buf, &end.closing[..end.closing.len() - 4]).is_some_and(|at| (at as u64) < size) {
+            if end.delimiter.find(&buf).is_some_and(|at| (at as u64) < size) {
                 return refused(400, "Bad Request", FIELD_AFTER);
             }
             let first = buf[..buf.len().min(FIRST_BYTES).min(size as usize)].to_vec();
@@ -437,6 +446,8 @@ struct FileEnd {
     size: u64,
     /// `\r\n--boundary--\r\n`
     closing: Vec<u8>,
+    /// Precomputed Horspool matcher for `\r\n--boundary`
+    delimiter: Finder,
     seen: u64,
     /// The end of what passed, for a delimiter that lies across two chunks
     before: Vec<u8>,
@@ -446,16 +457,17 @@ struct FileEnd {
 
 impl FileEnd {
     fn new(boundary: &str) -> Self {
-        FileEnd { size: 0, closing: format!("\r\n--{boundary}--\r\n").into_bytes(), seen: 0, before: Vec::new(), held: Vec::new() }
+        let closing = format!("\r\n--{boundary}--\r\n").into_bytes();
+        let delimiter = Finder::new(&closing[..closing.len() - 4]);
+        FileEnd { size: 0, closing, delimiter, seen: 0, before: Vec::new(), held: Vec::new() }
     }
 
     /// The bytes that can go on, if any.
     fn push(&mut self, chunk: Vec<u8>) -> std::result::Result<Option<Vec<u8>>, &'static str> {
-        let delimiter = &self.closing[..self.closing.len() - 4];
-        let overlap = delimiter.len() - 1;
+        let overlap = self.delimiter.needle.len() - 1;
         let from = self.seen - self.before.len() as u64;
         self.before.extend_from_slice(&chunk[..chunk.len().min(overlap)]);
-        let found = find(&self.before, delimiter).map(|at| from + at as u64).or_else(|| find(&chunk, delimiter).map(|at| self.seen + at as u64));
+        let found = self.delimiter.find(&self.before).map(|at| from + at as u64).or_else(|| self.delimiter.find(&chunk).map(|at| self.seen + at as u64));
         if found.is_some_and(|at| at < self.size) {
             return Err(FIELD_AFTER);
         }
@@ -487,26 +499,56 @@ impl FileEnd {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static SKIP_TABLE_BUILDS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Precomputed Horspool skip table for a fixed non-empty needle.
+struct Finder {
+    needle: Vec<u8>,
+    skip: [usize; 256],
+}
+
+impl Finder {
+    fn new(needle: &[u8]) -> Self {
+        assert!(!needle.is_empty());
+        #[cfg(test)]
+        SKIP_TABLE_BUILDS.with(|n| n.set(n.get() + 1));
+        let last = needle.len() - 1;
+        let mut skip = [needle.len(); 256];
+        for (i, b) in needle[..last].iter().enumerate() {
+            skip[*b as usize] = last - i;
+        }
+        Finder { needle: needle.to_vec(), skip }
+    }
+
+    fn find(&self, hay: &[u8]) -> Option<usize> {
+        let needle = self.needle.as_slice();
+        let last = needle.len() - 1;
+        if hay.len() < needle.len() {
+            return None;
+        }
+        let mut at = 0;
+        while at + last < hay.len() {
+            let end = hay[at + last];
+            if end == needle[last] && &hay[at..at + last] == &needle[..last] {
+                return Some(at);
+            }
+            at += self.skip[end as usize];
+        }
+        None
+    }
+}
+
 /// Where `needle` first is in `hay` (Horspool): a long needle is found without looking at most of the bytes. A file of
 /// many megabytes is searched for the boundary.
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    let last = needle.len() - 1;
+    assert!(!needle.is_empty());
     if hay.len() < needle.len() {
         return None;
     }
-    let mut skip = [needle.len(); 256];
-    for (i, b) in needle[..last].iter().enumerate() {
-        skip[*b as usize] = last - i;
-    }
-    let mut at = 0;
-    while at + last < hay.len() {
-        let end = hay[at + last];
-        if end == needle[last] && &hay[at..at + last] == &needle[..last] {
-            return Some(at);
-        }
-        at += skip[end as usize];
-    }
-    None
+    Finder::new(needle).find(hay)
 }
 
 #[cfg(test)]
@@ -629,5 +671,72 @@ mod tests {
             }
         }
         assert_eq!((find(b"", b"a"), find(b"abc", b"abcd"), find(b"abc", b"abc")), (None, None, Some(0)));
+    }
+
+    #[test]
+    fn file_end_matches_find_across_chunk_boundaries_and_rejects_trailing_fields() {
+        let delimiter = format!("\r\n--{B}").into_bytes();
+        let finder = Finder::new(&delimiter);
+        // Delimiter embedded at every split offset around a chunk boundary
+        let sent = body(&[("photo", Some("a.png"), &"x".repeat(80)), ("after", None, "v")]);
+        let start = ready(&sent).end;
+        let tail = &sent[start..];
+        let expected_pos = find(tail, &delimiter);
+        assert_eq!(finder.find(tail), expected_pos);
+        assert!(expected_pos.is_some());
+        let delim_at = expected_pos.unwrap();
+        // Split right inside the delimiter at every single byte offset
+        for split in (delim_at.saturating_sub(2))..=(delim_at + delimiter.len() + 2).min(tail.len()) {
+            let mut end = FileEnd::new(B);
+            end.size = (tail.len() - end.closing.len()) as u64;
+            let first = end.push(tail[..split].to_vec());
+            let result = match first {
+                Err(e) => Err(e),
+                Ok(_) => end.push(tail[split..].to_vec()).and_then(|_| end.finish()),
+            };
+            assert_eq!(result, Err(FIELD_AFTER), "split at {split}");
+        }
+        // Valid file with near-match prefixes straddling chunk boundaries
+        let tricky = format!("prefix\r\n--{}_almost\r\n--{}\r\nsuffix", &B[..B.len() - 1], &B[..B.len() - 2]);
+        let valid = body(&[("photo", Some("a.png"), &tricky)]);
+        let vstart = ready(&valid).end;
+        let vtail = &valid[vstart..];
+        assert_eq!(finder.find(vtail), find(vtail, &delimiter));
+        for split in 1..vtail.len() {
+            let mut end = FileEnd::new(B);
+            end.size = (vtail.len() - end.closing.len()) as u64;
+            let mut out = Vec::new();
+            if let Some(b) = end.push(vtail[..split].to_vec()).unwrap() {
+                out.extend(b);
+            }
+            if let Some(b) = end.push(vtail[split..].to_vec()).unwrap() {
+                out.extend(b);
+            }
+            out.extend(end.finish().unwrap());
+            assert_eq!(out, tricky.as_bytes(), "valid split at {split}");
+        }
+    }
+
+    #[test]
+    fn file_end_builds_skip_table_once_across_multi_megabyte_chunks() {
+        SKIP_TABLE_BUILDS.with(|n| n.set(0));
+        let size: usize = 4 * 1024 * 1024;
+        let mut end = FileEnd::new(B);
+        end.size = size as u64;
+        assert_eq!(SKIP_TABLE_BUILDS.with(|n| n.get()), 1);
+
+        let chunk = vec![b'a'; 64 * 1024];
+        let mut streamed = 0usize;
+        for _ in 0..(size / chunk.len()) {
+            if let Some(bytes) = end.push(chunk.clone()).unwrap() {
+                streamed += bytes.len();
+            }
+        }
+        if let Some(bytes) = end.push(end.closing.clone()).unwrap() {
+            streamed += bytes.len();
+        }
+        streamed += end.finish().unwrap().len();
+        assert_eq!(streamed, size);
+        assert_eq!(SKIP_TABLE_BUILDS.with(|n| n.get()), 1);
     }
 }
