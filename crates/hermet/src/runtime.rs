@@ -3710,14 +3710,6 @@ fn check_fixed_file(kind: &str, pattern: &Pattern, fixed_files: &[&'static str])
     }
 }
 
-fn check_route<'a>(kind: &str, pattern: &Pattern, existing: impl Iterator<Item = &'a Pattern>, fixed_files: &[&'static str]) {
-    check_reserved(kind, pattern);
-    if let Some(same) = existing.into_iter().find(|p| p.same_shape(pattern)) {
-        panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), same.source());
-    }
-    check_fixed_file(kind, pattern, fixed_files);
-}
-
 /// Paths for forms and APIs. Fixed paths only (`{param}` is not allowed). Handlers do not receive path values, so
 /// if it were allowed, the values would be silently discarded (decided 2026-11-18 after a review comment; send values in the body).
 pub(crate) fn fixed_write_path(pattern: &str) -> Pattern {
@@ -6017,6 +6009,33 @@ impl GetIndex {
     }
 }
 
+/// Lightweight index into `AppCore`'s POST route vectors (`services`, `forms`, `apis`),
+/// packed into a `usize` so `RouteTrie` stays non-generic.
+#[derive(Clone, Copy)]
+enum PostIndex {
+    Service(usize),
+    Form(usize),
+    Api(usize),
+}
+
+impl PostIndex {
+    fn encode(self) -> usize {
+        match self {
+            Self::Service(i) => i << 2,
+            Self::Form(i) => (i << 2) | 1,
+            Self::Api(i) => (i << 2) | 2,
+        }
+    }
+
+    fn decode(raw: usize) -> Self {
+        match raw & 3 {
+            0 => Self::Service(raw >> 2),
+            1 => Self::Form(raw >> 2),
+            _ => Self::Api(raw >> 2),
+        }
+    }
+}
+
 /// What a manifest holds. Every method is on [`App`]; this type has none, and no name or value of it leaves the
 /// crate: `App` does not dereference to it (a test in its documentation says so), and the crate's code reads it as
 /// `app.core`.
@@ -6029,6 +6048,10 @@ pub(crate) struct AppCore {
     logged_in: Vec<LoggedInApi>,
     /// Segment trie indexing `pages`, `cached`, and `logged_in` for O(depth * log k) shape validation and GET dispatch.
     get_trie: crate::route::RouteTrie,
+    /// Segment trie indexing fixed GET APIs in `apis` for O(depth * log k) shape validation and dispatch.
+    get_api_trie: crate::route::RouteTrie,
+    /// Segment trie indexing POST routes (`services`, `forms`, and POST entries in `apis`) for O(depth * log k) shape validation and dispatch.
+    post_trie: crate::route::RouteTrie,
     /// `generated.fixed_files` sorted once in `App::new` for O(log F) static-file collision checks without `HashSet`.
     fixed_files: Vec<&'static str>,
     /// The applications of Cloudflare Access that pages, forms and APIs name, in the order they were added to the `App`
@@ -6116,7 +6139,7 @@ impl App {
             v.sort_unstable();
             v
         };
-        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), get_trie: crate::route::RouteTrie::new(), fixed_files, access_apps: String::new(), services: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, incoming_email: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_trie: crate::route::RouteTrie::new(), websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), cached: Vec::new(), logged_in: Vec::new(), get_trie: crate::route::RouteTrie::new(), get_api_trie: crate::route::RouteTrie::new(), post_trie: crate::route::RouteTrie::new(), fixed_files, access_apps: String::new(), services: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, incoming_email: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), #[cfg(feature = "locales")] login_urls: Vec::new(), #[cfg(feature = "locales")] prepare_login: None, #[cfg(feature = "locales")] guest_login_urls: None, #[cfg(feature = "locales")] make_login: None, #[cfg(feature = "locales")] login_hooks: None, #[cfg(all(feature = "locales", feature = "markdown"))] markdown_at: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_trie: crate::route::RouteTrie::new(), websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
@@ -7245,7 +7268,7 @@ impl<L: SiteLocale> App<L> {
             Some((GetRoute::LoggedIn(a), _)) => Some(("the GET API", a.pattern.source())),
             None => None,
         }
-        .or_else(|| self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
+        .or_else(|| self.core.get_api_trie.lookup(route).map(|(index, _)| ("the GET API", self.core.apis[index].pattern.source())))
     }
 
     /// The GET route written exactly at `path` (no `{param}`), as (what it is, its path).
@@ -7562,6 +7585,14 @@ impl<L: SiteLocale> App<L> {
         }
     }
 
+    fn post_index_pattern(&self, index: PostIndex) -> &Pattern {
+        match index {
+            PostIndex::Service(i) => &self.core.services[i].pattern,
+            PostIndex::Form(i) => &self.core.forms[i].pattern,
+            PostIndex::Api(i) => &self.core.apis[i].pattern,
+        }
+    }
+
     /// The checks of a route that answers GET (a page, a GET API, a file), against the others that do and against
     /// the WebSocket routes: a WebSocket route is asked for with GET as well.
     ///
@@ -7573,8 +7604,8 @@ impl<L: SiteLocale> App<L> {
         if let Some(same) = self.core.get_trie.find_same_shape(pattern) {
             panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), self.get_index_pattern(GetIndex::decode(same)).source());
         }
-        if let Some(same) = self.core.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern).find(|p| p.same_shape(pattern)) {
-            panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), same.source());
+        if let Some(same) = self.core.get_api_trie.find_same_shape(pattern) {
+            panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), self.core.apis[same].pattern.source());
         }
         check_fixed_file(kind, pattern, &self.core.fixed_files);
         #[cfg(feature = "locales")]
@@ -7586,10 +7617,26 @@ impl<L: SiteLocale> App<L> {
         }
     }
 
+    /// The checks of a route that accepts POST (a form, a POST API, a webhook, a program API), against the others
+    /// that do, and indexing into `post_trie`. Not inlined to keep Wasm size small across manifest registrations.
+    #[inline(never)]
+    fn check_post(&mut self, kind: &str, pattern: &Pattern, index: PostIndex) {
+        check_reserved(kind, pattern);
+        if let Some(same) = self.core.post_trie.find_same_shape(pattern) {
+            panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), self.post_index_pattern(PostIndex::decode(same)).source());
+        }
+        check_fixed_file(kind, pattern, &self.core.fixed_files);
+        #[cfg(feature = "locales")]
+        if let Some(hooks) = L::hooks() {
+            refuse_language_path(hooks, kind, pattern);
+        }
+        self.core.post_trie.insert(pattern, index.encode());
+    }
+
     /// The pattern of the GET API, page or file that answers GET for `path`, if there is one.
     pub(crate) fn get_pattern_for(&self, path: &str) -> Option<&Pattern> {
-        if let Some(api) = self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(path).is_some()) {
-            return Some(&api.pattern);
+        if let Some((index, _)) = self.core.get_api_trie.lookup(path) {
+            return Some(&self.core.apis[index].pattern);
         }
         Some(match self.find_get(path)?.0 {
             GetRoute::Page(p) => &p.pattern,
@@ -7610,11 +7657,8 @@ impl<L: SiteLocale> App<L> {
 
     /// [`App::form`] for a form Hermet made, whose language type its own bound has checked (`App::email_login`).
     fn add_form<Lc>(mut self, form: Form<Lc>) -> Self {
-        check_route("form", &form.route.pattern, self.post_routes(), &self.core.fixed_files);
-        #[cfg(feature = "locales")]
-        if let Some(hooks) = L::hooks() {
-            refuse_language_path(hooks, "form", &form.route.pattern);
-        }
+        let index = PostIndex::Form(self.core.forms.len());
+        self.check_post("form", &form.route.pattern, index);
         self.guarded(form.route.access.as_ref());
         self.core.forms.push(form.route);
         self
@@ -7633,14 +7677,12 @@ impl<L: SiteLocale> App<L> {
     }
 
     fn add_api(mut self, api: Api) -> Self {
+        let index = self.core.apis.len();
         if api.is_get() {
             self.check_get("GET API", &api.pattern);
+            self.core.get_api_trie.insert(&api.pattern, index);
         } else {
-            check_route("API", &api.pattern, self.post_routes(), &self.core.fixed_files);
-            #[cfg(feature = "locales")]
-            if let Some(hooks) = L::hooks() {
-                refuse_language_path(hooks, "API", &api.pattern);
-            }
+            self.check_post("API", &api.pattern, PostIndex::Api(index));
         }
         if let ApiHandle::Post(_, Caller::Access(guard)) = &api.handle {
             self.guarded(Some(guard));
@@ -7836,22 +7878,16 @@ impl<L: SiteLocale> App<L> {
     }
 
     /// Adds a webhook entry point. Stops at startup if a POST entry point (form, POST API, webhook) has the same path.
-    pub fn webhook(self, webhook: Webhook) -> Self {
-        check_route("Webhook", &webhook.pattern, self.post_routes(), &self.core.fixed_files);
-        #[cfg(feature = "locales")]
-        if let Some(hooks) = L::hooks() {
-            refuse_language_path(hooks, "Webhook", &webhook.pattern);
-        }
+    pub fn webhook(mut self, webhook: Webhook) -> Self {
+        let index = PostIndex::Service(self.core.services.len());
+        self.check_post("Webhook", &webhook.pattern, index);
         self.add_service(webhook.into_route())
     }
 
     /// Adds a POST API for programs ([`crate::ProgramApi`]). Stops at startup if a POST entry point has the same path.
-    pub fn program_api(self, api: crate::ProgramApi) -> Self {
-        check_route("Program API", &api.pattern, self.post_routes(), &self.core.fixed_files);
-        #[cfg(feature = "locales")]
-        if let Some(hooks) = L::hooks() {
-            refuse_language_path(hooks, "Program API", &api.pattern);
-        }
+    pub fn program_api(mut self, api: crate::ProgramApi) -> Self {
+        let index = PostIndex::Service(self.core.services.len());
+        self.check_post("Program API", &api.pattern, index);
         self.add_service(api.into_route())
     }
 
@@ -7871,6 +7907,7 @@ impl<L: SiteLocale> App<L> {
     }
 
     /// Paths of entry points that answer POST (forms, POST APIs, webhooks, program APIs). Only one per shape.
+    #[cfg(feature = "locales")]
     fn post_routes(&self) -> impl Iterator<Item = &Pattern> {
         self.core.forms
             .iter()
@@ -7892,10 +7929,8 @@ impl<L: SiteLocale> App<L> {
 
     /// Whether the path has a route that answers GET and one that accepts POST (to build the 405 `Allow`).
     fn allow_for(&self, path: &str) -> &'static str {
-        let get = self.find_get(path).is_some() || self.core.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some());
-        let post = self.core.forms.iter().any(|f| f.pattern.matches(path).is_some())
-            || self.core.apis.iter().any(|a| !a.is_get() && a.pattern.matches(path).is_some())
-            || self.core.services.iter().any(|s| s.pattern.matches(path).is_some());
+        let get = self.find_get(path).is_some() || self.core.get_api_trie.lookup(path).is_some();
+        let post = self.core.post_trie.lookup(path).is_some();
         crate::allow_header(get, post)
     }
 }
@@ -8776,11 +8811,11 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
         }
     }
     // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
-    if let Some((handle, limits)) = app.core.apis.iter().find_map(|a| match &a.handle {
-        ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.limits.as_slice())),
-        _ => None,
-    }) {
-        return read(app, req, env, &url, &path, handle, limits).await;
+    if let Some((index, _)) = app.core.get_api_trie.lookup(&path) {
+        let api = &app.core.apis[index];
+        if let ApiHandle::Get(handle) = &api.handle {
+            return read(app, req, env, &url, &path, handle, api.limits.as_slice()).await;
+        }
     }
     // Redirect paths of the same page to one form (plan 7.2). A trailing / and the %xx spelling are distinct in the cache key, so
     // if a page were stored both ways, purge would leave one behind. The normalization is the same function as the Purge::Page tag (page_path)
@@ -8815,13 +8850,9 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
         ResolvedGet::Broken(why) => return Err(Error::RustError(why)),
         ResolvedGet::Unmatched => {
             // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
-            let service = app.core.services.iter().find(|s| s.pattern.matches(&path).is_some());
-            if service.is_some()
-                || app.core.forms.iter().any(|f| f.pattern.matches(&path).is_some())
-                || app.core.apis.iter().any(|a| a.pattern.matches(&path).is_some())
-            {
-                let res = match service {
-                    Some(service) if service.bare => Response::empty()?.with_status(405).with_headers(write_headers()?),
+            if let Some((index, _)) = app.core.post_trie.lookup(&path) {
+                let res = match PostIndex::decode(index) {
+                    PostIndex::Service(i) if app.core.services[i].bare => Response::empty()?.with_status(405).with_headers(write_headers()?),
                     _ => plain(405, "Method Not Allowed")?,
                 };
                 res.headers().set("allow", "POST")?;
@@ -9114,30 +9145,32 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed: Option
 /// Forms and APIs (plan chapter 12). State-changing requests go only through here.
 /// The Origin is always checked before the handler is called. Site code cannot turn this off.
 async fn write(app: &App, mut req: Request, env: Env, shared_renderer: Fetcher, url: &worker::Url, path: &str, ctx: &Context) -> Result<Response> {
-    // Webhooks and program APIs are accepted under a protection of their own (a signature, a token), not the Origin check
-    if let Some(route) = app.core.services.iter().find(|s| s.pattern.matches(path).is_some()) {
-        // What the handler works with: nobody is logged in, and no cookie is read
-        let deps = Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions: app.session_ctl(&env, None, None), queue: app.core.purge_queue, ip: None, access: None };
-        return (route.run)(ServiceCall { req, env, deps, self_origin: url.origin().ascii_serialization(), allow: app.allow_for(path) }).await;
-    }
     enum Kind<'a> {
         Form(&'a FormRoute),
         Api(&'a WriteFn, &'a Caller, &'a [crate::Limit]),
     }
-    let route = app.core.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
-        app.core.apis.iter().find_map(|a| match &a.handle {
-            ApiHandle::Post(h, caller) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, caller, &a.limits)),
-            _ => None,
-        })
-    });
-    let Some(route) = route else {
-        // A POST etc. to a path that has only a page or GET API is 405
-        if app.find_get(path).is_some() || app.core.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some()) {
-            let res = plain(405, "Method Not Allowed")?;
-            res.headers().set("allow", "GET, HEAD")?;
-            return Ok(res);
+    let route = match app.core.post_trie.lookup(path).map(|(index, _)| PostIndex::decode(index)) {
+        // Webhooks and program APIs are accepted under a protection of their own (a signature, a token), not the Origin check
+        Some(PostIndex::Service(i)) => {
+            let route = &app.core.services[i];
+            // What the handler works with: nobody is logged in, and no cookie is read
+            let deps = Deps { bindings: app.bindings(&env), cookie_header: None, shared_renderer, sessions: app.session_ctl(&env, None, None), queue: app.core.purge_queue, ip: None, access: None };
+            return (route.run)(ServiceCall { req, env, deps, self_origin: url.origin().ascii_serialization(), allow: app.allow_for(path) }).await;
         }
-        return plain(404, "Not Found");
+        Some(PostIndex::Form(i)) => Kind::Form(&app.core.forms[i]),
+        Some(PostIndex::Api(i)) => match &app.core.apis[i] {
+            Api { handle: ApiHandle::Post(h, caller), limits, .. } => Kind::Api(h, caller, limits),
+            _ => unreachable!("post_trie only indexes POST APIs"),
+        },
+        None => {
+            // A POST etc. to a path that has only a page or GET API is 405
+            if app.find_get(path).is_some() || app.core.get_api_trie.lookup(path).is_some() {
+                let res = plain(405, "Method Not Allowed")?;
+                res.headers().set("allow", "GET, HEAD")?;
+                return Ok(res);
+            }
+            return plain(404, "Not Found");
+        }
     };
     if req.method() != Method::Post {
         let res = plain(405, "Method Not Allowed")?;
@@ -15578,6 +15611,201 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_shape_panics_across_all_get_and_post_combinations() {
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(_ctx: context::ApiPost, _body: ApiBody) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(_ctx: context::Webhook, _body: WebhookBody) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(_ctx: context::ProgramApi, _body: ApiBody) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        static EMPTY: Generated = Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[],
+            lazy_head: None,
+        };
+
+        let panic_msg = |f: Box<dyn FnOnce() + std::panic::UnwindSafe>| -> String {
+            let err = std::panic::catch_unwind(f).expect_err("expected duplicate route panic");
+            err.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                .unwrap_or_default()
+        };
+
+        // Every ordered pair of GET routes (page, GET API) rejects identical shapes with exact wording.
+        #[derive(Clone, Copy)]
+        enum GetKind {
+            Page,
+            GetApi,
+        }
+        impl GetKind {
+            fn label(self) -> &'static str {
+                match self {
+                    Self::Page => "page",
+                    Self::GetApi => "GET API",
+                }
+            }
+            fn add(self, app: App, path: &str) -> App {
+                match self {
+                    Self::Page => app.page(Page::at(path, dummy_page).until_deploy()),
+                    Self::GetApi => app.api(Api::get(path, get_api)),
+                }
+            }
+        }
+        for first in [GetKind::Page, GetKind::GetApi] {
+            for second in [GetKind::Page, GetKind::GetApi] {
+                let msg = panic_msg(Box::new(move || {
+                    let app = first.add(App::new(&EMPTY), "/dup");
+                    let _ = second.add(app, "/dup");
+                }));
+                let expected = format!("{} path /dup has the same shape as /dup, declared earlier (the later one would never be selected)", second.label());
+                assert_eq!(msg, expected);
+            }
+        }
+
+        // Every ordered pair of POST routes (form, POST API, webhook, program API) rejects identical shapes with exact wording.
+        #[derive(Clone, Copy)]
+        enum PostKind {
+            Form,
+            PostApi,
+            Webhook,
+            ProgramApi,
+        }
+        impl PostKind {
+            fn label(self) -> &'static str {
+                match self {
+                    Self::Form => "form",
+                    Self::PostApi => "API",
+                    Self::Webhook => "Webhook",
+                    Self::ProgramApi => "Program API",
+                }
+            }
+            fn add(self, app: App, path: &str) -> App {
+                match self {
+                    Self::Form => app.form(Form::at(path, form_handle)),
+                    Self::PostApi => app.api(Api::post(path, post_api)),
+                    Self::Webhook => app.webhook(Webhook::at(path, Verify::hmac_sha256("x-sig", "SECRET"), hook_handle)),
+                    Self::ProgramApi => app.program_api(crate::ProgramApi::at(path, crate::Callers::anyone(), program_handle)),
+                }
+            }
+        }
+        let post_kinds = [PostKind::Form, PostKind::PostApi, PostKind::Webhook, PostKind::ProgramApi];
+        for first in post_kinds {
+            for second in post_kinds {
+                let msg = panic_msg(Box::new(move || {
+                    let app = first.add(App::new(&EMPTY), "/dup");
+                    let _ = second.add(app, "/dup");
+                }));
+                let expected = format!("{} path /dup has the same shape as /dup, declared earlier (the later one would never be selected)", second.label());
+                assert_eq!(msg, expected);
+            }
+        }
+
+        // Sharing a path between one GET route and one POST route is allowed for every pair.
+        for get_kind in [GetKind::Page, GetKind::GetApi] {
+            for post_kind in post_kinds {
+                let app = post_kind.add(get_kind.add(App::new(&EMPTY), "/shared"), "/shared");
+                assert_eq!(app.allow_for("/shared"), "GET, HEAD, POST");
+                assert_eq!(app.get_pattern_for("/shared").map(Pattern::source).as_deref(), Some("/shared"));
+            }
+        }
+    }
+
+    #[test]
+    fn post_trie_distinguishes_bare_services_and_websocket_get_pattern_precedence() {
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(_ctx: context::ApiPost, _body: ApiBody) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(_ctx: context::Webhook, _body: WebhookBody) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(_ctx: context::ProgramApi, _body: ApiBody) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        static EMPTY: Generated = Generated {
+            head: "",
+            csp: "default-src 'none'",
+            form_redirects: &[],
+            fixed_files: &[],
+            public_origin: None,
+            page_scripts: &[],
+            files: &[],
+            html_key: "",
+            websocket_classes: None,
+            page_styles: &[],
+            lazy_head: None,
+        };
+
+        let app = App::new(&EMPTY)
+            .page(Page::at("/ws/{slug}", dummy_page).until_deploy())
+            .api(Api::get("/ws/status", get_api))
+            .api(Api::post("/api/write", post_api))
+            .form(Form::at("/contact", form_handle))
+            .webhook(Webhook::at("/hooks/stripe", Verify::hmac_sha256("x-sig", "SECRET"), hook_handle))
+            .program_api(crate::ProgramApi::at("/program/orders", crate::Callers::anyone(), program_handle));
+
+        // Bare-service 405 classification via post_trie: ProgramApi is bare (empty 405 body),
+        // while Webhook, Form, and POST API are non-bare (plain 405 body).
+        let is_bare_405 = |path: &str| -> Option<bool> {
+            let (index, _) = app.core.post_trie.lookup(path)?;
+            Some(matches!(PostIndex::decode(index), PostIndex::Service(i) if app.core.services[i].bare))
+        };
+        assert_eq!(is_bare_405("/program/orders"), Some(true));
+        assert_eq!(is_bare_405("/hooks/stripe"), Some(false));
+        assert_eq!(is_bare_405("/contact"), Some(false));
+        assert_eq!(is_bare_405("/api/write"), Some(false));
+        assert_eq!(is_bare_405("/ws/status"), None);
+        assert_eq!(app.allow_for("/program/orders"), "POST");
+        assert_eq!(app.allow_for("/hooks/stripe"), "POST");
+        assert_eq!(app.allow_for("/ws/status"), "GET, HEAD");
+
+        // get_owner resolves fixed GET APIs via get_api_trie.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(app.get_owner("/ws/status", None), Some(("the page", "/ws/{slug}".to_string())));
+            let own_page = &app.core.pages[0];
+            assert_eq!(app.get_owner("/ws/status", Some(own_page)), Some(("the GET API", "/ws/status".to_string())));
+            assert_eq!(app.get_owner("/ws/other", Some(own_page)), None);
+        }
+
+        // WebSocket precedence relies on app.get_pattern_for(path) returning the fixed GET API
+        // before parameterized pages, so a fixed GET API beats a parameterized WebSocket route `/ws/{room}`.
+        let ws_pattern = Pattern::parse("/ws/{room}");
+        let status_pat = app.get_pattern_for("/ws/status").expect("fixed GET API matches /ws/status");
+        assert_eq!(status_pat.source(), "/ws/status");
+        assert!(status_pat.beats(&ws_pattern));
+
+        let other_pat = app.get_pattern_for("/ws/general").expect("page matches /ws/general");
+        assert_eq!(other_pat.source(), "/ws/{slug}");
+        assert!(!other_pat.beats(&ws_pattern));
+    }
+
+    #[test]
     #[ignore = "manual scaling benchmark, compares elapsed times"]
     fn manifest_build_and_find_get_scaling_regression() {
         use std::hint::black_box;
@@ -15723,6 +15951,229 @@ mod tests {
             let elapsed = start.elapsed();
             let us_per_build = elapsed.as_micros() / rounds as u128;
             eprintln!("manifest_build ({route_count} pages, {} forms, {route_count} fixed_files): {elapsed:?} (~{us_per_build} us/build)", form_paths.len());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual scaling benchmark, compares elapsed times"]
+    fn manifest_build_and_post_get_api_scaling_regression() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(_ctx: context::ApiPost, _body: ApiBody) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(_ctx: context::Webhook, _body: WebhookBody) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(_ctx: context::ProgramApi, _body: ApiBody) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        fn build_and_time(count: usize) -> (u128, u128) {
+            let generated: &'static Generated = Box::leak(Box::new(Generated {
+                head: "",
+                csp: "default-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: None,
+                page_scripts: &[],
+                files: &[],
+                html_key: "",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            }));
+
+            let per_kind = count / 5;
+            let get_api_paths: Vec<String> = (0..per_kind).map(|i| format!("/api/get-{i}")).collect();
+            let form_paths: Vec<String> = (0..per_kind).map(|i| format!("/form-{i}")).collect();
+            let post_api_paths: Vec<String> = (0..per_kind).map(|i| format!("/api/post-{i}")).collect();
+            let webhook_paths: Vec<String> = (0..per_kind).map(|i| format!("/hooks/w-{i}")).collect();
+            let program_paths: Vec<String> = (0..per_kind).map(|i| format!("/program/p-{i}")).collect();
+
+            let mut build_samples = Vec::with_capacity(5);
+            let mut last_app = None;
+            for _ in 0..5 {
+                let start = Instant::now();
+                let mut app = App::new(generated);
+                for p in &get_api_paths {
+                    app = app.api(Api::get(p, get_api));
+                }
+                for p in &form_paths {
+                    app = app.form(Form::at(p, form_handle));
+                }
+                for p in &post_api_paths {
+                    app = app.api(Api::post(p, post_api));
+                }
+                for p in &webhook_paths {
+                    app = app.webhook(Webhook::at(p, Verify::hmac_sha256("x-sig", "SECRET"), hook_handle));
+                }
+                for p in &program_paths {
+                    app = app.program_api(crate::ProgramApi::at(p, crate::Callers::anyone(), program_handle));
+                }
+                build_samples.push(start.elapsed().as_nanos());
+                last_app = Some(app);
+            }
+            build_samples.sort_unstable();
+
+            let app = last_app.unwrap();
+            let last = per_kind - 1;
+            let queries = [
+                format!("/api/get-{last}"),
+                format!("/form-{last}"),
+                format!("/api/post-{last}"),
+                format!("/hooks/w-{last}"),
+                format!("/program/p-{last}"),
+                "/missing/route".to_string(),
+            ];
+            let mut lookup_samples = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let start = Instant::now();
+                let mut hits = 0usize;
+                for _ in 0..300 {
+                    for q in &queries {
+                        if app.get_pattern_for(black_box(q.as_str())).is_some() {
+                            hits += 1;
+                        }
+                        hits += app.allow_for(black_box(q.as_str())).len();
+                    }
+                }
+                black_box(hits);
+                lookup_samples.push(start.elapsed().as_nanos());
+            }
+            lookup_samples.sort_unstable();
+            (build_samples[2], lookup_samples[2])
+        }
+
+        let _ = build_and_time(40);
+        let (build_40, lookup_40) = build_and_time(40);
+        let (build_200, lookup_200) = build_and_time(200);
+        let build_40 = build_40.max(1);
+        let lookup_40 = lookup_40.max(1);
+
+        eprintln!(
+            "post_get_api_scaling: build 40={build_40}ns, 200={build_200}ns ({:.2}x); lookup 40={lookup_40}ns, 200={lookup_200}ns ({:.2}x)",
+            build_200 as f64 / build_40 as f64,
+            lookup_200 as f64 / lookup_40 as f64,
+        );
+
+        // 5x routes: quadratic O(P^2 + G*A) grows ~25x, trie build grows ~5-6x.
+        assert!(
+            build_200 <= build_40 * 14,
+            "POST/GET API manifest build regressed toward quadratic scaling: 40 routes={build_40}ns, 200 routes={build_200}ns (ratio={:.2}x)",
+            build_200 as f64 / build_40 as f64
+        );
+        // 5x routes: linear lookup grows ~5x, trie lookup stays near-constant (~1x).
+        assert!(
+            lookup_200 <= lookup_40 * 3,
+            "POST/GET API lookup regressed toward linear scaling: 40 routes={lookup_40}ns, 200 routes={lookup_200}ns (ratio={:.2}x)",
+            lookup_200 as f64 / lookup_40 as f64
+        );
+    }
+
+    /// Benchmarks App manifest construction and lookup across 50 and 200 GET API / POST routes.
+    /// Run with: cargo test --locked --release -p hermet --lib post_get_api_timing_over_50_to_200_routes -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual post/get-api benchmark"]
+    fn post_get_api_timing_over_50_to_200_routes() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        async fn get_api(_ctx: context::ApiGet) -> std::result::Result<bool, Reject> {
+            Ok(true)
+        }
+        async fn post_api(_ctx: context::ApiPost, _body: ApiBody) -> std::result::Result<Json<bool>, Reject> {
+            Ok(Json::new(true))
+        }
+        async fn form_handle(_ctx: context::Form, _form: crate::FormData) -> std::result::Result<Redirect, Reject> {
+            Err(Reject::BadRequest)
+        }
+        async fn hook_handle(_ctx: context::Webhook, _body: WebhookBody) -> std::result::Result<(), Reject> {
+            Ok(())
+        }
+        async fn program_handle(_ctx: context::ProgramApi, _body: ApiBody) -> std::result::Result<crate::Answer, Reject> {
+            Ok(crate::Answer::empty(200))
+        }
+
+        for route_count in [50usize, 200usize] {
+            let generated: &'static Generated = Box::leak(Box::new(Generated {
+                head: "",
+                csp: "default-src 'none'",
+                form_redirects: &[],
+                fixed_files: &[],
+                public_origin: None,
+                page_scripts: &[],
+                files: &[],
+                html_key: "",
+                websocket_classes: None,
+                page_styles: &[],
+                lazy_head: None,
+            }));
+
+            let per_kind = route_count / 5;
+            let get_api_paths: Vec<String> = (0..per_kind).map(|i| format!("/api/get-{i}")).collect();
+            let form_paths: Vec<String> = (0..per_kind).map(|i| format!("/form-{i}")).collect();
+            let post_api_paths: Vec<String> = (0..per_kind).map(|i| format!("/api/post-{i}")).collect();
+            let webhook_paths: Vec<String> = (0..per_kind).map(|i| format!("/hooks/w-{i}")).collect();
+            let program_paths: Vec<String> = (0..per_kind).map(|i| format!("/program/p-{i}")).collect();
+
+            let rounds = 20usize;
+            let start = Instant::now();
+            let mut last_app = None;
+            for _ in 0..rounds {
+                let mut app = App::new(generated);
+                for p in &get_api_paths {
+                    app = app.api(Api::get(p, get_api));
+                }
+                for p in &form_paths {
+                    app = app.form(Form::at(p, form_handle));
+                }
+                for p in &post_api_paths {
+                    app = app.api(Api::post(p, post_api));
+                }
+                for p in &webhook_paths {
+                    app = app.webhook(Webhook::at(p, Verify::hmac_sha256("x-sig", "SECRET"), hook_handle));
+                }
+                for p in &program_paths {
+                    app = app.program_api(crate::ProgramApi::at(p, crate::Callers::anyone(), program_handle));
+                }
+                black_box(app.core.apis.len() + app.core.forms.len() + app.core.services.len());
+                last_app = Some(app);
+            }
+            let build_us = start.elapsed().as_micros() / rounds as u128;
+
+            let app = last_app.unwrap();
+            let last = per_kind - 1;
+            let queries = [
+                format!("/api/get-{last}"),
+                format!("/form-{last}"),
+                format!("/api/post-{last}"),
+                format!("/hooks/w-{last}"),
+                format!("/program/p-{last}"),
+                "/missing/route".to_string(),
+            ];
+            let iters = 2_000usize;
+            let start = Instant::now();
+            let mut acc = 0usize;
+            for _ in 0..iters {
+                for q in &queries {
+                    if app.get_pattern_for(black_box(q.as_str())).is_some() {
+                        acc += 1;
+                    }
+                    acc += app.allow_for(black_box(q.as_str())).len();
+                }
+            }
+            black_box(acc);
+            let total_lookups = (iters * queries.len()) as u128;
+            let ns_per_lookup = start.elapsed().as_nanos() / total_lookups;
+            eprintln!("post_get_api_bench ({route_count} routes = {per_kind}x5): build ~{build_us} us/build, lookup ~{ns_per_lookup} ns/query");
         }
     }
 }
