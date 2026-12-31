@@ -13,8 +13,12 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(
-        Worker::new("hermet-access-checks").compatibility_date("2026-11-13")
+        Worker::new("hermet-access-checks")
+            .compatibility_date("2026-11-13")
             .env(SESSIONS, bindings::kv().id("access-checks-sessions"))
-            .env(BRAKE, bindings::rate_limit().namespace("1360").simple(3, 60)),
+            .env(
+                BRAKE,
+                bindings::rate_limit().namespace("1360").simple(3, 60),
+            ),
     ))
 }

@@ -53,39 +53,112 @@ pub struct HistoryRow {
 hermet::template!(HistoryRow, "pages/status_history.html");
 
 /// Reads the snapshots from D1 and the incident texts from KV. Both are shared data: the Load gets no Request, cookie or user.
-async fn read(shared: &Shared, heading: &'static str, freshness: &'static str) -> Result<Option<Status>> {
+async fn read(
+    shared: &Shared,
+    heading: &'static str,
+    freshness: &'static str,
+) -> Result<Option<Status>> {
     // One statement for the snapshots and their states (source::SNAPSHOTS_SQL says why), grouped by run
-    let snapshots = group(shared.all::<JoinedRow>(STATUS_DB, SNAPSHOTS_SQL, &[]).await?);
+    let snapshots = group(
+        shared
+            .all::<JoinedRow>(STATUS_DB, SNAPSHOTS_SQL, &[])
+            .await?,
+    );
     // Before the job's first run there is no snapshot: the page says so (a 200, not a 404: the page exists)
     let Some(latest) = snapshots.first() else {
         let none = || Markup::each(std::iter::empty::<ServiceRow>());
-        return Ok(Some(Status { heading, freshness, taken_at: "not yet (the job runs once a week)".to_string(), description: String::new(), services: none(), incidents: none(), history: none() }));
+        return Ok(Some(Status {
+            heading,
+            freshness,
+            taken_at: "not yet (the job runs once a week)".to_string(),
+            description: String::new(),
+            services: none(),
+            incidents: none(),
+            history: none(),
+        }));
     };
-    let services = Markup::each(latest.services.iter().map(|(name, status)| ServiceRow { label: label(status), name: name.clone(), status: status.clone() }));
+    let services = Markup::each(latest.services.iter().map(|(name, status)| ServiceRow {
+        label: label(status),
+        name: name.clone(),
+        status: status.clone(),
+    }));
     // A key that is not there is None: before the job's first run there are no texts
-    let notices: Vec<Notice> = shared.kv_json(NOTICES, "incidents").await?.unwrap_or_default();
+    let notices: Vec<Notice> = shared
+        .kv_json(NOTICES, "incidents")
+        .await?
+        .unwrap_or_default();
     let incidents = if notices.is_empty() {
-        Markup::of(&IncidentItem { name: "None".to_string(), detail: "No open incident touches the services shown here.".to_string(), latest: String::new() })
+        Markup::of(&IncidentItem {
+            name: "None".to_string(),
+            detail: "No open incident touches the services shown here.".to_string(),
+            latest: String::new(),
+        })
     } else {
         Markup::each(notices.into_iter().map(|n| {
-            let detail = format!("{} · {} impact · {}", n.status, n.impact, n.services.join(", "));
+            let detail = format!(
+                "{} · {} impact · {}",
+                n.status,
+                n.impact,
+                n.services.join(", ")
+            );
             match n.link.as_deref().and_then(Url::https) {
-                Some(link) => Markup::of(&IncidentLinked { name: n.name, detail, latest: n.latest, link }),
-                None => Markup::of(&IncidentItem { name: n.name, detail, latest: n.latest }),
+                Some(link) => Markup::of(&IncidentLinked {
+                    name: n.name,
+                    detail,
+                    latest: n.latest,
+                    link,
+                }),
+                None => Markup::of(&IncidentItem {
+                    name: n.name,
+                    detail,
+                    latest: n.latest,
+                }),
             }
         }))
     };
     let history = Markup::each(snapshots.iter().map(|s| {
-        let affected: Vec<&str> = s.services.iter().filter(|(_, status)| status != "operational").map(|(name, _)| name.as_str()).collect();
-        HistoryRow { run: s.run, taken_at: s.taken_at.clone(), description: s.description.clone(), affected: if affected.is_empty() { "None".to_string() } else { affected.join(", ") } }
+        let affected: Vec<&str> = s
+            .services
+            .iter()
+            .filter(|(_, status)| status != "operational")
+            .map(|(name, _)| name.as_str())
+            .collect();
+        HistoryRow {
+            run: s.run,
+            taken_at: s.taken_at.clone(),
+            description: s.description.clone(),
+            affected: if affected.is_empty() {
+                "None".to_string()
+            } else {
+                affected.join(", ")
+            },
+        }
     }));
-    Ok(Some(Status { heading, freshness, taken_at: latest.taken_at.clone(), description: latest.description.clone(), services, incidents, history }))
+    Ok(Some(Status {
+        heading,
+        freshness,
+        taken_at: latest.taken_at.clone(),
+        description: latest.description.clone(),
+        services,
+        incidents,
+        history,
+    }))
 }
 
 pub async fn load(ctx: context::Page) -> Result<Option<Status>> {
-    read(ctx.shared(), "Weekly snapshot", "This page is cached for up to a day, and cleared when a new snapshot is taken.").await
+    read(
+        ctx.shared(),
+        "Weekly snapshot",
+        "This page is cached for up to a day, and cleared when a new snapshot is taken.",
+    )
+    .await
 }
 
 pub async fn load_live(ctx: context::Page) -> Result<Option<Status>> {
-    read(ctx.shared(), "Weekly snapshot (live)", "This page is checked with the database on every request.").await
+    read(
+        ctx.shared(),
+        "Weekly snapshot (live)",
+        "This page is checked with the database on every request.",
+    )
+    .await
 }

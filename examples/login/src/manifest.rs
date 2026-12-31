@@ -24,8 +24,14 @@ pub fn app() -> App {
             EmailLogin::new(DB, MAIL)
                 .secret("LOGIN_KEY")
                 .from_var("LOGIN_FROM")
-                .ask(Page::at("/login", pages::login::load).until_deploy(), pages::login::refused)
-                .code(Page::at("/login/code", pages::code::load).until_deploy(), pages::code::refused)
+                .ask(
+                    Page::at("/login", pages::login::load).until_deploy(),
+                    pages::login::refused,
+                )
+                .code(
+                    Page::at("/login/code", pages::code::load).until_deploy(),
+                    pages::code::refused,
+                )
                 .message(members::message)
                 .member(members::of)
                 .then("/account")
@@ -37,6 +43,10 @@ pub fn app() -> App {
                 .limit(Limit::exact(DB, 30, Per::Hour).per_client()),
         )
         // For members only. Who is logged in is shown by a Server Island, per request
-        .page(Page::at("/account", pages::account::load).until_deploy().only_for([MEMBER]))
+        .page(
+            Page::at("/account", pages::account::load)
+                .until_deploy()
+                .only_for([MEMBER]),
+        )
         .form(Form::at("/logout", members::logout))
 }

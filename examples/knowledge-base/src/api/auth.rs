@@ -25,17 +25,45 @@ pub async fn login(ctx: context::Form, form: FormData) -> Result<Redirect, Rejec
 }
 
 async fn start(deps: &Deps, name: &str) -> Result<hermet::Cookie, Reject> {
-    use crate::{members::DEMO, session::{NAME, SAMPLE_AUTHORS}};
+    use crate::{
+        members::DEMO,
+        session::{NAME, SAMPLE_AUTHORS},
+    };
     if SAMPLE_AUTHORS.contains(&name) {
-        return deps.sessions().start(User { id: name.to_string() }, DEMO, &[(NAME, name)]).await;
+        return deps
+            .sessions()
+            .start(
+                User {
+                    id: name.to_string(),
+                },
+                DEMO,
+                &[(NAME, name)],
+            )
+            .await;
     }
     // The editor: the name the Secret EDITOR_NAME holds (not in the code or the README). The demo login takes only a
     // name, so whoever knows it is the editor: good enough for a demo, not for a real site.
     // Store the fixed label rather than the secret itself so it is never written to KV or shown in the header.
-    if deps.bindings().secret("EDITOR_NAME").ok().is_some_and(|editor| crate::session::matches_editor(&editor, name)) {
-        return deps.sessions().start(User { id: "editor".to_string() }, crate::members::EDITOR, crate::session::EDITOR_SESSION_VALUES).await;
+    if deps
+        .bindings()
+        .secret("EDITOR_NAME")
+        .ok()
+        .is_some_and(|editor| crate::session::matches_editor(&editor, name))
+    {
+        return deps
+            .sessions()
+            .start(
+                User {
+                    id: "editor".to_string(),
+                },
+                crate::members::EDITOR,
+                crate::session::EDITOR_SESSION_VALUES,
+            )
+            .await;
     }
-    deps.sessions().start(User { id: author_id()? }, WRITER, &[(NAME, name)]).await
+    deps.sessions()
+        .start(User { id: author_id()? }, WRITER, &[(NAME, name)])
+        .await
 }
 
 /// An author ID: `w-` and 128 random bits in hex (Web Crypto `getRandomValues`). The prefix keeps it apart from any name
@@ -43,12 +71,28 @@ async fn start(deps: &Deps, name: &str) -> Result<hermet::Cookie, Reject> {
 fn author_id() -> Result<String, Reject> {
     use worker::js_sys::{Function, Object, Reflect, Uint8Array};
     use worker::wasm_bindgen::JsCast;
-    let fail = |what: &str| Reject::Internal(worker::Error::RustError(format!("crypto.getRandomValues: {what}")));
-    let crypto = Reflect::get(&worker::js_sys::global(), &"crypto".into()).map_err(|_| fail("no crypto"))?;
-    let get = Reflect::get(&crypto, &"getRandomValues".into()).ok().and_then(|f| f.dyn_into::<Function>().ok()).ok_or_else(|| fail("not a function"))?;
+    let fail = |what: &str| {
+        Reject::Internal(worker::Error::RustError(format!(
+            "crypto.getRandomValues: {what}"
+        )))
+    };
+    let crypto =
+        Reflect::get(&worker::js_sys::global(), &"crypto".into()).map_err(|_| fail("no crypto"))?;
+    let get = Reflect::get(&crypto, &"getRandomValues".into())
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok())
+        .ok_or_else(|| fail("not a function"))?;
     let bytes = Uint8Array::new_with_length(16);
-    get.call1(&crypto.unchecked_into::<Object>(), &bytes).map_err(|_| fail("the call failed"))?;
-    Ok(format!("w-{}", bytes.to_vec().iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    get.call1(&crypto.unchecked_into::<Object>(), &bytes)
+        .map_err(|_| fail("the call failed"))?;
+    Ok(format!(
+        "w-{}",
+        bytes
+            .to_vec()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    ))
 }
 
 /// `POST /logout` → ends the session and redirects 303 to the list.

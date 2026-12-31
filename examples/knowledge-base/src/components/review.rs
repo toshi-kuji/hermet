@@ -61,7 +61,11 @@ pub async fn render(ctx: context::ServerIslandWithQuery) -> Result<Option<Review
     let more = rows.len() > size as usize;
     let empty = rows.is_empty();
     let submitted = if empty {
-        let text = if page == 1 { "No post is waiting for review." } else { "No posts on this page." };
+        let text = if page == 1 {
+            "No post is waiting for review."
+        } else {
+            "No posts on this page."
+        };
         Markup::of(&Note { text })
     } else {
         Markup::each(rows.into_iter().take(size as usize).map(|r| SubmittedRow {
@@ -71,15 +75,28 @@ pub async fn render(ctx: context::ServerIslandWithQuery) -> Result<Option<Review
             summary: r.summary,
             body: r.body,
             author: r.author_name,
-            tags: if r.tags.is_empty() { "none".to_string() } else { r.tags.replace(',', ", ") },
+            tags: if r.tags.is_empty() {
+                "none".to_string()
+            } else {
+                r.tags.replace(',', ", ")
+            },
             date: r.updated_at,
         }))
     };
-    let link = |show: bool, target, label| Markup::each(show.then(|| PagerLink { url: post::review_url(target).to_url(), label }));
+    let link = |show: bool, target, label| {
+        Markup::each(show.then(|| PagerLink {
+            url: post::review_url(target).to_url(),
+            label,
+        }))
+    };
     Ok(Some(Review {
         submitted,
         page,
-        previous: if empty { link(page > 1, 1, "First page") } else { link(page > 1, page - 1, "Previous") },
+        previous: if empty {
+            link(page > 1, 1, "First page")
+        } else {
+            link(page > 1, page - 1, "Previous")
+        },
         next: link(more && page < post::REVIEW_PAGES, page + 1, "Next"),
     }))
 }

@@ -63,14 +63,25 @@ pub async fn load_in_stock(ctx: context::Page) -> Result<Option<ProductListView>
     view(ctx.shared(), "In-stock products", true).await
 }
 
-async fn view(shared: &Shared, heading: &str, in_stock_only: bool) -> Result<Option<ProductListView>> {
-    let products = catalog::all(shared).await?.into_iter().filter(|p| !in_stock_only || p.in_stock);
+async fn view(
+    shared: &Shared,
+    heading: &str,
+    in_stock_only: bool,
+) -> Result<Option<ProductListView>> {
+    let products = catalog::all(shared)
+        .await?
+        .into_iter()
+        .filter(|p| !in_stock_only || p.in_stock);
     let rows = Markup::each(products.map(|p| ProductRow {
         url: Url::local(&format!("/products/{}", p.id)).expect("same-site path"),
         price: catalog::yen(p.price),
         badges: badges(&p),
         name: p.name,
     }));
-    let view = ProductListView { heading: heading.to_string(), rows, rendered_at: worker::Date::now().to_string() };
+    let view = ProductListView {
+        heading: heading.to_string(),
+        rows,
+        rendered_at: worker::Date::now().to_string(),
+    };
     Ok(Some(view))
 }

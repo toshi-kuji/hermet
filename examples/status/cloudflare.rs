@@ -17,8 +17,16 @@ pub fn site() -> Site {
 fn worker() -> Worker {
     Worker::new("hermet-status")
         .compatibility_date("2026-11-13")
-        .env(STATUS_DB, bindings::d1().id("c69ee500-800e-41dd-ad0c-00bb662d0f83").name("hermet-status"))
-        .env(NOTICES, bindings::kv().id("176f8ccf640a42139054eab27a5281e9"))
+        .env(
+            STATUS_DB,
+            bindings::d1()
+                .id("c69ee500-800e-41dd-ad0c-00bb662d0f83")
+                .name("hermet-status"),
+        )
+        .env(
+            NOTICES,
+            bindings::kv().id("176f8ccf640a42139054eab27a5281e9"),
+        )
 }
 
 fn base() -> Config {

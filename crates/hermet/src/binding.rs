@@ -120,7 +120,10 @@ pub struct Queue<T> {
 impl<T> Queue<T> {
     /// A binding called `name` that sends messages of the type `T` (the generated constants are made with this).
     pub const fn binding(name: &'static str) -> Self {
-        Queue { name, message: PhantomData }
+        Queue {
+            name,
+            message: PhantomData,
+        }
     }
 
     /// The binding name (`env.NAME` in the Worker).
@@ -176,7 +179,11 @@ pub struct Consumer<T> {
 impl<T> Consumer<T> {
     /// The consumer called `name` in the site, receiving from the queue `queue` (the generated constants are made with this).
     pub const fn of(name: &'static str, queue: &'static str) -> Self {
-        Consumer { name, queue, message: PhantomData }
+        Consumer {
+            name,
+            queue,
+            message: PhantomData,
+        }
     }
 
     /// The site's name for the consumer.
@@ -204,7 +211,10 @@ impl<T> PartialEq for Consumer<T> {
 impl<T> Eq for Consumer<T> {}
 impl<T> std::fmt::Debug for Consumer<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Consumer").field("name", &self.name).field("queue", &self.queue).finish()
+        f.debug_struct("Consumer")
+            .field("name", &self.name)
+            .field("queue", &self.queue)
+            .finish()
     }
 }
 
@@ -269,9 +279,15 @@ mod tests {
         const JOBS: Queue<Opaque> = Queue::binding("JOBS");
         const RUN: Consumer<Opaque> = Consumer::of("RUN", "site-jobs");
         let (jobs, run) = (JOBS, RUN);
-        assert_eq!((jobs, jobs.name(), format!("{jobs:?}")), (JOBS, "JOBS", "Queue(\"JOBS\")".to_string()));
+        assert_eq!(
+            (jobs, jobs.name(), format!("{jobs:?}")),
+            (JOBS, "JOBS", "Queue(\"JOBS\")".to_string())
+        );
         assert_eq!((run, run.name(), run.queue()), (RUN, "RUN", "site-jobs"));
-        assert_eq!(format!("{run:?}"), "Consumer { name: \"RUN\", queue: \"site-jobs\" }");
+        assert_eq!(
+            format!("{run:?}"),
+            "Consumer { name: \"RUN\", queue: \"site-jobs\" }"
+        );
         assert_ne!(run, Consumer::of("RUN", "other-jobs"));
     }
 
@@ -283,7 +299,14 @@ mod tests {
         const CATALOG: D1 = D1::binding("CATALOG");
         assert_eq!(takes_d1(CATALOG), "CATALOG");
         assert_eq!(takes_d1("SHOP_DB"), "SHOP_DB");
-        assert_eq!((Kv::binding("S").name(), R2::binding("F").name(), Email::binding("M").name()), ("S", "F", "M"));
+        assert_eq!(
+            (
+                Kv::binding("S").name(),
+                R2::binding("F").name(),
+                Email::binding("M").name()
+            ),
+            ("S", "F", "M")
+        );
     }
 
     /// Where a binding is used at run time, a name of any lifetime is accepted as it was before the typed constants:

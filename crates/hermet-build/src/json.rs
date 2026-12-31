@@ -119,7 +119,10 @@ fn value(c: &[char], at: &mut usize, depth: usize) -> Option<Json> {
         '"' => string(c, at).map(Json::Str),
         _ => {
             let start = *at;
-            while c.get(*at).is_some_and(|ch| ch.is_ascii_alphanumeric() || "+-.".contains(*ch)) {
+            while c
+                .get(*at)
+                .is_some_and(|ch| ch.is_ascii_alphanumeric() || "+-.".contains(*ch))
+            {
                 *at += 1;
             }
             let word: String = c[start..*at].iter().collect();
@@ -151,13 +154,19 @@ fn number(word: &str) -> Option<Json> {
     if whole.len() > 1 && whole.starts_with('0') {
         return None;
     }
-    if !digits(whole) || fraction.is_some_and(|f| !digits(f)) || exponent.is_some_and(|e| !digits(e.strip_prefix(['+', '-']).unwrap_or(e))) {
+    if !digits(whole)
+        || fraction.is_some_and(|f| !digits(f))
+        || exponent.is_some_and(|e| !digits(e.strip_prefix(['+', '-']).unwrap_or(e)))
+    {
         return None;
     }
     if fraction.is_none() && exponent.is_none() {
         return word.parse().ok().map(Json::Int);
     }
-    word.parse().ok().filter(|n: &f64| n.is_finite()).map(Json::Num)
+    word.parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite())
+        .map(Json::Num)
 }
 
 fn string(c: &[char], at: &mut usize) -> Option<String> {
@@ -185,7 +194,10 @@ fn string(c: &[char], at: &mut usize) -> Option<String> {
                             let hex: String = c.get(*at..*at + 4)?.iter().collect();
                             *at += 4;
                             // Four hex digits exactly (from_str_radix alone would also take a sign)
-                            hex.chars().all(|h| h.is_ascii_hexdigit()).then(|| u32::from_str_radix(&hex, 16).ok()).flatten()
+                            hex.chars()
+                                .all(|h| h.is_ascii_hexdigit())
+                                .then(|| u32::from_str_radix(&hex, 16).ok())
+                                .flatten()
                         };
                         let code = unit(at)?;
                         let scalar = match code {
@@ -225,9 +237,23 @@ mod tests {
 
     #[test]
     fn reads_objects_arrays_strings_and_numbers() {
-        let j = Json::parse(r#" {"a":{"b":"x \"y\" \u3042"},"list":[1,-2.5e1,true,[]],"o":{},"n":null} "#).unwrap();
-        assert_eq!(j.get("a").unwrap().get("b").unwrap().str(), Some("x \"y\" あ"));
-        assert_eq!(j.get("list").unwrap().list(), [Json::Int(1), Json::Num(-25.0), Json::Bool(true), Json::Arr(vec![])]);
+        let j = Json::parse(
+            r#" {"a":{"b":"x \"y\" \u3042"},"list":[1,-2.5e1,true,[]],"o":{},"n":null} "#,
+        )
+        .unwrap();
+        assert_eq!(
+            j.get("a").unwrap().get("b").unwrap().str(),
+            Some("x \"y\" あ")
+        );
+        assert_eq!(
+            j.get("list").unwrap().list(),
+            [
+                Json::Int(1),
+                Json::Num(-25.0),
+                Json::Bool(true),
+                Json::Arr(vec![])
+            ]
+        );
         assert_eq!(j.get("n"), Some(&Json::Null));
         for bad in ["", "{", "{\"a\":}", "[1,]", "{\"a\":1} x", "<html>"] {
             assert_eq!(Json::parse(bad), None, "{bad}");
@@ -237,21 +263,24 @@ mod tests {
     #[test]
     fn escapes_are_json_escapes_or_nothing() {
         let read = |text: &str| Json::parse(text).and_then(|j| j.str().map(str::to_string));
-        assert_eq!(read(r#""\" \\ \/ \b \f \n \r \t""#).as_deref(), Some("\" \\ / \u{8} \u{c} \n \r \t"));
+        assert_eq!(
+            read(r#""\" \\ \/ \b \f \n \r \t""#).as_deref(),
+            Some("\" \\ / \u{8} \u{c} \n \r \t")
+        );
         assert_eq!(read(r#""\u3042\u0041""#).as_deref(), Some("あA"));
         // A surrogate pair is one character
         assert_eq!(read(r#""\uD83D\uDE00""#).as_deref(), Some("😀"));
         assert_eq!(read(r#""\ud83d\ude00!""#).as_deref(), Some("😀!"));
         for bad in [
-            r#""\q""#,             // not an escape (was read as q)
+            r#""\q""#, // not an escape (was read as q)
             r#""\x41""#,
-            r#""\uD800\u0041""#,   // a high surrogate followed by something that is not a low surrogate (was read as one made-up character)
-            r#""\uD800""#,         // a high surrogate alone
+            r#""\uD800\u0041""#, // a high surrogate followed by something that is not a low surrogate (was read as one made-up character)
+            r#""\uD800""#,       // a high surrogate alone
             r#""\uD800x""#,
-            r#""\uDE00""#,         // a low surrogate alone
-            r#""\uDE00\uD83D""#,   // the two the wrong way round
-            r#""\u12""#,           // too few digits
-            r#""\u+123""#,         // a sign is not a hex digit
+            r#""\uDE00""#,       // a low surrogate alone
+            r#""\uDE00\uD83D""#, // the two the wrong way round
+            r#""\u12""#,         // too few digits
+            r#""\u+123""#,       // a sign is not a hex digit
             r#""\u12G4""#,
         ] {
             assert_eq!(Json::parse(bad), None, "{bad}");
@@ -261,7 +290,14 @@ mod tests {
     #[test]
     fn integers_are_exact_and_only_json_numbers_are_numbers() {
         // Above 2^53 a float cannot hold every integer; these must come back as written
-        for n in [9007199254740993_i64, -9007199254740993, i64::MAX, i64::MIN, 0, -1] {
+        for n in [
+            9007199254740993_i64,
+            -9007199254740993,
+            i64::MAX,
+            i64::MIN,
+            0,
+            -1,
+        ] {
             assert_eq!(Json::parse(&n.to_string()), Some(Json::Int(n)), "{n}");
         }
         assert_eq!(Json::parse("1.5"), Some(Json::Num(1.5)));
@@ -271,7 +307,27 @@ mod tests {
         assert_eq!(Json::parse("-2.5e1"), Some(Json::Num(-25.0)));
         assert_eq!(Json::parse("1E2"), Some(Json::Num(100.0)));
         // Not JSON, though Rust's float parser would read them; and an integer that does not fit is refused, not rounded
-        for bad in ["NaN", "nan", "inf", "-inf", "infinity", "+1", ".5", "1.", "1e", "--1", "1e400", "9223372036854775808", "01", "-00", "00", "01.5", "\"a\nb\"", "\"a\tb\"", "\"\u{0}\""] {
+        for bad in [
+            "NaN",
+            "nan",
+            "inf",
+            "-inf",
+            "infinity",
+            "+1",
+            ".5",
+            "1.",
+            "1e",
+            "--1",
+            "1e400",
+            "9223372036854775808",
+            "01",
+            "-00",
+            "00",
+            "01.5",
+            "\"a\nb\"",
+            "\"a\tb\"",
+            "\"\u{0}\"",
+        ] {
             assert_eq!(Json::parse(bad), None, "{bad}");
         }
     }

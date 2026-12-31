@@ -12,10 +12,16 @@ use std::io::Read;
 fn main() {
     let lines = std::env::args().any(|a| a == "--lines");
     let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).expect("cannot read standard input");
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .expect("cannot read standard input");
     let mut failed = 0;
     if lines {
-        for (n, line) in input.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        for (n, line) in input
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
             let html = match decode_json_string(line.trim()) {
                 Some(h) => h,
                 None => {

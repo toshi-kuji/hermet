@@ -13,7 +13,8 @@ from pathlib import Path
 
 SOURCE = Path("crates/hermet-cli/src/workerd.rs")
 REGISTRY = "https://registry.npmjs.org"
-PACKAGE = re.compile(r'"((?:linux|darwin|windows)-(?:64|arm64))", "([0-9a-f]{64})", "([0-9a-f]{64})"')
+# The strings of a row can be on one line or on a line each
+PACKAGE = re.compile(r'"((?:linux|darwin|windows)-(?:64|arm64))"(,\s*)"([0-9a-f]{64})"(,\s*)"([0-9a-f]{64})"')
 
 
 def get(url):
@@ -35,7 +36,7 @@ def version_line(version):
 def current(source):
     wrangler = re.search(r"workerd version shipped with Wrangler ([0-9.]+)\.", source)[1]
     runtime = re.search(r'const VERSION: &str = "([0-9.]+)"', source)[1]
-    packages = {p: [archive, exe] for p, archive, exe in PACKAGE.findall(source)}
+    packages = {p: [archive, exe] for p, _, archive, _, exe in PACKAGE.findall(source)}
     if len(packages) != int(re.search(r"; (\d+)\] = \[", source)[1]):
         raise ValueError("Unrecognized platform table")
     return wrangler, runtime, packages
@@ -90,7 +91,7 @@ def apply(candidate):
         raise ValueError("Invalid platform checksums")
     source = source.replace(f"workerd version shipped with Wrangler {old}.", f"workerd version shipped with Wrangler {version}.")
     source = source.replace(runtime, target).replace(version_line(runtime), version_line(target))
-    source = PACKAGE.sub(lambda m: f'"{m[1]}", "{hashes[m[1]][0]}", "{hashes[m[1]][1]}"', source)
+    source = PACKAGE.sub(lambda m: f'"{m[1]}"{m[2]}"{hashes[m[1]][0]}"{m[4]}"{hashes[m[1]][1]}"', source)
     source = re.sub(r"taken on \d{4}-\d\d-\d\d from", "taken from", source)
     readme = Path("README.md")
     before = f"({runtime}, the one Wrangler {old} ships)"

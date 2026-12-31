@@ -45,13 +45,24 @@ enum Env {
 impl Ctx {
     /// A context that reads the process environment.
     pub fn from_process(mode: &str) -> Self {
-        Ctx { mode: mode.to_string(), env: Env::Process, read: RefCell::default() }
+        Ctx {
+            mode: mode.to_string(),
+            env: Env::Process,
+            read: RefCell::default(),
+        }
     }
 
     /// A context with the given variables (tests).
     pub fn with_env<const N: usize>(mode: &str, env: [(&str, &str); N]) -> Self {
-        let fixed = env.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Ctx { mode: mode.to_string(), env: Env::Fixed(fixed), read: RefCell::default() }
+        let fixed = env
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Ctx {
+            mode: mode.to_string(),
+            env: Env::Fixed(fixed),
+            read: RefCell::default(),
+        }
     }
 
     /// The mode being evaluated: `default`, or a name registered with [`Site::mode`].
@@ -68,7 +79,11 @@ impl Ctx {
             Env::Process => match std::env::var(name) {
                 Ok(v) => Some(v),
                 Err(std::env::VarError::NotPresent) => None,
-                Err(std::env::VarError::NotUnicode(_)) => return Err(ConfigError::Invalid(format!("the environment variable {name} is not valid UTF-8"))),
+                Err(std::env::VarError::NotUnicode(_)) => {
+                    return Err(ConfigError::Invalid(format!(
+                        "the environment variable {name} is not valid UTF-8"
+                    )))
+                }
             },
             Env::Fixed(values) => values.get(name).cloned(),
         };
@@ -140,8 +155,14 @@ impl ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ConfigError::ModeUnknown { mode, known } => write!(f, "there is no mode \"{mode}\" (modes: {})", known.join(", ")),
-            ConfigError::EnvMissing(name) => write!(f, "the environment variable {name} is not set"),
+            ConfigError::ModeUnknown { mode, known } => write!(
+                f,
+                "there is no mode \"{mode}\" (modes: {})",
+                known.join(", ")
+            ),
+            ConfigError::EnvMissing(name) => {
+                write!(f, "the environment variable {name} is not set")
+            }
             ConfigError::ModesInvalid(why)
             | ConfigError::Invalid(why)
             | ConfigError::BindingsDiffer(why)
@@ -452,12 +473,18 @@ pub mod bindings {
         }
         /// The addresses a message may go to. A nonempty list cannot be combined with `destination_address`.
         /// Hermet omits an empty list, so it adds no recipient restriction.
-        pub fn allowed_destination_addresses<S: Into<String>>(mut self, addresses: impl IntoIterator<Item = S>) -> Self {
+        pub fn allowed_destination_addresses<S: Into<String>>(
+            mut self,
+            addresses: impl IntoIterator<Item = S>,
+        ) -> Self {
             self.allowed_destination_addresses = addresses.into_iter().map(Into::into).collect();
             self
         }
         /// The addresses a message may be sent from. Hermet omits an empty list, so it adds no sender restriction.
-        pub fn allowed_sender_addresses<S: Into<String>>(mut self, addresses: impl IntoIterator<Item = S>) -> Self {
+        pub fn allowed_sender_addresses<S: Into<String>>(
+            mut self,
+            addresses: impl IntoIterator<Item = S>,
+        ) -> Self {
             self.allowed_sender_addresses = addresses.into_iter().map(Into::into).collect();
             self
         }
@@ -533,7 +560,16 @@ pub mod triggers {
     /// settings are Cloudflare's, each with Cloudflare's default when left out:
     /// `triggers::queue(NOTIFY).name("my-site-jobs").max_retries(3).dead_letter_queue("my-site-jobs-dead")`.
     pub fn queue(consumer: crate::Consumer) -> Trigger {
-        Trigger(Kind::Queue(QueueTrigger { consumer: consumer.name(), queue: None, max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None, max_concurrency: None, retry_delay: None }))
+        Trigger(Kind::Queue(QueueTrigger {
+            consumer: consumer.name(),
+            queue: None,
+            max_batch_size: None,
+            max_batch_timeout: None,
+            max_retries: None,
+            dead_letter_queue: None,
+            max_concurrency: None,
+            retry_delay: None,
+        }))
     }
     /// A queue the Worker no longer receives from, by its name at Cloudflare: the next deploy removes this Worker as
     /// the queue's consumer. `triggers::queue_detached("my-site-jobs")`.
@@ -574,10 +610,17 @@ pub mod triggers {
         Trigger(Kind::FetchDetached(pattern.into(), Vec::new()))
     }
     impl Trigger {
-        fn queue_setting(mut self, setting: &'static str, set: impl FnOnce(&mut QueueTrigger)) -> Self {
+        fn queue_setting(
+            mut self,
+            setting: &'static str,
+            set: impl FnOnce(&mut QueueTrigger),
+        ) -> Self {
             match &mut self.0 {
                 Kind::Queue(q) => set(q),
-                Kind::Scheduled(_, misplaced) | Kind::Detached(_, misplaced) | Kind::Fetch(_, misplaced) | Kind::FetchDetached(_, misplaced) => misplaced.push(setting),
+                Kind::Scheduled(_, misplaced)
+                | Kind::Detached(_, misplaced)
+                | Kind::Fetch(_, misplaced)
+                | Kind::FetchDetached(_, misplaced) => misplaced.push(setting),
             }
             self
         }
@@ -646,7 +689,12 @@ pub mod exports {
     ///
     /// `exports.durableObject({ storage })`, `{ state: "renamed", renamedTo }` and `{ state: "deleted" }` at Cloudflare.
     pub fn durable_object(class: impl Into<String>) -> Export {
-        Export { class: class.into(), storage: None, renamed_to: None, deleted: false }
+        Export {
+            class: class.into(),
+            storage: None,
+            renamed_to: None,
+            deleted: false,
+        }
     }
     impl Export {
         /// Of a class the Worker exports: where its objects keep their data, as Cloudflare names it. `"sqlite"` for a
@@ -704,7 +752,13 @@ impl WebSockets {
     }
     /// The state of a word [`WebSockets::as_str`] wrote. `None` for any other text.
     pub fn parse(word: &str) -> Option<WebSockets> {
-        [WebSockets::Enabled, WebSockets::DisabledKeepData, WebSockets::DeleteData].into_iter().find(|state| state.as_str() == word)
+        [
+            WebSockets::Enabled,
+            WebSockets::DisabledKeepData,
+            WebSockets::DeleteData,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == word)
     }
     /// Whether the Worker exports the two classes in this state.
     pub fn exports_classes(self) -> bool {
@@ -746,7 +800,10 @@ pub enum RevocationRecord {
 ///
 /// The rooms follow [`Worker::websockets`] alone. The record is exported where the WebSocket routes keep it or
 /// [`Worker::revocation_record`] turns it on, and deleted where one of the two settings deletes and neither keeps.
-pub fn hermet_classes(websockets: Option<WebSockets>, revocation_record: Option<RevocationRecord>) -> [Option<bool>; 2] {
+pub fn hermet_classes(
+    websockets: Option<WebSockets>,
+    revocation_record: Option<RevocationRecord>,
+) -> [Option<bool>; 2] {
     let rooms = websockets.map(WebSockets::exports_classes);
     let record = if rooms == Some(true) || revocation_record == Some(RevocationRecord::Enabled) {
         Some(true)
@@ -771,25 +828,51 @@ pub trait BindingFor<N>: Sized {
 impl BindingFor<D1> for bindings::D1Binding {
     fn add(self, name: D1, worker: &mut Worker) {
         if self.id.is_none() {
-            worker.not_given.push(format!("the database ID of {} is not given: add .id(…) to bindings::d1()", name.0));
+            worker.not_given.push(format!(
+                "the database ID of {} is not given: add .id(…) to bindings::d1()",
+                name.0
+            ));
         }
-        worker.storage.push((name.0, Storage::D1(D1Db { id: self.id.unwrap_or_default(), name: self.name })));
+        worker.storage.push((
+            name.0,
+            Storage::D1(D1Db {
+                id: self.id.unwrap_or_default(),
+                name: self.name,
+            }),
+        ));
     }
 }
 impl BindingFor<Kv> for bindings::KvBinding {
     fn add(self, name: Kv, worker: &mut Worker) {
         if self.id.is_none() {
-            worker.not_given.push(format!("the namespace ID of {} is not given: add .id(…) to bindings::kv()", name.0));
+            worker.not_given.push(format!(
+                "the namespace ID of {} is not given: add .id(…) to bindings::kv()",
+                name.0
+            ));
         }
-        worker.storage.push((name.0, Storage::Kv(KvNs { id: self.id.unwrap_or_default() })));
+        worker.storage.push((
+            name.0,
+            Storage::Kv(KvNs {
+                id: self.id.unwrap_or_default(),
+            }),
+        ));
     }
 }
 impl BindingFor<R2> for bindings::R2Binding {
     fn add(self, name: R2, worker: &mut Worker) {
         if self.name.is_none() {
-            worker.not_given.push(format!("the bucket name of {} is not given: add .name(…) to bindings::r2()", name.0));
+            worker.not_given.push(format!(
+                "the bucket name of {} is not given: add .name(…) to bindings::r2()",
+                name.0
+            ));
         }
-        worker.storage.push((name.0, Storage::R2(R2Bucket { name: self.name.unwrap_or_default(), jurisdiction: self.jurisdiction })));
+        worker.storage.push((
+            name.0,
+            Storage::R2(R2Bucket {
+                name: self.name.unwrap_or_default(),
+                jurisdiction: self.jurisdiction,
+            }),
+        ));
     }
 }
 impl BindingFor<Email> for bindings::SendEmailBinding {
@@ -807,17 +890,33 @@ impl BindingFor<Email> for bindings::SendEmailBinding {
 impl BindingFor<Queue> for bindings::QueueBinding {
     fn add(self, name: Queue, worker: &mut Worker) {
         if self.name.is_none() {
-            worker.not_given.push(format!("the queue of {} is not given: add .name(…) to bindings::queue()", name.0));
+            worker.not_given.push(format!(
+                "the queue of {} is not given: add .name(…) to bindings::queue()",
+                name.0
+            ));
         }
-        worker.storage.push((name.0, Storage::Queue(QueueProducer { queue: self.name.unwrap_or_default() })));
+        worker.storage.push((
+            name.0,
+            Storage::Queue(QueueProducer {
+                queue: self.name.unwrap_or_default(),
+            }),
+        ));
     }
 }
 impl BindingFor<DurableObject> for bindings::DurableObjectBinding {
     fn add(self, name: DurableObject, worker: &mut Worker) {
         if self.export_name.is_none() {
-            worker.not_given.push(format!("the class of {} is not given: add .export_name(…) to bindings::durable_object()", name.0));
+            worker.not_given.push(format!(
+                "the class of {} is not given: add .export_name(…) to bindings::durable_object()",
+                name.0
+            ));
         }
-        worker.storage.push((name.0, Storage::DurableObject(ObjectClass { export_name: self.export_name.unwrap_or_default() })));
+        worker.storage.push((
+            name.0,
+            Storage::DurableObject(ObjectClass {
+                export_name: self.export_name.unwrap_or_default(),
+            }),
+        ));
     }
 }
 impl BindingFor<Ai> for bindings::AiBinding {
@@ -828,23 +927,37 @@ impl BindingFor<Ai> for bindings::AiBinding {
 impl BindingFor<RateLimit> for bindings::RateLimitBinding {
     fn add(self, name: RateLimit, worker: &mut Worker) {
         if self.namespace.is_none() {
-            worker.not_given.push(format!("the namespace of {} is not given: add .namespace(…) to bindings::rate_limit()", name.0));
+            worker.not_given.push(format!(
+                "the namespace of {} is not given: add .namespace(…) to bindings::rate_limit()",
+                name.0
+            ));
         }
         if self.simple.is_none() {
             worker.not_given.push(format!("the limit and the period of {} are not given: add .simple(limit, period) to bindings::rate_limit()", name.0));
         }
         let (limit, period) = self.simple.unwrap_or_default();
-        worker.storage.push((name.0, Storage::RateLimit(RateLimiter { namespace: self.namespace.unwrap_or_default(), limit, period })));
+        worker.storage.push((
+            name.0,
+            Storage::RateLimit(RateLimiter {
+                namespace: self.namespace.unwrap_or_default(),
+                limit,
+                period,
+            }),
+        ));
     }
 }
 impl<N: AsRef<str>> BindingFor<N> for bindings::TextBinding {
     fn add(self, name: N, worker: &mut Worker) {
-        worker.vars.push((name.as_ref().to_string(), Var::Text(self.0)));
+        worker
+            .vars
+            .push((name.as_ref().to_string(), Var::Text(self.0)));
     }
 }
 impl<N: AsRef<str>> BindingFor<N> for bindings::JsonBinding {
     fn add(self, name: N, worker: &mut Worker) {
-        worker.vars.push((name.as_ref().to_string(), Var::Json(self.0)));
+        worker
+            .vars
+            .push((name.as_ref().to_string(), Var::Json(self.0)));
     }
 }
 impl<N: AsRef<str>> BindingFor<N> for bindings::AssetsBinding {
@@ -1119,7 +1232,10 @@ impl Worker {
         self.compatibility_date = Some(date.to_string());
         self
     }
-    pub fn compatibility_flags<S: Into<String>>(mut self, flags: impl IntoIterator<Item = S>) -> Self {
+    pub fn compatibility_flags<S: Into<String>>(
+        mut self,
+        flags: impl IntoIterator<Item = S>,
+    ) -> Self {
         self.compatibility_flags = flags.into_iter().map(Into::into).collect();
         self
     }
@@ -1145,7 +1261,12 @@ impl Worker {
     /// Worker to the queues of `triggers::queue(…)` and removes it from those of `triggers::queue_detached(…)`; a
     /// queue the Worker receives from that the list does not name stops the deploy.
     pub fn triggers(mut self, triggers: impl IntoIterator<Item = triggers::Trigger>) -> Self {
-        (self.crons, self.consumers, self.detached, self.trigger_misuse) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        (
+            self.crons,
+            self.consumers,
+            self.detached,
+            self.trigger_misuse,
+        ) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         (self.routes, self.routes_detached) = (Vec::new(), Vec::new());
         for trigger in triggers {
             match trigger.0 {
@@ -1259,7 +1380,10 @@ impl Worker {
     ///
     /// Without it, a site with sessions stops at `hermet check --deploy`, `hermet build` and `hermet deploy`, also when
     /// the sessions were added long after the route. A host in [`Worker::domains`] is this Worker's alone and is not named.
-    pub fn shared_session_hosts<S: Into<String>>(mut self, hosts: impl IntoIterator<Item = S>) -> Self {
+    pub fn shared_session_hosts<S: Into<String>>(
+        mut self,
+        hosts: impl IntoIterator<Item = S>,
+    ) -> Self {
         self.shared_session_hosts = hosts.into_iter().map(Into::into).collect();
         self
     }
@@ -1328,7 +1452,13 @@ fn scope_ok(scope: &str) -> bool {
     scope.starts_with('/')
         && scope.ends_with('/')
         && !scope.contains("//")
-        && scope.split('/').all(|part| part != "." && part != ".." && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')))
+        && scope.split('/').all(|part| {
+            part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
+        })
 }
 
 /// Settings of the public files (Static Assets): how a request for one is answered. The name the Worker reads them by is
@@ -1457,7 +1587,10 @@ pub struct Site {
 impl Site {
     /// The site with its `default` mode (used when no mode is chosen).
     pub fn new(default: ConfigFn) -> Self {
-        Site { default, modes: Vec::new() }
+        Site {
+            default,
+            modes: Vec::new(),
+        }
     }
 
     /// Registers a named mode. A name is ASCII letters, digits, `-` and `_`, and does not start with `-` (it is typed as
@@ -1475,16 +1608,24 @@ impl Site {
         let mut names = vec!["default".to_string()];
         for (name, _) in &self.modes {
             if name.is_empty() {
-                return Err(ConfigError::ModesInvalid("a mode is registered with an empty name".into()));
+                return Err(ConfigError::ModesInvalid(
+                    "a mode is registered with an empty name".into(),
+                ));
             }
-            if name.starts_with('-') || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            if name.starts_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
                 return Err(ConfigError::ModesInvalid(format!("the mode name {name:?} is not usable: letters, digits, - and _ only, not starting with -")));
             }
             if name == "default" {
                 return Err(ConfigError::ModesInvalid("\"default\" is the mode given to Site::new; it cannot be registered again with .mode()".into()));
             }
             if names.contains(name) {
-                return Err(ConfigError::ModesInvalid(format!("the mode \"{name}\" is registered twice")));
+                return Err(ConfigError::ModesInvalid(format!(
+                    "the mode \"{name}\" is registered twice"
+                )));
             }
             names.push(name.clone());
         }
@@ -1499,7 +1640,10 @@ impl Site {
         }
         match self.modes.iter().find(|(name, _)| name == mode) {
             Some((_, f)) => Ok(*f),
-            None => Err(ConfigError::ModeUnknown { mode: mode.to_string(), known }),
+            None => Err(ConfigError::ModeUnknown {
+                mode: mode.to_string(),
+                known,
+            }),
         }
     }
 }
@@ -1518,19 +1662,29 @@ pub struct Resolved {
 /// then the result is checked.
 pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     let mut config = site.function(ctx.mode())?(ctx)?;
-    let worker = config.worker.clone().ok_or_else(|| ConfigError::Invalid("the configuration has no Worker (call .worker(Worker::new(...)))".into()))?;
+    let worker = config.worker.clone().ok_or_else(|| {
+        ConfigError::Invalid(
+            "the configuration has no Worker (call .worker(Worker::new(...)))".into(),
+        )
+    })?;
     // The settings written on the Worker, in the one place the checks and the output read them from
     config.compatibility_date = worker.compatibility_date.clone();
     config.compatibility_flags = worker.compatibility_flags.clone();
     config.observability = worker.observability.clone();
     config.assets = worker.assets.clone();
     if worker.assets_bindings.len() > 1 {
-        return Err(ConfigError::Invalid(format!("the assets binding is given twice ({}). A Worker has one", worker.assets_bindings.join(", "))));
+        return Err(ConfigError::Invalid(format!(
+            "the assets binding is given twice ({}). A Worker has one",
+            worker.assets_bindings.join(", ")
+        )));
     }
     config.assets.binding = worker.assets_bindings.first().cloned();
     // A value still holding the sample placeholder (`<your-name>`) is named as such, before the checks of its form
     if is_placeholder(&worker.name) {
-        return Err(ConfigError::Placeholder(format!("the Worker name \"{}\" is still a placeholder (<…>)", worker.name)));
+        return Err(ConfigError::Placeholder(format!(
+            "the Worker name \"{}\" is still a placeholder (<…>)",
+            worker.name
+        )));
     }
     if !worker_name_ok(&worker.name) {
         return Err(ConfigError::WorkerNameInvalid(format!(
@@ -1539,10 +1693,22 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         )));
     }
     match &config.compatibility_date {
-        None => return Err(ConfigError::CompatibilityDateMissing("compatibility_date is not set".into())),
-        Some(d) if !is_calendar_date(d) => return Err(ConfigError::CompatibilityDateInvalid(format!("compatibility_date \"{d}\" is not a date (YYYY-MM-DD)"))),
+        None => {
+            return Err(ConfigError::CompatibilityDateMissing(
+                "compatibility_date is not set".into(),
+            ))
+        }
+        Some(d) if !is_calendar_date(d) => {
+            return Err(ConfigError::CompatibilityDateInvalid(format!(
+                "compatibility_date \"{d}\" is not a date (YYYY-MM-DD)"
+            )))
+        }
         // Both are YYYY-MM-DD by now, and such dates compare as strings
-        Some(d) if d.as_str() < MIN_COMPATIBILITY_DATE => return Err(ConfigError::CompatibilityDateOld(format!("compatibility_date is too old ({d}). Use {MIN_COMPATIBILITY_DATE} or later"))),
+        Some(d) if d.as_str() < MIN_COMPATIBILITY_DATE => {
+            return Err(ConfigError::CompatibilityDateOld(format!(
+                "compatibility_date is too old ({d}). Use {MIN_COMPATIBILITY_DATE} or later"
+            )))
+        }
         Some(_) => {}
     }
     // A storage binding written without its ID or name: said as what is missing, not as an empty value
@@ -1556,27 +1722,47 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     for c in &worker.consumers {
         let name = c.consumer;
         let mut chars = name.chars();
-        let first_ok = chars.next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
+        let first_ok = chars
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
         if !first_ok || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
-            let what = if is_placeholder(name) { "is still a placeholder (<…>)" } else { "is not usable: a letter or _ first, then letters, digits and _" };
-            return Err(ConfigError::Invalid(format!("the consumer name {name:?} {what}")));
+            let what = if is_placeholder(name) {
+                "is still a placeholder (<…>)"
+            } else {
+                "is not usable: a letter or _ first, then letters, digits and _"
+            };
+            return Err(ConfigError::Invalid(format!(
+                "the consumer name {name:?} {what}"
+            )));
         }
         // The manifest names a consumer by its constant alone, and these five cannot be a Rust identifier in any spelling
         if ["_", "self", "Self", "crate", "super"].contains(&name) {
-            return Err(ConfigError::Invalid(format!("the consumer name {name:?} cannot be a Rust constant. Use another name")));
+            return Err(ConfigError::Invalid(format!(
+                "the consumer name {name:?} cannot be a Rust constant. Use another name"
+            )));
         }
         let Some(queue) = &c.queue else {
             return Err(ConfigError::Invalid(format!("the queue of the consumer {name} is not given: add .name(…) to triggers::queue({name})")));
         };
-        for (what, value) in std::iter::once(("queue", queue.as_str())).chain(c.dead_letter_queue.as_deref().map(|d| ("dead letter queue", d))) {
+        for (what, value) in std::iter::once(("queue", queue.as_str())).chain(
+            c.dead_letter_queue
+                .as_deref()
+                .map(|d| ("dead letter queue", d)),
+        ) {
             if value.trim().is_empty() {
-                return Err(ConfigError::Invalid(format!("the {what} of the consumer {name} is empty")));
+                return Err(ConfigError::Invalid(format!(
+                    "the {what} of the consumer {name} is empty"
+                )));
             }
             if is_placeholder(value) {
-                return Err(ConfigError::Placeholder(format!("the {what} of the consumer {name} (\"{value}\") is still a placeholder (<…>)")));
+                return Err(ConfigError::Placeholder(format!(
+                    "the {what} of the consumer {name} (\"{value}\") is still a placeholder (<…>)"
+                )));
             }
             if value.trim() != value {
-                return Err(ConfigError::Invalid(format!("the {what} of the consumer {name} ({value:?}) starts or ends with whitespace")));
+                return Err(ConfigError::Invalid(format!(
+                    "the {what} of the consumer {name} ({value:?}) starts or ends with whitespace"
+                )));
             }
         }
         if c.dead_letter_queue.as_deref() == Some(queue.as_str()) {
@@ -1584,26 +1770,47 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         }
         // Cloudflare's limits; anything else would only show as an API error, after the Worker was uploaded
         if c.max_batch_size.is_some_and(|n| !(1..=100).contains(&n)) {
-            return Err(ConfigError::Invalid(format!("max_batch_size of the consumer {name} is {}. Cloudflare takes 1 to 100", c.max_batch_size.unwrap_or_default())));
+            return Err(ConfigError::Invalid(format!(
+                "max_batch_size of the consumer {name} is {}. Cloudflare takes 1 to 100",
+                c.max_batch_size.unwrap_or_default()
+            )));
         }
         if c.max_batch_timeout.is_some_and(|n| n > 60) {
-            return Err(ConfigError::Invalid(format!("max_batch_timeout of the consumer {name} is {} seconds. Cloudflare takes 0 to 60", c.max_batch_timeout.unwrap_or_default())));
+            return Err(ConfigError::Invalid(format!(
+                "max_batch_timeout of the consumer {name} is {} seconds. Cloudflare takes 0 to 60",
+                c.max_batch_timeout.unwrap_or_default()
+            )));
         }
         if c.max_retries.is_some_and(|n| n > 100) {
-            return Err(ConfigError::Invalid(format!("max_retries of the consumer {name} is {}. Cloudflare takes 0 to 100", c.max_retries.unwrap_or_default())));
+            return Err(ConfigError::Invalid(format!(
+                "max_retries of the consumer {name} is {}. Cloudflare takes 0 to 100",
+                c.max_retries.unwrap_or_default()
+            )));
         }
         if c.max_concurrency.is_some_and(|n| !(1..=250).contains(&n)) {
-            return Err(ConfigError::Invalid(format!("max_concurrency of the consumer {name} is {}. Cloudflare takes 1 to 250", c.max_concurrency.unwrap_or_default())));
+            return Err(ConfigError::Invalid(format!(
+                "max_concurrency of the consumer {name} is {}. Cloudflare takes 1 to 250",
+                c.max_concurrency.unwrap_or_default()
+            )));
         }
         if c.retry_delay.is_some_and(|n| n > 86_400) {
             return Err(ConfigError::Invalid(format!("retry_delay of the consumer {name} is {} seconds. Cloudflare takes 0 to 86400 (one day)", c.retry_delay.unwrap_or_default())));
         }
     }
     for (i, c) in worker.consumers.iter().enumerate() {
-        if worker.consumers[..i].iter().any(|before| before.consumer == c.consumer) {
-            return Err(ConfigError::Invalid(format!("the consumer name {} is used twice", c.consumer)));
+        if worker.consumers[..i]
+            .iter()
+            .any(|before| before.consumer == c.consumer)
+        {
+            return Err(ConfigError::Invalid(format!(
+                "the consumer name {} is used twice",
+                c.consumer
+            )));
         }
-        if let Some(before) = worker.consumers[..i].iter().find(|before| before.queue == c.queue) {
+        if let Some(before) = worker.consumers[..i]
+            .iter()
+            .find(|before| before.queue == c.queue)
+        {
             return Err(ConfigError::Invalid(format!("the consumers {} and {} name the same queue ({}). A Worker receives from a queue once", before.consumer, c.consumer, c.queue.as_deref().unwrap_or_default())));
         }
     }
@@ -1612,13 +1819,33 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     // is one path to follow from each consumer, and it is at most as long as the list
     for start in &worker.consumers {
         let mut path = vec![start];
-        while let Some(next) = path.last().and_then(|c| c.dead_letter_queue.as_deref()).and_then(|dlq| worker.consumers.iter().find(|c| c.queue.as_deref() == Some(dlq))) {
+        while let Some(next) = path
+            .last()
+            .and_then(|c| c.dead_letter_queue.as_deref())
+            .and_then(|dlq| {
+                worker
+                    .consumers
+                    .iter()
+                    .find(|c| c.queue.as_deref() == Some(dlq))
+            })
+        {
             if next.consumer == start.consumer {
-                let names = path.iter().map(|c| c.consumer).collect::<Vec<_>>().join(", ");
-                let queues = path.iter().chain(std::iter::once(&start)).map(|c| c.queue.as_deref().unwrap_or_default()).collect::<Vec<_>>().join(" → ");
+                let names = path
+                    .iter()
+                    .map(|c| c.consumer)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let queues = path
+                    .iter()
+                    .chain(std::iter::once(&start))
+                    .map(|c| c.queue.as_deref().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join(" → ");
                 return Err(ConfigError::Invalid(format!("the dead letter queues of the consumers {names} form a ring ({queues}): a message that failed its last retry in each of them would be delivered again without end. Name another queue")));
             }
-            if path.iter().any(|c| c.consumer == next.consumer) || path.len() >= worker.consumers.len() {
+            if path.iter().any(|c| c.consumer == next.consumer)
+                || path.len() >= worker.consumers.len()
+            {
                 break; // a ring further on, which the pass that starts inside it reports
             }
             path.push(next);
@@ -1627,18 +1854,30 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     // The queues the Worker stops receiving from
     for (i, queue) in worker.detached.iter().enumerate() {
         if queue.trim().is_empty() {
-            return Err(ConfigError::Invalid("the queue of triggers::queue_detached(…) is empty".to_string()));
+            return Err(ConfigError::Invalid(
+                "the queue of triggers::queue_detached(…) is empty".to_string(),
+            ));
         }
         if is_placeholder(queue) {
-            return Err(ConfigError::Placeholder(format!("the queue of triggers::queue_detached(\"{queue}\") is still a placeholder (<…>)")));
+            return Err(ConfigError::Placeholder(format!(
+                "the queue of triggers::queue_detached(\"{queue}\") is still a placeholder (<…>)"
+            )));
         }
         if queue.trim() != queue {
-            return Err(ConfigError::Invalid(format!("the queue of triggers::queue_detached({queue:?}) starts or ends with whitespace")));
+            return Err(ConfigError::Invalid(format!(
+                "the queue of triggers::queue_detached({queue:?}) starts or ends with whitespace"
+            )));
         }
         if worker.detached[..i].contains(queue) {
-            return Err(ConfigError::Invalid(format!("triggers::queue_detached({queue:?}) is written twice")));
+            return Err(ConfigError::Invalid(format!(
+                "triggers::queue_detached({queue:?}) is written twice"
+            )));
         }
-        if let Some(c) = worker.consumers.iter().find(|c| c.queue.as_deref() == Some(queue.as_str())) {
+        if let Some(c) = worker
+            .consumers
+            .iter()
+            .find(|c| c.queue.as_deref() == Some(queue.as_str()))
+        {
             return Err(ConfigError::Invalid(format!("the queue {queue} is both received from (the consumer {}) and detached (triggers::queue_detached). Keep one of the two", c.consumer)));
         }
     }
@@ -1647,10 +1886,14 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     for (i, class) in worker.classes.iter().enumerate() {
         let name = class.class.as_str();
         if is_placeholder(name) {
-            return Err(ConfigError::Placeholder(format!("the class name \"{name}\" in Worker::exports is still a placeholder (<…>)")));
+            return Err(ConfigError::Placeholder(format!(
+                "the class name \"{name}\" in Worker::exports is still a placeholder (<…>)"
+            )));
         }
         let mut chars = name.chars();
-        let first_ok = chars.next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
+        let first_ok = chars
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
         if !first_ok || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
             return Err(ConfigError::Invalid(format!("the class name {name:?} in Worker::exports is not usable: a letter or _ first, then letters, digits and _ (the name of the Rust type with #[durable_object])")));
         }
@@ -1660,8 +1903,13 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         if is_websocket_class(name) {
             return Err(ConfigError::Invalid(format!("the class name {name} in Worker::exports is a class of Hermet's (the site's WebSocket routes run on it). Worker::websockets(…) declares it; give a class of the site's another name")));
         }
-        if worker.classes[..i].iter().any(|before| before.class == class.class) {
-            return Err(ConfigError::Invalid(format!("the class {name} is declared twice in Worker::exports")));
+        if worker.classes[..i]
+            .iter()
+            .any(|before| before.class == class.class)
+        {
+            return Err(ConfigError::Invalid(format!(
+                "the class {name} is declared twice in Worker::exports"
+            )));
         }
         match [class.storage.is_some(), class.renamed_to.is_some(), class.deleted].iter().filter(|said| **said).count() {
             0 => {
@@ -1676,24 +1924,42 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
                 )))
             }
         }
-        if let Some(storage) = class.storage.as_deref().filter(|s| !OBJECT_STORAGE.contains(s)) {
-            return Err(ConfigError::Invalid(format!("the storage of the class {name} is \"{storage}\". It must be one of: {}", OBJECT_STORAGE.join(", "))));
+        if let Some(storage) = class
+            .storage
+            .as_deref()
+            .filter(|s| !OBJECT_STORAGE.contains(s))
+        {
+            return Err(ConfigError::Invalid(format!(
+                "the storage of the class {name} is \"{storage}\". It must be one of: {}",
+                OBJECT_STORAGE.join(", ")
+            )));
         }
         if let Some(to) = &class.renamed_to {
             if to == name {
-                return Err(ConfigError::Invalid(format!("the class {name} is renamed to itself")));
+                return Err(ConfigError::Invalid(format!(
+                    "the class {name} is renamed to itself"
+                )));
             }
             if is_websocket_class(to) {
                 return Err(ConfigError::Invalid(format!("the class {name} is renamed to {to}, a class of Hermet's (the site's WebSocket routes run on it). Give the class another name")));
             }
             // Cloudflare's rule: the new name is in the same list, as a class the Worker exports
-            if !worker.classes.iter().any(|c| &c.class == to && c.storage.is_some()) {
+            if !worker
+                .classes
+                .iter()
+                .any(|c| &c.class == to && c.storage.is_some())
+            {
                 return Err(ConfigError::Invalid(format!("the class {name} is renamed to {to}, which Worker::exports does not declare with a storage: add exports::durable_object({to:?}).storage(…) to the list")));
             }
         }
     }
     // Cloudflare takes one Workers AI binding per Worker (`ai` is one table in Wrangler's configuration, not a list)
-    let ai: Vec<&str> = worker.storage.iter().filter(|(_, storage)| matches!(storage, Storage::Ai)).map(|(binding, _)| *binding).collect();
+    let ai: Vec<&str> = worker
+        .storage
+        .iter()
+        .filter(|(_, storage)| matches!(storage, Storage::Ai))
+        .map(|(binding, _)| *binding)
+        .collect();
     if ai.len() > 1 {
         return Err(ConfigError::Invalid(format!("the Workers AI binding is given twice ({}). A Worker has one, and it calls every model", ai.join(", "))));
     }
@@ -1714,27 +1980,54 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             let n = r.namespace.as_str();
             // An empty value, the placeholder and a value with whitespace at its ends are passed over here: the loop
             // below refuses each of them, for every kind of binding, with its own message
-            if !n.trim().is_empty() && !is_placeholder(n) && n.trim() == n && !(n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')) {
-                return Err(ConfigError::Invalid(format!("the namespace of {binding} ({n:?}) is not a positive whole number (\"1001\")")));
+            if !n.trim().is_empty()
+                && !is_placeholder(n)
+                && n.trim() == n
+                && !(n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "the namespace of {binding} ({n:?}) is not a positive whole number (\"1001\")"
+                )));
             }
             if r.limit == 0 {
-                return Err(ConfigError::Invalid(format!("the limit of {binding} is 0: no call would pass. Give a limit of 1 or more")));
+                return Err(ConfigError::Invalid(format!(
+                    "the limit of {binding} is 0: no call would pass. Give a limit of 1 or more"
+                )));
             }
             if r.period != 10 && r.period != 60 {
-                return Err(ConfigError::Invalid(format!("the period of {binding} is {} seconds. Cloudflare takes 10 or 60", r.period)));
+                return Err(ConfigError::Invalid(format!(
+                    "the period of {binding} is {} seconds. Cloudflare takes 10 or 60",
+                    r.period
+                )));
             }
         }
     }
     // What each binding connects to. Left empty or as the placeholder, the mistake would only show as an API error after the build
     for (binding, storage) in &worker.storage {
         let values: Vec<(&str, &str)> = match storage {
-            Storage::D1(db) => std::iter::once(("database ID", db.id.as_str())).chain(db.name.as_deref().map(|n| ("database name", n))).collect(),
-            Storage::Kv(ns) => vec![("namespace ID", ns.id.as_str())],
-            Storage::R2(b) => std::iter::once(("bucket name", b.name.as_str())).chain(b.jurisdiction.as_deref().map(|j| ("jurisdiction", j))).collect(),
-            Storage::Email(e) => (e.destination_address.as_deref().map(|a| ("destination address", a)).into_iter())
-                .chain(e.allowed_destination_addresses.iter().map(|a| ("allowed destination address", a.as_str())))
-                .chain(e.allowed_sender_addresses.iter().map(|a| ("allowed sender address", a.as_str())))
+            Storage::D1(db) => std::iter::once(("database ID", db.id.as_str()))
+                .chain(db.name.as_deref().map(|n| ("database name", n)))
                 .collect(),
+            Storage::Kv(ns) => vec![("namespace ID", ns.id.as_str())],
+            Storage::R2(b) => std::iter::once(("bucket name", b.name.as_str()))
+                .chain(b.jurisdiction.as_deref().map(|j| ("jurisdiction", j)))
+                .collect(),
+            Storage::Email(e) => (e
+                .destination_address
+                .as_deref()
+                .map(|a| ("destination address", a))
+                .into_iter())
+            .chain(
+                e.allowed_destination_addresses
+                    .iter()
+                    .map(|a| ("allowed destination address", a.as_str())),
+            )
+            .chain(
+                e.allowed_sender_addresses
+                    .iter()
+                    .map(|a| ("allowed sender address", a.as_str())),
+            )
+            .collect(),
             Storage::RateLimit(r) => vec![("namespace", r.namespace.as_str())],
             Storage::Queue(q) => vec![("queue", q.queue.as_str())],
             Storage::DurableObject(o) => vec![("class", o.export_name.as_str())],
@@ -1742,13 +2035,19 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         };
         for (what, value) in values {
             if value.trim().is_empty() {
-                return Err(ConfigError::Invalid(format!("the {what} of {binding} is empty")));
+                return Err(ConfigError::Invalid(format!(
+                    "the {what} of {binding} is empty"
+                )));
             }
             if is_placeholder(value) {
-                return Err(ConfigError::Placeholder(format!("the {what} of {binding} (\"{value}\") is still a placeholder (<…>)")));
+                return Err(ConfigError::Placeholder(format!(
+                    "the {what} of {binding} (\"{value}\") is still a placeholder (<…>)"
+                )));
             }
             if value.trim() != value {
-                return Err(ConfigError::Invalid(format!("the {what} of {binding} ({value:?}) starts or ends with whitespace")));
+                return Err(ConfigError::Invalid(format!(
+                    "the {what} of {binding} ({value:?}) starts or ends with whitespace"
+                )));
             }
             // An address restricts where mail goes or comes from: one that is not an address would restrict nothing Cloudflare can match
             if matches!(storage, Storage::Email(_)) && !is_address(value) {
@@ -1759,7 +2058,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     // A Durable Object binding reaches a class the Worker exports: one declared with a storage in this mode. Cloudflare
     // refuses the upload otherwise, and a class cannot be deleted while a binding names it
     for (binding, storage) in &worker.storage {
-        let Storage::DurableObject(o) = storage else { continue };
+        let Storage::DurableObject(o) = storage else {
+            continue;
+        };
         let class = o.export_name.as_str();
         if is_websocket_class(class) {
             return Err(ConfigError::Invalid(format!("the binding {binding} names the class {class}, a class of Hermet's (the site's WebSocket routes run on it). Only Hermet calls it: take the binding out")));
@@ -1782,44 +2083,91 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     if let BuildKind::WorkerBuild(w) = &config.build.0 {
         // A feature name goes into the build command, which is started without a shell and split at spaces
         // and it must not start with -, or the command could not tell it from an option (`--features --release`)
-        if let Some(bad) = w.features.iter().find(|f| f.is_empty() || f.starts_with('-') || !f.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'/')) {
+        if let Some(bad) = w.features.iter().find(|f| {
+            f.is_empty()
+                || f.starts_with('-')
+                || !f
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'/')
+        }) {
             return Err(ConfigError::Invalid(format!("the build feature {bad:?} is not usable: letters, digits, _, - and / only, not starting with -")));
         }
     }
     // Binding names (vars, storage, the assets binding) are how the Worker's code reaches them (`env.NAME`), and storage
     // names become Rust constants: a letter or _ first, then letters, digits and _
-    let binding_names = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref());
+    let binding_names = worker
+        .vars
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(worker.storage.iter().map(|(n, _)| *n))
+        .chain(config.assets.binding.as_deref());
     for name in binding_names {
         let mut chars = name.chars();
-        let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        let first_ok = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         if !first_ok || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            let what = if is_placeholder(name) { "is still a placeholder (<…>)" } else { "is not usable: a letter or _ first, then letters, digits and _" };
-            return Err(ConfigError::Invalid(format!("the binding name {name:?} {what}")));
+            let what = if is_placeholder(name) {
+                "is still a placeholder (<…>)"
+            } else {
+                "is not usable: a letter or _ first, then letters, digits and _"
+            };
+            return Err(ConfigError::Invalid(format!(
+                "the binding name {name:?} {what}"
+            )));
         }
     }
     // A JSON object with a key twice would lose one of the two values on the way to the Worker
-    for (what, json) in worker.vars.iter().filter_map(|(n, v)| match v { Var::Json(j) => Some((format!("the env entry {n}"), j)), Var::Text(_) => None }).chain(config.observability.iter().map(|j| ("observability".to_string(), j))) {
+    for (what, json) in worker
+        .vars
+        .iter()
+        .filter_map(|(n, v)| match v {
+            Var::Json(j) => Some((format!("the env entry {n}"), j)),
+            Var::Text(_) => None,
+        })
+        .chain(
+            config
+                .observability
+                .iter()
+                .map(|j| ("observability".to_string(), j)),
+        )
+    {
         if let Some(key) = json.repeated_key() {
-            return Err(ConfigError::Invalid(format!("{what} has the key {key:?} twice in one JSON object")));
+            return Err(ConfigError::Invalid(format!(
+                "{what} has the key {key:?} twice in one JSON object"
+            )));
         }
         if json.has_non_finite() {
             return Err(ConfigError::Invalid(format!("{what} contains a number that is not finite (NaN or an infinity), which JSON cannot represent")));
         }
     }
     // List entries the configuration is built from: not empty, no whitespace at the ends
-    let entries = config.compatibility_flags.iter().map(|f| ("a compatibility flag", f.as_str())).chain(worker.crons.iter().map(|c| ("a cron expression", c.as_str())));
+    let entries = config
+        .compatibility_flags
+        .iter()
+        .map(|f| ("a compatibility flag", f.as_str()))
+        .chain(
+            worker
+                .crons
+                .iter()
+                .map(|c| ("a cron expression", c.as_str())),
+        );
     for (what, value) in entries {
         if value.trim().is_empty() {
             return Err(ConfigError::Invalid(format!("{what} is empty")));
         }
         if value.trim() != value {
-            return Err(ConfigError::Invalid(format!("{what} ({value:?}) starts or ends with whitespace")));
+            return Err(ConfigError::Invalid(format!(
+                "{what} ({value:?}) starts or ends with whitespace"
+            )));
         }
     }
     // Custom domains: host names only. A scheme, a path, a port or a `*` would be a route (`triggers::fetch`)
     for (i, domain) in worker.domains.iter().enumerate() {
         if is_placeholder(domain) {
-            return Err(ConfigError::Placeholder(format!("the domain \"{domain}\" is still a placeholder (<…>)")));
+            return Err(ConfigError::Placeholder(format!(
+                "the domain \"{domain}\" is still a placeholder (<…>)"
+            )));
         }
         if !host_name_ok(domain) {
             return Err(ConfigError::Invalid(format!(
@@ -1827,30 +2175,44 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             )));
         }
         if worker.domains[..i].contains(domain) {
-            return Err(ConfigError::Invalid(format!("the domain {domain:?} is listed twice")));
+            return Err(ConfigError::Invalid(format!(
+                "the domain {domain:?} is listed twice"
+            )));
         }
     }
     // Routes: a host name and a path. The whole host is a custom domain's (`Worker::domains`)
     for (i, pattern) in worker.routes.iter().enumerate() {
         if is_placeholder(pattern) {
-            return Err(ConfigError::Placeholder(format!("the route \"{pattern}\" is still a placeholder (<…>)")));
+            return Err(ConfigError::Placeholder(format!(
+                "the route \"{pattern}\" is still a placeholder (<…>)"
+            )));
         }
         if let Some(problem) = route_problem(pattern) {
-            return Err(ConfigError::Invalid(format!("the route {pattern:?} {problem}")));
+            return Err(ConfigError::Invalid(format!(
+                "the route {pattern:?} {problem}"
+            )));
         }
         if worker.routes[..i].contains(pattern) {
-            return Err(ConfigError::Invalid(format!("the route {pattern:?} is listed twice")));
+            return Err(ConfigError::Invalid(format!(
+                "the route {pattern:?} is listed twice"
+            )));
         }
     }
     for (i, pattern) in worker.routes_detached.iter().enumerate() {
         if is_placeholder(pattern) {
-            return Err(ConfigError::Placeholder(format!("the route of triggers::fetch_detached(\"{pattern}\") is still a placeholder (<…>)")));
+            return Err(ConfigError::Placeholder(format!(
+                "the route of triggers::fetch_detached(\"{pattern}\") is still a placeholder (<…>)"
+            )));
         }
         if let Some(problem) = route_problem(pattern) {
-            return Err(ConfigError::Invalid(format!("the route of triggers::fetch_detached({pattern:?}) {problem}")));
+            return Err(ConfigError::Invalid(format!(
+                "the route of triggers::fetch_detached({pattern:?}) {problem}"
+            )));
         }
         if worker.routes_detached[..i].contains(pattern) {
-            return Err(ConfigError::Invalid(format!("triggers::fetch_detached({pattern:?}) is written twice")));
+            return Err(ConfigError::Invalid(format!(
+                "triggers::fetch_detached({pattern:?}) is written twice"
+            )));
         }
         if worker.routes.contains(pattern) {
             return Err(ConfigError::Invalid(format!("the route {pattern} is both added (triggers::fetch) and removed (triggers::fetch_detached). Keep one of the two")));
@@ -1858,27 +2220,56 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     }
     // A host with no route shares nothing: a mistyped name, or a route that is gone
     for (i, host) in worker.shared_session_hosts.iter().enumerate() {
-        if !worker.routes.iter().any(|r| r.split('/').next() == Some(host.as_str())) {
+        if !worker
+            .routes
+            .iter()
+            .any(|r| r.split('/').next() == Some(host.as_str()))
+        {
             return Err(ConfigError::Invalid(format!("Worker::shared_session_hosts names {host:?}, which is not the host of a route (triggers::fetch). Write the host name of a route alone (\"example.com\"), or take it out")));
         }
         if worker.shared_session_hosts[..i].contains(host) {
-            return Err(ConfigError::Invalid(format!("Worker::shared_session_hosts names {host:?} twice")));
+            return Err(ConfigError::Invalid(format!(
+                "Worker::shared_session_hosts names {host:?} twice"
+            )));
         }
     }
     // The public origin: https:// and a host name, nothing else. It is written into every page as it is
     if let Some(origin) = &config.public_origin {
         if is_placeholder(origin) {
-            return Err(ConfigError::Placeholder(format!("the public origin \"{origin}\" is still a placeholder (<…>)")));
+            return Err(ConfigError::Placeholder(format!(
+                "the public origin \"{origin}\" is still a placeholder (<…>)"
+            )));
         }
-        let Some(host) = origin.strip_prefix("https://").filter(|host| host_name_ok(host)) else {
+        let Some(host) = origin
+            .strip_prefix("https://")
+            .filter(|host| host_name_ok(host))
+        else {
             return Err(ConfigError::Invalid(format!(
                 "the public origin {origin:?} is not https:// and a host name. Write the origin alone, in lower case (\"https://shop.example.com\"): no path, no port and no / at the end"
             )));
         };
         // The hosts of its routes count beside its domains: the pages under a route are at that host
-        let hosts = || worker.domains.iter().map(String::as_str).chain(worker.routes.iter().filter_map(|r| r.split('/').next()));
+        let hosts = || {
+            worker
+                .domains
+                .iter()
+                .map(String::as_str)
+                .chain(worker.routes.iter().filter_map(|r| r.split('/').next()))
+        };
         if hosts().next().is_some() && !hosts().any(|h| h == host) {
-            let (what, listed) = if worker.routes.is_empty() { ("domains", worker.domains.clone()) } else { ("domains and routes", worker.domains.iter().chain(&worker.routes).cloned().collect()) };
+            let (what, listed) = if worker.routes.is_empty() {
+                ("domains", worker.domains.clone())
+            } else {
+                (
+                    "domains and routes",
+                    worker
+                        .domains
+                        .iter()
+                        .chain(&worker.routes)
+                        .cloned()
+                        .collect(),
+                )
+            };
             return Err(ConfigError::Invalid(format!(
                 "the public origin {origin:?} is not one of the Worker's {what} ({}). The pages would name an address this Worker is not published at",
                 listed.join(", ")
@@ -1889,7 +2280,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     if let Some(service_worker) = &config.service_worker {
         if let Some(scope) = service_worker.scope_path() {
             if is_placeholder(scope) {
-                return Err(ConfigError::Placeholder(format!("the Service Worker's scope \"{scope}\" is still a placeholder (<…>)")));
+                return Err(ConfigError::Placeholder(format!(
+                    "the Service Worker's scope \"{scope}\" is still a placeholder (<…>)"
+                )));
             }
             if !scope_ok(scope) {
                 return Err(ConfigError::Invalid(format!(
@@ -1908,7 +2301,11 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         }
     }
     // The account ID goes into the API path: the same rule as today's deploy.account_id_invalid (alphanumeric only)
-    if let Some(account) = config.account_id.as_deref().filter(|a| !a.trim().is_empty() && !is_placeholder(a)) {
+    if let Some(account) = config
+        .account_id
+        .as_deref()
+        .filter(|a| !a.trim().is_empty() && !is_placeholder(a))
+    {
         if !account.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err(ConfigError::AccountIdInvalid(format!("account_id ({account:?}) must be a string of alphanumeric characters (the Cloudflare account ID)")));
         }
@@ -1918,7 +2315,14 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     if let Some(account) = &config.account_id {
         settings.push(("account_id", account));
     }
-    for (what, value) in [("the assets binding", &config.assets.binding), ("assets html_handling", &config.assets.html_handling), ("assets not_found_handling", &config.assets.not_found_handling)] {
+    for (what, value) in [
+        ("the assets binding", &config.assets.binding),
+        ("assets html_handling", &config.assets.html_handling),
+        (
+            "assets not_found_handling",
+            &config.assets.not_found_handling,
+        ),
+    ] {
         if let Some(v) = value {
             settings.push((what, v));
         }
@@ -1928,36 +2332,86 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             return Err(ConfigError::Invalid(format!("{what} is empty")));
         }
         if is_placeholder(value) {
-            return Err(ConfigError::Placeholder(format!("{what} (\"{value}\") is still a placeholder (<…>)")));
+            return Err(ConfigError::Placeholder(format!(
+                "{what} (\"{value}\") is still a placeholder (<…>)"
+            )));
         }
         if value.trim() != value {
-            return Err(ConfigError::Invalid(format!("{what} ({value:?}) starts or ends with whitespace")));
+            return Err(ConfigError::Invalid(format!(
+                "{what} ({value:?}) starts or ends with whitespace"
+            )));
         }
     }
     for (what, value, allowed) in [
-        ("assets html_handling", &config.assets.html_handling, &["auto-trailing-slash", "force-trailing-slash", "drop-trailing-slash", "none"][..]),
-        ("assets not_found_handling", &config.assets.not_found_handling, &["single-page-application", "404-page", "none"][..]),
+        (
+            "assets html_handling",
+            &config.assets.html_handling,
+            &[
+                "auto-trailing-slash",
+                "force-trailing-slash",
+                "drop-trailing-slash",
+                "none",
+            ][..],
+        ),
+        (
+            "assets not_found_handling",
+            &config.assets.not_found_handling,
+            &["single-page-application", "404-page", "none"][..],
+        ),
     ] {
         if let Some(v) = value.as_deref().filter(|v| !allowed.contains(v)) {
-            return Err(ConfigError::Invalid(format!("{what} is \"{v}\". It must be one of: {}", allowed.join(", "))));
+            return Err(ConfigError::Invalid(format!(
+                "{what} is \"{v}\". It must be one of: {}",
+                allowed.join(", ")
+            )));
         }
     }
     if let Some(observability) = &config.observability {
         if !matches!(observability, Json::Obj(_)) {
-            return Err(ConfigError::Invalid("observability must be a JSON object (Json::obj([...]))".into()));
+            return Err(ConfigError::Invalid(
+                "observability must be a JSON object (Json::obj([...]))".into(),
+            ));
         }
     }
     // Binding names: vars, storage, and the assets binding share one namespace in the Worker, with the one Hermet adds
-    if worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).any(|n| n == WORKER_VERSION_BINDING) {
+    if worker
+        .vars
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(worker.storage.iter().map(|(n, _)| *n))
+        .chain(config.assets.binding.as_deref())
+        .any(|n| n == WORKER_VERSION_BINDING)
+    {
         return Err(ConfigError::Invalid(format!("the binding name {WORKER_VERSION_BINDING} is Hermet's own (the Worker reads its version from it). Use another name")));
     }
-    if let Some(name) = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).find(|n| n.starts_with(SESSION_KEY_PREFIX)) {
+    if let Some(name) = worker
+        .vars
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(worker.storage.iter().map(|(n, _)| *n))
+        .chain(config.assets.binding.as_deref())
+        .find(|n| n.starts_with(SESSION_KEY_PREFIX))
+    {
         return Err(ConfigError::Invalid(format!("the binding name {name} is Hermet's own (a session key: a secret that `hermet deploy` makes, never a value in this file). Use another name")));
     }
-    if let Some(name) = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).find(|n| WEBSOCKET_OBJECTS.iter().any(|(binding, _)| binding == n)) {
+    if let Some(name) = worker
+        .vars
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(worker.storage.iter().map(|(n, _)| *n))
+        .chain(config.assets.binding.as_deref())
+        .find(|n| WEBSOCKET_OBJECTS.iter().any(|(binding, _)| binding == n))
+    {
         return Err(ConfigError::Invalid(format!("the binding name {name} is Hermet's own (it reaches a class the site's WebSocket routes run on). Use another name")));
     }
-    if worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).any(|n| n == WEBSOCKET_STATE_BINDING) {
+    if worker
+        .vars
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(worker.storage.iter().map(|(n, _)| *n))
+        .chain(config.assets.binding.as_deref())
+        .any(|n| n == WEBSOCKET_STATE_BINDING)
+    {
         return Err(ConfigError::Invalid(format!("the binding name {WEBSOCKET_STATE_BINDING} is Hermet's own (it says which state the site's WebSocket routes are in). Use another name")));
     }
     // The record of revocations is the class the WebSocket routes run on: a mode that keeps the routes' classes
@@ -1969,28 +2423,49 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             )));
         }
     }
-    let mut names: Vec<&str> = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).collect();
+    let mut names: Vec<&str> = worker
+        .vars
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(worker.storage.iter().map(|(n, _)| *n))
+        .chain(config.assets.binding.as_deref())
+        .collect();
     names.sort_unstable();
     if let Some(dup) = names.windows(2).find(|w| w[0] == w[1]) {
-        return Err(ConfigError::Invalid(format!("the binding name {} is used twice", dup[0])));
+        return Err(ConfigError::Invalid(format!(
+            "the binding name {} is used twice",
+            dup[0]
+        )));
     }
     // A consumer's name and a binding's name become constants side by side (`hermet::bindings!()`)
-    if let Some(c) = worker.consumers.iter().find(|c| names.contains(&c.consumer)) {
+    if let Some(c) = worker
+        .consumers
+        .iter()
+        .find(|c| names.contains(&c.consumer))
+    {
         return Err(ConfigError::Invalid(format!("{} names both a binding and a consumer. Give the consumer another name: the site's code gets one constant for each", c.consumer)));
     }
-    Ok(Resolved { mode: ctx.mode().to_string(), config, worker })
+    Ok(Resolved {
+        mode: ctx.mode().to_string(),
+        config,
+        worker,
+    })
 }
 
 /// Whether `value` has the form of one bare email address: something before one `@`, a host with a dot after it, and no
 /// whitespace, angle brackets, commas or control characters (so no display name and no list).
 fn is_address(value: &str) -> bool {
-    let Some((local, host)) = value.split_once('@') else { return false };
+    let Some((local, host)) = value.split_once('@') else {
+        return false;
+    };
     !local.is_empty()
         && !host.contains('@')
         && host.contains('.')
         && !host.starts_with('.')
         && !host.ends_with('.')
-        && !value.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';' | '"'))
+        && !value.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';' | '"')
+        })
 }
 
 /// The same rule as today's path (`hermet_build::target::worker_name_problem`): the name is a workers.dev host name and
@@ -1998,7 +2473,9 @@ fn is_address(value: &str) -> bool {
 fn worker_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 63
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.starts_with('-')
         && !name.ends_with('-')
 }
@@ -2007,9 +2484,22 @@ fn worker_name_ok(name: &str) -> bool {
 /// label's ends), 253 characters at most, and a last label that is not all digits (so not an IPv4 address). A name in
 /// another script is written in its `xn--` form.
 fn host_name_ok(name: &str) -> bool {
-    let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    let last_is_number = name.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
-    name.len() <= 253 && name.split('.').count() >= 2 && name.split('.').all(label_ok) && !last_is_number
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let last_is_number = name
+        .rsplit('.')
+        .next()
+        .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    name.len() <= 253
+        && name.split('.').count() >= 2
+        && name.split('.').all(label_ok)
+        && !last_is_number
 }
 
 /// Why a pattern is not a route [`triggers::fetch`] takes, in words that follow it; `None` when it is one: a host name
@@ -2018,14 +2508,26 @@ fn host_name_ok(name: &str) -> bool {
 fn route_problem(pattern: &str) -> Option<&'static str> {
     const SHAPE: &str = "is not a host name and a path. Write both, the host in lower case (\"example.com/api/*\"): no https://, no port, no * in the host and no ? or #";
     let Some((host, path)) = pattern.split_once('/') else {
-        return Some(if host_name_ok(pattern) { "has no path. For a whole host, use Worker::domains" } else { SHAPE });
+        return Some(if host_name_ok(pattern) {
+            "has no path. For a whole host, use Worker::domains"
+        } else {
+            SHAPE
+        });
     };
-    if !host_name_ok(host) || !path.bytes().all(|b| b.is_ascii_graphic() && !b"?#\"<>\\^`{|}".contains(&b)) {
+    if !host_name_ok(host)
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"?#\"<>\\^`{|}".contains(&b))
+    {
         return Some(SHAPE);
     }
     match path.strip_suffix('*').unwrap_or(path) {
-        rest if rest.contains('*') => Some("has a * that is not at the end of the path, and Cloudflare takes one only there"),
-        "" if !path.is_empty() => Some("is every path of the host. For a whole host, use Worker::domains"),
+        rest if rest.contains('*') => {
+            Some("has a * that is not at the end of the path, and Cloudflare takes one only there")
+        }
+        "" if !path.is_empty() => {
+            Some("is every path of the host. For a whole host, use Worker::domains")
+        }
         _ => None,
     }
 }
@@ -2038,7 +2540,14 @@ fn is_placeholder(value: &str) -> bool {
 /// `YYYY-MM-DD` with ASCII digits, and a day that exists (month 1 to 12, the month's length, leap years).
 fn is_calendar_date(date: &str) -> bool {
     let b = date.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !b
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
         return false;
     }
     let num = |range: std::ops::Range<usize>| date[range].parse::<u32>().unwrap_or(0);
@@ -2057,11 +2566,17 @@ fn is_calendar_date(date: &str) -> bool {
 /// Evaluates every mode with the process environment, each with its own context. For commands that look at the whole site
 /// (a check of all modes); evaluating one mode never does this. A mode that cannot be evaluated here (a developer's mode
 /// whose variables are not set, say) is an `Err` in the list and does not stop the others.
-pub fn evaluate_all(site: &Site) -> Result<Vec<(String, Result<Resolved, ConfigError>)>, ConfigError> {
-    Ok(site.mode_names()?.into_iter().map(|mode| {
-        let result = evaluate(&Ctx::from_process(&mode), site);
-        (mode, result)
-    }).collect())
+pub fn evaluate_all(
+    site: &Site,
+) -> Result<Vec<(String, Result<Resolved, ConfigError>)>, ConfigError> {
+    Ok(site
+        .mode_names()?
+        .into_iter()
+        .map(|mode| {
+            let result = evaluate(&Ctx::from_process(&mode), site);
+            (mode, result)
+        })
+        .collect())
 }
 
 /// Modes that resolve to the same Worker name: deploying one would replace the other.
@@ -2082,11 +2597,21 @@ impl fmt::Display for SharedName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (modes, name) = (self.modes.join(", "), &self.name);
         if self.same_account {
-            write!(f, "modes {modes} resolve to the same Worker name \"{name}\" in the same account")
+            write!(
+                f,
+                "modes {modes} resolve to the same Worker name \"{name}\" in the same account"
+            )
         } else if self.others.is_empty() {
-            write!(f, "modes {modes} resolve to the same Worker name \"{name}\"")
+            write!(
+                f,
+                "modes {modes} resolve to the same Worker name \"{name}\""
+            )
         } else {
-            write!(f, "{modes} (no account_id) may resolve to the same Worker \"{name}\" as {}", self.others.join(", "))
+            write!(
+                f,
+                "{modes} (no account_id) may resolve to the same Worker \"{name}\" as {}",
+                self.others.join(", ")
+            )
         }
     }
 }
@@ -2112,11 +2637,25 @@ pub fn shared_worker_names(all: &[Resolved]) -> Vec<SharedName> {
             }
         }
         for modes in accounts.values().filter(|modes| modes.len() > 1) {
-            out.push(SharedName { name: name.to_string(), modes: modes.clone(), others: Vec::new(), same_account: true });
+            out.push(SharedName {
+                name: name.to_string(),
+                modes: modes.clone(),
+                others: Vec::new(),
+                same_account: true,
+            });
         }
         if !unknown.is_empty() && group.len() > 1 {
-            let others = group.iter().filter(|r| r.config.account_id.is_some()).map(|r| r.mode.clone()).collect();
-            out.push(SharedName { name: name.to_string(), modes: unknown, others, same_account: false });
+            let others = group
+                .iter()
+                .filter(|r| r.config.account_id.is_some())
+                .map(|r| r.mode.clone())
+                .collect();
+            out.push(SharedName {
+                name: name.to_string(),
+                modes: unknown,
+                others,
+                same_account: false,
+            });
         }
     }
     out
@@ -2136,7 +2675,18 @@ pub fn check_same_bindings(all: &[Resolved]) -> Result<(), ConfigError> {
 fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
     // Storage bindings and the assets binding: what the site's code names. Vars are not compared (a mode may have its own)
     let shape = |r: &Resolved| -> std::collections::BTreeMap<String, &'static str> {
-        r.worker.storage.iter().map(|(n, st)| (n.to_string(), kind_words(st))).chain(r.config.assets.binding.iter().map(|n| (n.clone(), "the assets binding"))).collect()
+        r.worker
+            .storage
+            .iter()
+            .map(|(n, st)| (n.to_string(), kind_words(st)))
+            .chain(
+                r.config
+                    .assets
+                    .binding
+                    .iter()
+                    .map(|n| (n.clone(), "the assets binding")),
+            )
+            .collect()
     };
     let first = all.first()?;
     let mine = shape(first);
@@ -2145,7 +2695,10 @@ fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
         let (a, b) = (&first.mode, &other.mode);
         let modes = vec![a.clone(), b.clone()];
         // The same name as two kinds: no one constant can stand for both
-        if let Some((name, kind)) = mine.iter().find(|(n, k)| theirs.get(*n).is_some_and(|t| t != *k)) {
+        if let Some((name, kind)) = mine
+            .iter()
+            .find(|(n, k)| theirs.get(*n).is_some_and(|t| t != *k))
+        {
             return Some((modes, format!("the binding {name} is {kind} in mode {a} and {} in mode {b}. A binding name must be the same kind in every mode (the site's code uses one typed constant for it)", theirs[name])));
         }
         if let Some((name, kind)) = mine.iter().find(|(n, _)| !theirs.contains_key(*n)) {
@@ -2156,17 +2709,34 @@ fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
         }
         // The Durable Object classes the Worker exports: the code is one, so each mode declares the same ones. What
         // became of earlier classes (a rename, a deletion) is not compared: a mode may have carried it out before another
-        let classes = |r: &Resolved| -> std::collections::BTreeSet<String> { r.worker.classes.iter().filter(|c| c.storage.is_some()).map(|c| c.class.clone()).collect() };
+        let classes = |r: &Resolved| -> std::collections::BTreeSet<String> {
+            r.worker
+                .classes
+                .iter()
+                .filter(|c| c.storage.is_some())
+                .map(|c| c.class.clone())
+                .collect()
+        };
         let (first_k, other_k) = (classes(first), classes(other));
         if let Some(name) = first_k.symmetric_difference(&other_k).next() {
-            let (has, lacks) = if first_k.contains(name) { (a, b) } else { (b, a) };
+            let (has, lacks) = if first_k.contains(name) {
+                (a, b)
+            } else {
+                (b, a)
+            };
             return Some((modes, format!("the Durable Object class {name} is declared with a storage in mode {has} and not in mode {lacks}. Every mode must declare the same classes (the site's code is one); only the entries for a rename or a deletion may differ")));
         }
         // The consumers: the manifest registers a function for each by its constant, in every mode
-        let consumers = |r: &Resolved| -> std::collections::BTreeSet<&'static str> { r.worker.consumers.iter().map(|c| c.consumer).collect() };
+        let consumers = |r: &Resolved| -> std::collections::BTreeSet<&'static str> {
+            r.worker.consumers.iter().map(|c| c.consumer).collect()
+        };
         let (first_c, other_c) = (consumers(first), consumers(other));
         if let Some(name) = first_c.symmetric_difference(&other_c).next() {
-            let (has, lacks) = if first_c.contains(name) { (a, b) } else { (b, a) };
+            let (has, lacks) = if first_c.contains(name) {
+                (a, b)
+            } else {
+                (b, a)
+            };
             return Some((modes, format!("the consumer {name} is in mode {has} and not in mode {lacks}. Every mode must have the same consumers (the site's manifest names each by one constant); a mode names its own queue")));
         }
     }
@@ -2253,7 +2823,9 @@ impl Resolved {
     /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain or a route (Wrangler's rule:
     /// on when there are no routes, and a custom domain is a route).
     pub fn workers_dev(&self) -> bool {
-        self.worker.workers_dev.unwrap_or(self.worker.domains.is_empty() && self.worker.routes.is_empty())
+        self.worker
+            .workers_dev
+            .unwrap_or(self.worker.domains.is_empty() && self.worker.routes.is_empty())
     }
 
     /// Preview URLs follow `workers_dev` unless set (Wrangler's rule).
@@ -2270,15 +2842,29 @@ impl Resolved {
     /// ([`WORKER_VERSION_BINDING`]). `assets` is not in it: whether the site has public files is known from the site,
     /// and the reader adds `assets.directory` together with [`Resolved::assets_json`].
     pub fn wrangler_json(&self) -> String {
-        let obj = |fields: Vec<(&str, Json)>| Json::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let obj = |fields: Vec<(&str, Json)>| {
+            Json::Obj(
+                fields
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            )
+        };
         let text = |s: &str| Json::Str(s.to_string());
-        let strings = |list: &[String]| Json::Arr(list.iter().map(|s| Json::Str(s.clone())).collect());
+        let strings =
+            |list: &[String]| Json::Arr(list.iter().map(|s| Json::Str(s.clone())).collect());
         let cache = |on: bool| obj(vec![("enabled", Json::Bool(on))]);
         // The Worker's cache is shared by its versions (`cross_version_cache`): what a response is kept under is then
         // decided by Hermet alone, through the props the Gate calls the Shared Renderer with (the version, or for a page
         // that is kept across deploys, what that page was made of). The version comes from the binding below
-        let shared_cache = obj(vec![("enabled", Json::Bool(true)), ("cross_version_cache", Json::Bool(true))]);
-        let mut top = vec![("name", text(&self.worker.name)), ("main", text("build/index.js"))];
+        let shared_cache = obj(vec![
+            ("enabled", Json::Bool(true)),
+            ("cross_version_cache", Json::Bool(true)),
+        ]);
+        let mut top = vec![
+            ("name", text(&self.worker.name)),
+            ("main", text("build/index.js")),
+        ];
         if let Some(account) = &self.config.account_id {
             top.push(("account_id", text(account)));
         }
@@ -2286,7 +2872,10 @@ impl Resolved {
             top.push(("compatibility_date", text(date)));
         }
         if !self.config.compatibility_flags.is_empty() {
-            top.push(("compatibility_flags", strings(&self.config.compatibility_flags)));
+            top.push((
+                "compatibility_flags",
+                strings(&self.config.compatibility_flags),
+            ));
         }
         // Written only when the site set them: unset, the reader applies Wrangler's defaults
         if let Some(on) = self.worker.workers_dev {
@@ -2298,13 +2887,34 @@ impl Resolved {
         // Custom domains in Wrangler's shape, as Cloudflare's own conversion of `domains` writes them
         // A route with a path is the pattern alone
         if !self.worker.domains.is_empty() || !self.worker.routes.is_empty() {
-            let domains = self.worker.domains.iter().map(|d| obj(vec![("pattern", text(d)), ("custom_domain", Json::Bool(true))]));
-            top.push(("routes", Json::Arr(domains.chain(self.worker.routes.iter().map(|r| text(r))).collect())));
+            let domains = self.worker.domains.iter().map(|d| {
+                obj(vec![
+                    ("pattern", text(d)),
+                    ("custom_domain", Json::Bool(true)),
+                ])
+            });
+            top.push((
+                "routes",
+                Json::Arr(
+                    domains
+                        .chain(self.worker.routes.iter().map(|r| text(r)))
+                        .collect(),
+                ),
+            ));
         }
         top.push(("build", obj(vec![("command", text(&self.build_command()))])));
         top.push(("cache", shared_cache));
         // The Gate and the Shared Renderer, then the site's Durable Object classes in the shape the Worker upload takes them
-        let mut exports = vec![("default", obj(vec![("type", text("worker")), ("cache", cache(false))])), ("SharedRenderer", obj(vec![("type", text("worker")), ("cache", cache(true))]))];
+        let mut exports = vec![
+            (
+                "default",
+                obj(vec![("type", text("worker")), ("cache", cache(false))]),
+            ),
+            (
+                "SharedRenderer",
+                obj(vec![("type", text("worker")), ("cache", cache(true))]),
+            ),
+        ];
         for class in &self.worker.classes {
             let mut entry = vec![("type", text("durable-object"))];
             if let Some(storage) = &class.storage {
@@ -2320,21 +2930,52 @@ impl Resolved {
         // or deleted. A mode that says nothing of either has neither entry
         for ((_, class), exported) in WEBSOCKET_OBJECTS.iter().zip(self.hermet_classes()) {
             if let Some(exported) = exported {
-                let entry = if exported { ("storage", text("sqlite")) } else { ("state", text("deleted")) };
+                let entry = if exported {
+                    ("storage", text("sqlite"))
+                } else {
+                    ("state", text("deleted"))
+                };
                 exports.push((class, obj(vec![("type", text("durable-object")), entry])));
             }
         }
         top.push(("exports", obj(exports)));
-        top.push(("version_metadata", obj(vec![("binding", text(WORKER_VERSION_BINDING))])));
-        let mut vars: Vec<_> = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
+        top.push((
+            "version_metadata",
+            obj(vec![("binding", text(WORKER_VERSION_BINDING))]),
+        ));
+        let mut vars: Vec<_> = self
+            .worker
+            .vars
+            .iter()
+            .map(|(name, var)| {
+                (
+                    name.clone(),
+                    match var {
+                        Var::Text(t) => Json::Str(t.clone()),
+                        Var::Json(j) => j.clone(),
+                    },
+                )
+            })
+            .collect();
         // The state of the WebSocket routes, after the site's own variables: written wherever the two bindings are
         if let Some(state) = self.worker.websockets.filter(|state| state.binds_classes()) {
-            vars.push((WEBSOCKET_STATE_BINDING.to_string(), Json::Str(state.as_str().to_string())));
+            vars.push((
+                WEBSOCKET_STATE_BINDING.to_string(),
+                Json::Str(state.as_str().to_string()),
+            ));
         }
         if !vars.is_empty() {
             top.push(("vars", Json::Obj(vars)));
         }
-        let (mut d1, mut kv, mut r2, mut email, mut ratelimits, mut producers, mut objects) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut d1, mut kv, mut r2, mut email, mut ratelimits, mut producers, mut objects) = (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
         for (binding, storage) in &self.worker.storage {
             match storage {
                 Storage::D1(db) => {
@@ -2344,7 +2985,9 @@ impl Resolved {
                     }
                     d1.push(obj(item));
                 }
-                Storage::Kv(ns) => kv.push(obj(vec![("binding", text(binding)), ("id", text(&ns.id))])),
+                Storage::Kv(ns) => {
+                    kv.push(obj(vec![("binding", text(binding)), ("id", text(&ns.id))]))
+                }
                 Storage::R2(b) => {
                     let mut item = vec![("binding", text(binding)), ("bucket_name", text(&b.name))];
                     if let Some(j) = &b.jurisdiction {
@@ -2359,10 +3002,16 @@ impl Resolved {
                         item.push(("destination_address", text(a)));
                     }
                     if !e.allowed_destination_addresses.is_empty() {
-                        item.push(("allowed_destination_addresses", strings(&e.allowed_destination_addresses)));
+                        item.push((
+                            "allowed_destination_addresses",
+                            strings(&e.allowed_destination_addresses),
+                        ));
                     }
                     if !e.allowed_sender_addresses.is_empty() {
-                        item.push(("allowed_sender_addresses", strings(&e.allowed_sender_addresses)));
+                        item.push((
+                            "allowed_sender_addresses",
+                            strings(&e.allowed_sender_addresses),
+                        ));
                     }
                     email.push(obj(item));
                 }
@@ -2370,14 +3019,26 @@ impl Resolved {
                 Storage::RateLimit(r) => ratelimits.push(obj(vec![
                     ("name", text(binding)),
                     ("namespace_id", text(&r.namespace)),
-                    ("simple", obj(vec![("limit", Json::Int(r.limit.into())), ("period", Json::Int(r.period.into()))])),
+                    (
+                        "simple",
+                        obj(vec![
+                            ("limit", Json::Int(r.limit.into())),
+                            ("period", Json::Int(r.period.into())),
+                        ]),
+                    ),
                 ])),
                 // Wrangler's `[[queues.producers]]`
-                Storage::Queue(q) => producers.push(obj(vec![("binding", text(binding)), ("queue", text(&q.queue))])),
+                Storage::Queue(q) => producers.push(obj(vec![
+                    ("binding", text(binding)),
+                    ("queue", text(&q.queue)),
+                ])),
                 // Wrangler's `[ai]`: one table, not a list (a second binding is refused at evaluation)
                 Storage::Ai => top.push(("ai", obj(vec![("binding", text(binding))]))),
                 // Wrangler's `[[durable_objects.bindings]]`
-                Storage::DurableObject(o) => objects.push(obj(vec![("name", text(binding)), ("class_name", text(&o.export_name))])),
+                Storage::DurableObject(o) => objects.push(obj(vec![
+                    ("name", text(binding)),
+                    ("class_name", text(&o.export_name)),
+                ])),
             }
         }
         // The bindings Hermet reaches its classes through, after the site's own: for each class the Worker exports
@@ -2385,13 +3046,25 @@ impl Resolved {
         // `Worker::revocation_record`)
         for ((binding, class), exported) in WEBSOCKET_OBJECTS.iter().zip(self.hermet_classes()) {
             if exported == Some(true) {
-                objects.push(obj(vec![("name", text(binding)), ("class_name", text(class))]));
+                objects.push(obj(vec![
+                    ("name", text(binding)),
+                    ("class_name", text(class)),
+                ]));
             }
         }
         if !objects.is_empty() {
-            top.push(("durable_objects", obj(vec![("bindings", Json::Arr(objects))])));
+            top.push((
+                "durable_objects",
+                obj(vec![("bindings", Json::Arr(objects))]),
+            ));
         }
-        for (key, list) in [("d1_databases", d1), ("kv_namespaces", kv), ("r2_buckets", r2), ("send_email", email), ("ratelimits", ratelimits)] {
+        for (key, list) in [
+            ("d1_databases", d1),
+            ("kv_namespaces", kv),
+            ("r2_buckets", r2),
+            ("send_email", email),
+            ("ratelimits", ratelimits),
+        ] {
             if !list.is_empty() {
                 top.push((key, Json::Arr(list)));
             }
@@ -2399,27 +3072,50 @@ impl Resolved {
         // Wrangler's `[queues]`, with two keys of Hermet's: `consumer` in a consumer, the site's name for it, and
         // `detached`, the queues a deploy removes the Worker from (written only when there are any). Left out when
         // the Worker has none of the three
-        if !producers.is_empty() || !self.worker.consumers.is_empty() || !self.worker.detached.is_empty() {
-            let consumers = self.worker.consumers.iter().map(|c| {
-                let mut item = vec![("consumer", text(c.consumer)), ("queue", text(c.queue.as_deref().unwrap_or_default()))];
-                for (key, value) in [("max_batch_size", c.max_batch_size), ("max_batch_timeout", c.max_batch_timeout), ("max_retries", c.max_retries), ("max_concurrency", c.max_concurrency), ("retry_delay", c.retry_delay)] {
-                    if let Some(n) = value {
-                        item.push((key, Json::Int(n.into())));
+        if !producers.is_empty()
+            || !self.worker.consumers.is_empty()
+            || !self.worker.detached.is_empty()
+        {
+            let consumers = self
+                .worker
+                .consumers
+                .iter()
+                .map(|c| {
+                    let mut item = vec![
+                        ("consumer", text(c.consumer)),
+                        ("queue", text(c.queue.as_deref().unwrap_or_default())),
+                    ];
+                    for (key, value) in [
+                        ("max_batch_size", c.max_batch_size),
+                        ("max_batch_timeout", c.max_batch_timeout),
+                        ("max_retries", c.max_retries),
+                        ("max_concurrency", c.max_concurrency),
+                        ("retry_delay", c.retry_delay),
+                    ] {
+                        if let Some(n) = value {
+                            item.push((key, Json::Int(n.into())));
+                        }
                     }
-                }
-                if let Some(d) = &c.dead_letter_queue {
-                    item.push(("dead_letter_queue", text(d)));
-                }
-                obj(item)
-            }).collect();
-            let mut queues = vec![("producers", Json::Arr(producers)), ("consumers", Json::Arr(consumers))];
+                    if let Some(d) = &c.dead_letter_queue {
+                        item.push(("dead_letter_queue", text(d)));
+                    }
+                    obj(item)
+                })
+                .collect();
+            let mut queues = vec![
+                ("producers", Json::Arr(producers)),
+                ("consumers", Json::Arr(consumers)),
+            ];
             if !self.worker.detached.is_empty() {
                 queues.push(("detached", strings(&self.worker.detached)));
             }
             top.push(("queues", obj(queues)));
         }
         // Always written, an empty list too: the cron settings are replaced on every deploy
-        top.push(("triggers", obj(vec![("crons", strings(&self.worker.crons))])));
+        top.push((
+            "triggers",
+            obj(vec![("crons", strings(&self.worker.crons))]),
+        ));
         if let Some(observability) = &self.config.observability {
             top.push(("observability", observability.clone()));
         }
@@ -2432,9 +3128,19 @@ impl Resolved {
     /// `directory = ".hermet/public"` beside them when the site has public files.
     pub fn assets_json(&self) -> String {
         let a = &self.config.assets;
-        let fields = [("binding", &a.binding), ("html_handling", &a.html_handling), ("not_found_handling", &a.not_found_handling)];
+        let fields = [
+            ("binding", &a.binding),
+            ("html_handling", &a.html_handling),
+            ("not_found_handling", &a.not_found_handling),
+        ];
         let mut out = String::new();
-        Json::Obj(fields.into_iter().filter_map(|(k, v)| v.as_ref().map(|v| (k.to_string(), Json::Str(v.clone())))).collect()).write(&mut out);
+        Json::Obj(
+            fields
+                .into_iter()
+                .filter_map(|(k, v)| v.as_ref().map(|v| (k.to_string(), Json::Str(v.clone()))))
+                .collect(),
+        )
+        .write(&mut out);
         out
     }
 
@@ -2444,20 +3150,57 @@ impl Resolved {
     /// variable changed. A build script does not go through a file either: it passes this text straight on.
     pub fn to_json(&self) -> String {
         // "web_analytics" is written only when the site asked for it: the reader takes its absence as off
-        let web_analytics = if self.config.web_analytics { ",\"web_analytics\":true" } else { "" };
+        let web_analytics = if self.config.web_analytics {
+            ",\"web_analytics\":true"
+        } else {
+            ""
+        };
         // "public_origin" likewise: only when the site declared one
-        let public_origin = self.config.public_origin.as_ref().map(|o| format!(",\"public_origin\":{}", json_string(o))).unwrap_or_default();
+        let public_origin = self
+            .config
+            .public_origin
+            .as_ref()
+            .map(|o| format!(",\"public_origin\":{}", json_string(o)))
+            .unwrap_or_default();
         // "service_worker" likewise: {"scope":"/"} for a Service Worker, {"removed":true} for its removal
-        let service_worker = match self.config.service_worker.as_ref().map(ServiceWorker::scope_path) {
+        let service_worker = match self
+            .config
+            .service_worker
+            .as_ref()
+            .map(ServiceWorker::scope_path)
+        {
             None => String::new(),
-            Some(Some(scope)) => format!(",\"service_worker\":{{\"scope\":{}}}", json_string(scope)),
+            Some(Some(scope)) => {
+                format!(",\"service_worker\":{{\"scope\":{}}}", json_string(scope))
+            }
             Some(None) => ",\"service_worker\":{\"removed\":true}".to_string(),
         };
         // "websockets" likewise: the state the mode wrote, in the words of `WebSockets::as_str`
-        let websockets = self.worker.websockets.map(|state| format!(",\"websockets\":{}", json_string(state.as_str()))).unwrap_or_default();
+        let websockets = self
+            .worker
+            .websockets
+            .map(|state| format!(",\"websockets\":{}", json_string(state.as_str())))
+            .unwrap_or_default();
         // "routes_detached" and "shared_session_hosts" likewise: only when the mode names any. Wrangler has neither
-        let list = |key: &str, items: &[String]| if items.is_empty() { String::new() } else { format!(",\"{key}\":[{}]", items.iter().map(|item| json_string(item)).collect::<Vec<_>>().join(",")) };
-        let routes = format!("{}{}", list("routes_detached", &self.worker.routes_detached), list("shared_session_hosts", &self.worker.shared_session_hosts));
+        let list = |key: &str, items: &[String]| {
+            if items.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ",\"{key}\":[{}]",
+                    items
+                        .iter()
+                        .map(|item| json_string(item))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            }
+        };
+        let routes = format!(
+            "{}{}",
+            list("routes_detached", &self.worker.routes_detached),
+            list("shared_session_hosts", &self.worker.shared_session_hosts)
+        );
         // The record of revocations has no key here: its class and its binding in "wrangler" say all of it
         format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}{routes}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
@@ -2480,7 +3223,10 @@ pub const SESSION_KEY_PREFIX: &str = "HERMET_SESSION_KEY_";
 /// WebSocket routes can have it alone ([`Worker::revocation_record`]); its name stays the one it was given with the
 /// routes. A site can give neither a class nor a binding of its own one of these names, and the names stay as they
 /// are: a class's objects and their data are kept under the class's name.
-pub const WEBSOCKET_OBJECTS: [(&str, &str); 2] = [("HERMET_WEBSOCKET_ROOM", "HermetWebSocketRoom"), ("HERMET_WEBSOCKET_REGISTRY", "HermetWebSocketRegistry")];
+pub const WEBSOCKET_OBJECTS: [(&str, &str); 2] = [
+    ("HERMET_WEBSOCKET_ROOM", "HermetWebSocketRoom"),
+    ("HERMET_WEBSOCKET_REGISTRY", "HermetWebSocketRegistry"),
+];
 
 /// The text variable Hermet writes beside the two bindings of [`WEBSOCKET_OBJECTS`]: the state the mode has the
 /// WebSocket routes in, in the words of [`WebSockets::as_str`]. The Gate and the rooms read from it whether the routes
@@ -2511,7 +3257,11 @@ pub fn evaluate_in_build_script(site: &Site) -> Result<Resolved, ConfigError> {
     let mode = match std::env::var(MODE_ENV) {
         Ok(m) => m,
         Err(std::env::VarError::NotPresent) => "default".to_string(),
-        Err(std::env::VarError::NotUnicode(_)) => return Err(ConfigError::Invalid(format!("the environment variable {MODE_ENV} is not valid UTF-8"))),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(ConfigError::Invalid(format!(
+                "the environment variable {MODE_ENV} is not valid UTF-8"
+            )))
+        }
     };
     let ctx = Ctx::from_process(&mode);
     let result = evaluate(&ctx, site);
@@ -2547,18 +3297,40 @@ pub fn run_cli(site: &Site) -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (lines, failed) = match args.as_slice() {
         [flag] if flag == "--modes" => match site.mode_names() {
-            Ok(names) => (vec![format!("{{\"result\":\"modes\",\"modes\":[{}]}}", names.iter().map(|m| json_string(m)).collect::<Vec<_>>().join(","))], false),
-            Err(e) => (vec![record("error", None, &[], e.code(), &e.to_string())], true),
+            Ok(names) => (
+                vec![format!(
+                    "{{\"result\":\"modes\",\"modes\":[{}]}}",
+                    names
+                        .iter()
+                        .map(|m| json_string(m))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )],
+                false,
+            ),
+            Err(e) => (
+                vec![record("error", None, &[], e.code(), &e.to_string())],
+                true,
+            ),
         },
         [flag] if flag == "--all" => match evaluate_all(site) {
             Ok(all) => all_report(all),
-            Err(e) => (vec![record("error", None, &[], e.code(), &e.to_string())], true),
+            Err(e) => (
+                vec![record("error", None, &[], e.code(), &e.to_string())],
+                true,
+            ),
         },
         [mode] => match evaluate(&Ctx::from_process(mode), site) {
             Ok(resolved) => (vec![ok_record(&resolved)], false),
             // A registration problem is not this mode's: nothing was evaluated
-            Err(e @ ConfigError::ModesInvalid(_)) => (vec![record("error", None, &[], e.code(), &e.to_string())], true),
-            Err(e) => (vec![record("error", Some(mode), &[], e.code(), &e.to_string())], true),
+            Err(e @ ConfigError::ModesInvalid(_)) => (
+                vec![record("error", None, &[], e.code(), &e.to_string())],
+                true,
+            ),
+            Err(e) => (
+                vec![record("error", Some(mode), &[], e.code(), &e.to_string())],
+                true,
+            ),
         },
         _ => {
             eprintln!("usage: <runner> <mode> | --modes | --all");
@@ -2583,8 +3355,24 @@ fn ok_record(resolved: &Resolved) -> String {
 /// A problem as one record. `mode` is the mode it is about, if it is about one; `modes` lists several when it is about them together.
 fn record(result: &str, mode: Option<&str>, modes: &[String], code: &str, message: &str) -> String {
     let mode = mode.map(json_string).unwrap_or_else(|| "null".to_string());
-    let modes = if modes.is_empty() { String::new() } else { format!("\"modes\":[{}],", modes.iter().map(|m| json_string(m)).collect::<Vec<_>>().join(",")) };
-    format!("{{\"result\":{},\"mode\":{mode},{modes}\"code\":{},\"message\":{}}}", json_string(result), json_string(code), json_string(message))
+    let modes = if modes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\"modes\":[{}],",
+            modes
+                .iter()
+                .map(|m| json_string(m))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    format!(
+        "{{\"result\":{},\"mode\":{mode},{modes}\"code\":{},\"message\":{}}}",
+        json_string(result),
+        json_string(code),
+        json_string(message)
+    )
 }
 
 /// The records `--all` prints, and whether any is an `error`. A variable that is not set is `skipped`.
@@ -2596,7 +3384,13 @@ fn all_report(all: Vec<(String, Result<Resolved, ConfigError>)>) -> (Vec<String>
                 lines.push(ok_record(&r));
                 resolved.push(r);
             }
-            Err(e @ ConfigError::EnvMissing(_)) => lines.push(record("skipped", Some(&mode), &[], e.code(), &e.to_string())),
+            Err(e @ ConfigError::EnvMissing(_)) => lines.push(record(
+                "skipped",
+                Some(&mode),
+                &[],
+                e.code(),
+                &e.to_string(),
+            )),
             Err(e) => {
                 failed = true;
                 lines.push(record("error", Some(&mode), &[], e.code(), &e.to_string()));
@@ -2606,15 +3400,33 @@ fn all_report(all: Vec<(String, Result<Resolved, ConfigError>)>) -> (Vec<String>
     // Compared among the modes that could be evaluated here (one that only lacks an environment variable is not)
     if let Some((modes, why)) = bindings_difference(&resolved) {
         failed = true;
-        lines.push(record("error", None, &modes, "config.bindings_differ", &why));
+        lines.push(record(
+            "error",
+            None,
+            &modes,
+            "config.bindings_differ",
+            &why,
+        ));
     }
     for shared in shared_worker_names(&resolved) {
         let modes: Vec<String> = shared.modes.iter().chain(&shared.others).cloned().collect();
         if shared.same_account {
             failed = true;
-            lines.push(record("error", None, &modes, "config.name_shared", &shared.to_string()));
+            lines.push(record(
+                "error",
+                None,
+                &modes,
+                "config.name_shared",
+                &shared.to_string(),
+            ));
         } else {
-            lines.push(record("warning", None, &modes, "config.name_shared", &shared.to_string()));
+            lines.push(record(
+                "warning",
+                None,
+                &modes,
+                "config.name_shared",
+                &shared.to_string(),
+            ));
         }
     }
     (lines, failed)
@@ -2648,10 +3460,19 @@ mod tests {
         Config::new()
     }
     fn default(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(base().worker(Worker::new("shop").compatibility_date("2026-11-13").env(DB, bindings::d1().id("prod-id")).triggers([triggers::scheduled("* * * * *")])))
+        Ok(base().worker(
+            Worker::new("shop")
+                .compatibility_date("2026-11-13")
+                .env(DB, bindings::d1().id("prod-id"))
+                .triggers([triggers::scheduled("* * * * *")]),
+        ))
     }
     fn dev(ctx: &Ctx) -> Result<Config, ConfigError> {
-        Ok(base().worker(Worker::new("shop-dev").compatibility_date("2026-11-13").env(DB, bindings::d1().id(ctx.require_env("DEV_DB_ID")?))))
+        Ok(base().worker(
+            Worker::new("shop-dev")
+                .compatibility_date("2026-11-13")
+                .env(DB, bindings::d1().id(ctx.require_env("DEV_DB_ID")?)),
+        ))
     }
     fn site() -> Site {
         Site::new(default).mode("dev", dev)
@@ -2664,15 +3485,26 @@ mod tests {
     #[test]
     fn an_unregistered_mode_stops_and_no_function_is_called() {
         // "staging" was never registered (or was mistyped at the call): neither default's function nor dev's runs
-        let e = evaluate(&Ctx::with_env("staging", []), &Site::new(never).mode("dev", never)).unwrap_err();
+        let e = evaluate(
+            &Ctx::with_env("staging", []),
+            &Site::new(never).mode("dev", never),
+        )
+        .unwrap_err();
         assert_eq!(e.code(), "config.mode_unknown");
-        assert_eq!(e.to_string(), "there is no mode \"staging\" (modes: default, dev)");
+        assert_eq!(
+            e.to_string(),
+            "there is no mode \"staging\" (modes: default, dev)"
+        );
     }
 
     #[test]
     fn a_mode_is_evaluated_alone() {
         // default stands for production: its function would fail here. dev does not need it
-        let r = evaluate(&Ctx::with_env("dev", [("DEV_DB_ID", "x")]), &Site::new(never).mode("dev", dev)).unwrap();
+        let r = evaluate(
+            &Ctx::with_env("dev", [("DEV_DB_ID", "x")]),
+            &Site::new(never).mode("dev", dev),
+        )
+        .unwrap();
         assert_eq!(r.worker_name(), "shop-dev");
     }
 
@@ -2690,63 +3522,121 @@ mod tests {
         ];
         for (site, text) in cases {
             // Listing the modes, and evaluating any mode (even a valid one), report it
-            for e in [site.mode_names().unwrap_err(), evaluate(&Ctx::with_env("default", []), &site).unwrap_err()] {
-                assert_eq!((e.code(), e.to_string().as_str()), ("config.modes_invalid", text));
+            for e in [
+                site.mode_names().unwrap_err(),
+                evaluate(&Ctx::with_env("default", []), &site).unwrap_err(),
+            ] {
+                assert_eq!(
+                    (e.code(), e.to_string().as_str()),
+                    ("config.modes_invalid", text)
+                );
             }
         }
         // The names come from the registration alone
-        assert_eq!(Site::new(never).mode("dev", never).mode("staging", never).mode_names().unwrap(), ["default", "dev", "staging"]);
+        assert_eq!(
+            Site::new(never)
+                .mode("dev", never)
+                .mode("staging", never)
+                .mode_names()
+                .unwrap(),
+            ["default", "dev", "staging"]
+        );
     }
 
     #[test]
     fn modes_with_the_same_worker_name_are_reported_among_those_evaluated() {
         fn staging(_: &Ctx) -> Result<Config, ConfigError> {
             // Copied from default; the name was not changed
-            Ok(base().worker(Worker::new("shop").compatibility_date("2026-11-13").env(DB, bindings::d1().id("staging-id"))))
+            Ok(base().worker(
+                Worker::new("shop")
+                    .compatibility_date("2026-11-13")
+                    .env(DB, bindings::d1().id("staging-id")),
+            ))
         }
         let site = Site::new(default).mode("dev", dev).mode("staging", staging);
         // dev cannot be evaluated (its variable is not set); default and staging still are, and their clash is reported
-        let results: Vec<_> = site.mode_names().unwrap().iter().map(|m| evaluate(&Ctx::with_env(m, []), &site)).collect();
-        assert_eq!(results[1].as_ref().unwrap_err().code(), "config.env_missing");
+        let results: Vec<_> = site
+            .mode_names()
+            .unwrap()
+            .iter()
+            .map(|m| evaluate(&Ctx::with_env(m, []), &site))
+            .collect();
+        assert_eq!(
+            results[1].as_ref().unwrap_err().code(),
+            "config.env_missing"
+        );
         let resolved: Vec<Resolved> = results.into_iter().filter_map(Result::ok).collect();
         let shared = shared_worker_names(&resolved);
         assert_eq!(shared.len(), 1);
         // No account is set: it is decided at deploy time, so this is a warning
         assert!(!shared[0].same_account);
-        assert_eq!(shared[0].to_string(), "modes default, staging resolve to the same Worker name \"shop\"");
+        assert_eq!(
+            shared[0].to_string(),
+            "modes default, staging resolve to the same Worker name \"shop\""
+        );
         assert!(shared_worker_names(&resolved[..1]).is_empty());
     }
 
     #[test]
     fn the_same_worker_name_is_an_error_only_in_the_same_account() {
         fn a(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().account_id("acca").worker(Worker::new("shop").compatibility_date("2026-11-13")))
+            Ok(base()
+                .account_id("acca")
+                .worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         fn a2(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().account_id("acca").worker(Worker::new("shop").compatibility_date("2026-11-13")))
+            Ok(base()
+                .account_id("acca")
+                .worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         fn b(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().account_id("accb").worker(Worker::new("shop").compatibility_date("2026-11-13")))
+            Ok(base()
+                .account_id("accb")
+                .worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         fn unset(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(base().worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         let shared = |site: Site| {
-            let all: Vec<Resolved> = site.mode_names().unwrap().iter().map(|m| evaluate(&Ctx::with_env(m, []), &site).unwrap()).collect();
+            let all: Vec<Resolved> = site
+                .mode_names()
+                .unwrap()
+                .iter()
+                .map(|m| evaluate(&Ctx::with_env(m, []), &site).unwrap())
+                .collect();
             shared_worker_names(&all)
         };
         // Different accounts: two Workers, nothing to report
         assert!(shared(Site::new(a).mode("other", b)).is_empty());
         // The same account: one Worker for certain
         let same = shared(Site::new(a).mode("other", a2));
-        assert_eq!((same.len(), same[0].same_account, same[0].to_string().as_str()), (1, true, "modes default, other resolve to the same Worker name \"shop\" in the same account"));
+        assert_eq!(
+            (
+                same.len(),
+                same[0].same_account,
+                same[0].to_string().as_str()
+            ),
+            (
+                1,
+                true,
+                "modes default, other resolve to the same Worker name \"shop\" in the same account"
+            )
+        );
         // One without an account: it could be either, so a warning that names it apart from the mode it may collide with
         let maybe = shared(Site::new(a).mode("other", unset));
         assert_eq!((maybe.len(), maybe[0].same_account), (1, false));
-        assert_eq!(maybe[0].to_string(), "other (no account_id) may resolve to the same Worker \"shop\" as default");
+        assert_eq!(
+            maybe[0].to_string(),
+            "other (no account_id) may resolve to the same Worker \"shop\" as default"
+        );
         // Mixed: two in one account (an error, once), one in another account (not part of it), one without an account
         // (a warning that does not repeat the certain pair as if it were uncertain)
-        let mixed = shared(Site::new(a).mode("staging", a2).mode("elsewhere", b).mode("dev", unset));
+        let mixed = shared(
+            Site::new(a)
+                .mode("staging", a2)
+                .mode("elsewhere", b)
+                .mode("dev", unset),
+        );
         assert_eq!(
             mixed.iter().map(|m| (m.same_account, m.to_string())).collect::<Vec<_>>(),
             [
@@ -2757,10 +3647,21 @@ mod tests {
         // Two different accounts and nothing else: no report at all
         assert!(shared(Site::new(a).mode("elsewhere", b)).is_empty());
         // And --all fails only for the certain case
-        let report = |site: Site| all_report(site.mode_names().unwrap().into_iter().map(|m| (m.clone(), evaluate(&Ctx::with_env(&m, []), &site))).collect());
+        let report = |site: Site| {
+            all_report(
+                site.mode_names()
+                    .unwrap()
+                    .into_iter()
+                    .map(|m| (m.clone(), evaluate(&Ctx::with_env(&m, []), &site)))
+                    .collect(),
+            )
+        };
         let (lines, failed) = report(Site::new(a).mode("other", a2));
         assert!(failed);
-        assert_eq!(lines.last().unwrap(), r#"{"result":"error","mode":null,"modes":["default","other"],"code":"config.name_shared","message":"modes default, other resolve to the same Worker name \"shop\" in the same account"}"#);
+        assert_eq!(
+            lines.last().unwrap(),
+            r#"{"result":"error","mode":null,"modes":["default","other"],"code":"config.name_shared","message":"modes default, other resolve to the same Worker name \"shop\" in the same account"}"#
+        );
         let (lines, failed) = report(Site::new(a).mode("other", unset));
         assert!(!failed);
         assert!(lines.last().unwrap().starts_with(r#"{"result":"warning","mode":null,"modes":["other","default"],"code":"config.name_shared","#), "{lines:?}");
@@ -2771,28 +3672,64 @@ mod tests {
         fn no_worker(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(base())
         }
-        let run = |site: &Site| all_report(site.mode_names().unwrap().into_iter().map(|m| (m.clone(), evaluate(&Ctx::with_env(&m, []), site))).collect());
+        let run = |site: &Site| {
+            all_report(
+                site.mode_names()
+                    .unwrap()
+                    .into_iter()
+                    .map(|m| (m.clone(), evaluate(&Ctx::with_env(&m, []), site)))
+                    .collect(),
+            )
+        };
         // dev's variable is not set here: skipped, and the whole report is not a failure
         let (lines, failed) = run(&site());
         assert!(!failed);
-        assert!(lines[0].starts_with(r#"{"result":"ok","mode":"default","wrangler":{"#), "{lines:?}");
-        assert_eq!(lines[1], r#"{"result":"skipped","mode":"dev","code":"config.env_missing","message":"the environment variable DEV_DB_ID is not set"}"#);
+        assert!(
+            lines[0].starts_with(r#"{"result":"ok","mode":"default","wrangler":{"#),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines[1],
+            r#"{"result":"skipped","mode":"dev","code":"config.env_missing","message":"the environment variable DEV_DB_ID is not set"}"#
+        );
         // A mode with a mistake: the others are still evaluated, and the report fails
-        let (lines, failed) = run(&Site::new(default).mode("broken", no_worker).mode("dev", dev));
+        let (lines, failed) = run(&Site::new(default)
+            .mode("broken", no_worker)
+            .mode("dev", dev));
         assert!(failed);
-        assert!(lines[1].starts_with(r#"{"result":"error","mode":"broken","code":"config.invalid","message":"#), "{lines:?}");
-        assert!(lines[2].starts_with(r#"{"result":"skipped","mode":"dev","#), "{lines:?}");
+        assert!(
+            lines[1].starts_with(
+                r#"{"result":"error","mode":"broken","code":"config.invalid","message":"#
+            ),
+            "{lines:?}"
+        );
+        assert!(
+            lines[2].starts_with(r#"{"result":"skipped","mode":"dev","#),
+            "{lines:?}"
+        );
     }
 
     /// A text with a tab and a line break stays one record on one line, and a problem that is not one mode's says so in a
     /// field rather than by how many fields the line has.
     #[test]
     fn a_record_is_one_line_whatever_its_text() {
-        let line = record("error", None, &[], "config.modes_invalid", "first\tsecond\nthird \"quoted\"");
-        assert_eq!(line, r#"{"result":"error","mode":null,"code":"config.modes_invalid","message":"first\tsecond\nthird \"quoted\""}"#);
+        let line = record(
+            "error",
+            None,
+            &[],
+            "config.modes_invalid",
+            "first\tsecond\nthird \"quoted\"",
+        );
+        assert_eq!(
+            line,
+            r#"{"result":"error","mode":null,"code":"config.modes_invalid","message":"first\tsecond\nthird \"quoted\""}"#
+        );
         assert!(!line.contains('\n') && !line.contains('\t'));
         let line = record("error", Some("dev"), &[], "config.invalid", "a\tb");
-        assert_eq!(line, r#"{"result":"error","mode":"dev","code":"config.invalid","message":"a\tb"}"#);
+        assert_eq!(
+            line,
+            r#"{"result":"error","mode":"dev","code":"config.invalid","message":"a\tb"}"#
+        );
     }
 
     #[test]
@@ -2808,21 +3745,44 @@ mod tests {
     fn the_build_script_takes_default_only_from_an_unset_mode() {
         use std::os::unix::ffi::OsStringExt;
         std::env::remove_var(MODE_ENV);
-        assert_eq!(evaluate_in_build_script(&site()).unwrap().worker_name(), "shop");
+        assert_eq!(
+            evaluate_in_build_script(&site()).unwrap().worker_name(),
+            "shop"
+        );
         std::env::set_var(MODE_ENV, "");
-        assert_eq!(evaluate_in_build_script(&site()).unwrap_err().code(), "config.mode_unknown");
+        assert_eq!(
+            evaluate_in_build_script(&site()).unwrap_err().code(),
+            "config.mode_unknown"
+        );
         std::env::set_var(MODE_ENV, std::ffi::OsString::from_vec(vec![0xff]));
         let e = evaluate_in_build_script(&site()).unwrap_err();
-        assert_eq!((e.code(), e.to_string().as_str()), ("config.invalid", "the environment variable HERMET_MODE is not valid UTF-8"));
+        assert_eq!(
+            (e.code(), e.to_string().as_str()),
+            (
+                "config.invalid",
+                "the environment variable HERMET_MODE is not valid UTF-8"
+            )
+        );
         std::env::remove_var(MODE_ENV);
     }
 
     #[test]
     fn missing_env_is_a_different_error_and_names_the_variable() {
         let e = evaluate(&Ctx::with_env("dev", []), &site()).unwrap_err();
-        assert_eq!((e.code(), e.to_string().as_str()), ("config.env_missing", "the environment variable DEV_DB_ID is not set"));
+        assert_eq!(
+            (e.code(), e.to_string().as_str()),
+            (
+                "config.env_missing",
+                "the environment variable DEV_DB_ID is not set"
+            )
+        );
         // An empty value counts as missing
-        assert_eq!(evaluate(&Ctx::with_env("dev", [("DEV_DB_ID", "")]), &site()).unwrap_err().code(), "config.env_missing");
+        assert_eq!(
+            evaluate(&Ctx::with_env("dev", [("DEV_DB_ID", "")]), &site())
+                .unwrap_err()
+                .code(),
+            "config.env_missing"
+        );
     }
 
     #[test]
@@ -2842,13 +3802,19 @@ mod tests {
             let _ = ctx.require_env("C_EMPTY");
             Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13")))
         }
-        let ctx = Ctx::with_env("default", [("B_SET", "x"), ("C_EMPTY", ""), ("NEVER_ASKED", "y")]);
+        let ctx = Ctx::with_env(
+            "default",
+            [("B_SET", "x"), ("C_EMPTY", ""), ("NEVER_ASKED", "y")],
+        );
         evaluate(&ctx, &Site::new(reads)).unwrap();
         // Sorted, each name once, and only what was asked for
         assert_eq!(ctx.env_read(), ["A_MISSING", "B_SET", "C_EMPTY"]);
         // A failed evaluation still knows which variable it stopped on
         let ctx = Ctx::with_env("dev", []);
-        assert_eq!(evaluate(&ctx, &site()).unwrap_err().code(), "config.env_missing");
+        assert_eq!(
+            evaluate(&ctx, &site()).unwrap_err().code(),
+            "config.env_missing"
+        );
         assert_eq!(ctx.env_read(), ["DEV_DB_ID"]);
     }
 
@@ -2861,26 +3827,47 @@ mod tests {
         std::env::set_var("HERMET_CONFIG_TEST_UNRELATED", bad());
         std::env::set_var("HERMET_CONFIG_TEST_ID", "from-process");
         fn one(ctx: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(DB, bindings::d1().id(ctx.require_env("HERMET_CONFIG_TEST_ID")?))))
+            Ok(
+                Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(
+                    DB,
+                    bindings::d1().id(ctx.require_env("HERMET_CONFIG_TEST_ID")?),
+                )),
+            )
         }
         let r = evaluate(&Ctx::from_process("default"), &Site::new(one)).unwrap();
-        assert!(r.wrangler_json().contains("\"database_id\":\"from-process\""));
+        assert!(r
+            .wrangler_json()
+            .contains("\"database_id\":\"from-process\""));
         // The variable that is asked for and is not UTF-8 is an error naming it, not a panic
         fn asks_bad(ctx: &Ctx) -> Result<Config, ConfigError> {
             ctx.require_env("HERMET_CONFIG_TEST_UNRELATED")?;
             unreachable!()
         }
         let e = evaluate(&Ctx::from_process("default"), &Site::new(asks_bad)).unwrap_err();
-        assert_eq!((e.code(), e.to_string().as_str()), ("config.invalid", "the environment variable HERMET_CONFIG_TEST_UNRELATED is not valid UTF-8"));
+        assert_eq!(
+            (e.code(), e.to_string().as_str()),
+            (
+                "config.invalid",
+                "the environment variable HERMET_CONFIG_TEST_UNRELATED is not valid UTF-8"
+            )
+        );
     }
 
     #[test]
     fn what_hermet_owns_is_always_written_and_the_site_cannot_change_it() {
-        let json = evaluate(&Ctx::with_env("default", []), &site()).unwrap().wrangler_json();
+        let json = evaluate(&Ctx::with_env("default", []), &site())
+            .unwrap()
+            .wrangler_json();
         assert!(json.contains(r#""main":"build/index.js""#), "{json}");
         // The cache is shared by the Worker's versions: Hermet puts the version, or what a kept page was made of, in the key itself
-        assert!(json.contains(r#""cache":{"enabled":true,"cross_version_cache":true}"#), "{json}");
-        assert!(json.contains(r#""version_metadata":{"binding":"HERMET_WORKER_VERSION"}"#), "{json}");
+        assert!(
+            json.contains(r#""cache":{"enabled":true,"cross_version_cache":true}"#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#""version_metadata":{"binding":"HERMET_WORKER_VERSION"}"#),
+            "{json}"
+        );
         // The Gate bypasses the cache, the Shared Renderer goes through it
         assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}}}"#), "{json}");
         // Public files: not in the Wrangler-shaped configuration (the reader adds the directory when the site has them)
@@ -2896,7 +3883,12 @@ mod tests {
                 .account_id("acc")
                 .build(Build::worker_build().release().features(["x"]))
                 .worker(
-                    Worker::new("w").compatibility_date("2026-11-13").compatibility_flags(["global_fetch_strictly_public"]).observability(Json::obj([("enabled", Json::Bool(true))])).assets(Assets::new().not_found_handling("404-page")).env("ASSETS", bindings::assets())
+                    Worker::new("w")
+                        .compatibility_date("2026-11-13")
+                        .compatibility_flags(["global_fetch_strictly_public"])
+                        .observability(Json::obj([("enabled", Json::Bool(true))]))
+                        .assets(Assets::new().not_found_handling("404-page"))
+                        .env("ASSETS", bindings::assets())
                         .env("GREETING", bindings::text("hi \"there\""))
                         .env("LIMITS", bindings::json(Json::obj([("max", Json::Int(3))])))
                         .env(DB, bindings::d1().id("d").name("dn"))
@@ -2919,15 +3911,36 @@ mod tests {
                 r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"b","jurisdiction":"eu"}],"triggers":{"crons":["0 * * * *"]},"observability":{"enabled":true}}"#
             )
         );
-        assert_eq!(r.assets_json(), r#"{"binding":"ASSETS","not_found_handling":"404-page"}"#);
-        assert_eq!(r.to_json(), format!("{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{}}}", r.wrangler_json(), r.assets_json()));
+        assert_eq!(
+            r.assets_json(),
+            r#"{"binding":"ASSETS","not_found_handling":"404-page"}"#
+        );
+        assert_eq!(
+            r.to_json(),
+            format!(
+                "{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{}}}",
+                r.wrangler_json(),
+                r.assets_json()
+            )
+        );
         // Config::web_analytics(): one more key, beside Wrangler's settings and not among them; absent when not asked for
         fn analytics(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().web_analytics().worker(Worker::new("x").compatibility_date("2026-11-13")))
+            Ok(Config::new()
+                .web_analytics()
+                .worker(Worker::new("x").compatibility_date("2026-11-13")))
         }
         let a = evaluate(&Ctx::with_env("default", []), &Site::new(analytics)).unwrap();
-        assert_eq!(a.to_json(), format!("{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{},\"web_analytics\":true}}", a.wrangler_json(), a.assets_json()));
-        assert!(!a.wrangler_json().contains("web_analytics") && !r.to_json().contains("web_analytics"));
+        assert_eq!(
+            a.to_json(),
+            format!(
+                "{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{},\"web_analytics\":true}}",
+                a.wrangler_json(),
+                a.assets_json()
+            )
+        );
+        assert!(
+            !a.wrangler_json().contains("web_analytics") && !r.to_json().contains("web_analytics")
+        );
         // The smallest: unset settings are left out (the reader applies Wrangler's defaults), the cron list is always there
         let small = check(Worker::new("w"), "2026-11-13").unwrap();
         assert_eq!(
@@ -2949,17 +3962,36 @@ mod tests {
             Ok(Config::new().worker(Worker::new("w").compatibility_date("2025-11-16")))
         }
         fn twice(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(DB, bindings::d1().id("a")).env("DB", bindings::text("x"))))
+            Ok(Config::new().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .env(DB, bindings::d1().id("a"))
+                    .env("DB", bindings::text("x")),
+            ))
         }
         fn bad_name(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(Config::new().worker(Worker::new("Shop_1").compatibility_date("2026-11-13")))
         }
         fn own_rule(ctx: &Ctx) -> Result<Config, ConfigError> {
             // A site's own validation in a mode's function
-            Err(ConfigError::Invalid(format!("mode {} needs a region", ctx.mode())))
+            Err(ConfigError::Invalid(format!(
+                "mode {} needs a region",
+                ctx.mode()
+            )))
         }
-        for (f, code) in [(no_worker as ConfigFn, "config.invalid"), (old_date, "config.compatibility_date_old"), (twice, "config.invalid"), (bad_name, "deploy.name_invalid"), (own_rule, "config.invalid")] {
-            assert_eq!(evaluate(&Ctx::with_env("default", []), &Site::new(f)).unwrap_err().code(), code);
+        for (f, code) in [
+            (no_worker as ConfigFn, "config.invalid"),
+            (old_date, "config.compatibility_date_old"),
+            (twice, "config.invalid"),
+            (bad_name, "deploy.name_invalid"),
+            (own_rule, "config.invalid"),
+        ] {
+            assert_eq!(
+                evaluate(&Ctx::with_env("default", []), &Site::new(f))
+                    .unwrap_err()
+                    .code(),
+                code
+            );
         }
     }
 
@@ -2979,19 +4011,59 @@ mod tests {
         let w = |name: &str| Worker::new(name).compatibility_date("2026-11-13");
         let cases = [
             // The date: none, not a date (correct the value), a date that is too early (use a later one; the text says which)
-            (Config::new().worker(Worker::new("w")), "config.compatibility_date_missing", "is not set"),
-            (Config::new().worker(Worker::new("w").compatibility_date("2026-13-40")), "config.compatibility_date_invalid", "is not a date"),
-            (Config::new().worker(Worker::new("w").compatibility_date("13 Nov 2026")), "config.compatibility_date_invalid", "is not a date"),
-            (Config::new().worker(Worker::new("w").compatibility_date("2025-11-16")), "config.compatibility_date_old", "Use 2025-11-17 or later"),
+            (
+                Config::new().worker(Worker::new("w")),
+                "config.compatibility_date_missing",
+                "is not set",
+            ),
+            (
+                Config::new().worker(Worker::new("w").compatibility_date("2026-13-40")),
+                "config.compatibility_date_invalid",
+                "is not a date",
+            ),
+            (
+                Config::new().worker(Worker::new("w").compatibility_date("13 Nov 2026")),
+                "config.compatibility_date_invalid",
+                "is not a date",
+            ),
+            (
+                Config::new().worker(Worker::new("w").compatibility_date("2025-11-16")),
+                "config.compatibility_date_old",
+                "Use 2025-11-17 or later",
+            ),
             // A placeholder left in: the Worker name, a storage ID, the account
-            (Config::new().worker(w("<your-name>")), "deploy.placeholder", "the Worker name"),
-            (Config::new().worker(w("w").env(DB, bindings::d1().id("<database-id>"))), "deploy.placeholder", "<database-id>"),
-            (Config::new().account_id("<account-id>").worker(w("w")), "deploy.placeholder", "<account-id>"),
+            (
+                Config::new().worker(w("<your-name>")),
+                "deploy.placeholder",
+                "the Worker name",
+            ),
+            (
+                Config::new().worker(w("w").env(DB, bindings::d1().id("<database-id>"))),
+                "deploy.placeholder",
+                "<database-id>",
+            ),
+            (
+                Config::new().account_id("<account-id>").worker(w("w")),
+                "deploy.placeholder",
+                "<account-id>",
+            ),
             // The same tests as the deploy checks of a wrangler.toml site
-            (Config::new().worker(w("Shop_1")), "deploy.name_invalid", "is not usable"),
-            (Config::new().account_id("a/b").worker(w("w")), "deploy.account_id_invalid", "alphanumeric"),
+            (
+                Config::new().worker(w("Shop_1")),
+                "deploy.name_invalid",
+                "is not usable",
+            ),
+            (
+                Config::new().account_id("a/b").worker(w("w")),
+                "deploy.account_id_invalid",
+                "alphanumeric",
+            ),
             // No code of its own
-            (Config::new().worker(w("w").env(DB, bindings::d1().id(""))), "config.invalid", "is empty"),
+            (
+                Config::new().worker(w("w").env(DB, bindings::d1().id(""))),
+                "config.invalid",
+                "is empty",
+            ),
             (Config::new(), "config.invalid", "has no Worker"),
         ];
         for (config, expected, text) in cases {
@@ -3007,7 +4079,9 @@ mod tests {
         fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(CASE.with(|c| c.borrow().clone().unwrap()))
         }
-        CASE.with(|c| *c.borrow_mut() = Some(Config::new().worker(worker.compatibility_date(date))));
+        CASE.with(|c| {
+            *c.borrow_mut() = Some(Config::new().worker(worker.compatibility_date(date)))
+        });
         evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
     }
     fn why(r: Result<Resolved, ConfigError>) -> String {
@@ -3017,13 +4091,28 @@ mod tests {
 
     #[test]
     fn a_worker_name_must_be_a_usable_host_name() {
-        for name in ["shop-", "-shop", "-", "alice-", "Shop", "shop_1", "", &"a".repeat(64)] {
-            assert!(why(check(Worker::new(name), "2026-11-13")).contains("is not usable"), "{name:?}");
+        for name in [
+            "shop-",
+            "-shop",
+            "-",
+            "alice-",
+            "Shop",
+            "shop_1",
+            "",
+            &"a".repeat(64),
+        ] {
+            assert!(
+                why(check(Worker::new(name), "2026-11-13")).contains("is not usable"),
+                "{name:?}"
+            );
         }
         for name in ["shop", "shop-dev-alice", "a", "0", &"a".repeat(63)] {
             assert!(check(Worker::new(name), "2026-11-13").is_ok(), "{name:?}");
         }
-        assert_eq!(why(check(Worker::new("hermet-<your-name>"), "2026-11-13")), "the Worker name \"hermet-<your-name>\" is still a placeholder (<…>)");
+        assert_eq!(
+            why(check(Worker::new("hermet-<your-name>"), "2026-11-13")),
+            "the Worker name \"hermet-<your-name>\" is still a placeholder (<…>)"
+        );
     }
 
     #[test]
@@ -3032,26 +4121,74 @@ mod tests {
         const BUCKET: R2 = R2::binding("BUCKET");
         let w = || Worker::new("w");
         let cases: Vec<(Worker, &str)> = vec![
-            (w().env(DB, bindings::d1().id("")), "the database ID of DB is empty"),
+            (
+                w().env(DB, bindings::d1().id("")),
+                "the database ID of DB is empty",
+            ),
             // Not given at all: the message says which call to add
-            (w().env(DB, bindings::d1()), "the database ID of DB is not given: add .id(…) to bindings::d1()"),
-            (w().env(DB, bindings::d1().name("my-db")), "the database ID of DB is not given: add .id(…) to bindings::d1()"),
-            (w().env(Kv::binding("K"), bindings::kv()), "the namespace ID of K is not given: add .id(…) to bindings::kv()"),
-            (w().env(R2::binding("B"), bindings::r2().jurisdiction("eu")), "the bucket name of B is not given: add .name(…) to bindings::r2()"),
-            (w().env(DB, bindings::d1().id("   ")), "the database ID of DB is empty"),
-            (w().env(DB, bindings::d1().id("<database-id>")), "the database ID of DB (\"<database-id>\") is still a placeholder (<…>)"),
-            (w().env(DB, bindings::d1().id("abc ")), "the database ID of DB (\"abc \") starts or ends with whitespace"),
-            (w().env(DB, bindings::d1().id("abc").name("<your-db>")), "the database name of DB (\"<your-db>\") is still a placeholder (<…>)"),
-            (w().env(KV, bindings::kv().id("")), "the namespace ID of KV is empty"),
-            (w().env(KV, bindings::kv().id("<kv-id>")), "the namespace ID of KV (\"<kv-id>\") is still a placeholder (<…>)"),
-            (w().env(BUCKET, bindings::r2().name("")), "the bucket name of BUCKET is empty"),
-            (w().env(BUCKET, bindings::r2().name("data").jurisdiction("")), "the jurisdiction of BUCKET is empty"),
-            (w().env(BUCKET, bindings::r2().name("<bucket>")), "the bucket name of BUCKET (\"<bucket>\") is still a placeholder (<…>)"),
+            (
+                w().env(DB, bindings::d1()),
+                "the database ID of DB is not given: add .id(…) to bindings::d1()",
+            ),
+            (
+                w().env(DB, bindings::d1().name("my-db")),
+                "the database ID of DB is not given: add .id(…) to bindings::d1()",
+            ),
+            (
+                w().env(Kv::binding("K"), bindings::kv()),
+                "the namespace ID of K is not given: add .id(…) to bindings::kv()",
+            ),
+            (
+                w().env(R2::binding("B"), bindings::r2().jurisdiction("eu")),
+                "the bucket name of B is not given: add .name(…) to bindings::r2()",
+            ),
+            (
+                w().env(DB, bindings::d1().id("   ")),
+                "the database ID of DB is empty",
+            ),
+            (
+                w().env(DB, bindings::d1().id("<database-id>")),
+                "the database ID of DB (\"<database-id>\") is still a placeholder (<…>)",
+            ),
+            (
+                w().env(DB, bindings::d1().id("abc ")),
+                "the database ID of DB (\"abc \") starts or ends with whitespace",
+            ),
+            (
+                w().env(DB, bindings::d1().id("abc").name("<your-db>")),
+                "the database name of DB (\"<your-db>\") is still a placeholder (<…>)",
+            ),
+            (
+                w().env(KV, bindings::kv().id("")),
+                "the namespace ID of KV is empty",
+            ),
+            (
+                w().env(KV, bindings::kv().id("<kv-id>")),
+                "the namespace ID of KV (\"<kv-id>\") is still a placeholder (<…>)",
+            ),
+            (
+                w().env(BUCKET, bindings::r2().name("")),
+                "the bucket name of BUCKET is empty",
+            ),
+            (
+                w().env(BUCKET, bindings::r2().name("data").jurisdiction("")),
+                "the jurisdiction of BUCKET is empty",
+            ),
+            (
+                w().env(BUCKET, bindings::r2().name("<bucket>")),
+                "the bucket name of BUCKET (\"<bucket>\") is still a placeholder (<…>)",
+            ),
         ];
         for (worker, text) in cases {
             assert_eq!(why(check(worker, "2026-11-13")), text);
         }
-        assert!(check(w().env(DB, bindings::d1().id("abc").name("shop")).env(KV, bindings::kv().id("k")).env(BUCKET, bindings::r2().name("data").jurisdiction("eu")), "2026-11-13").is_ok());
+        assert!(check(
+            w().env(DB, bindings::d1().id("abc").name("shop"))
+                .env(KV, bindings::kv().id("k"))
+                .env(BUCKET, bindings::r2().name("data").jurisdiction("eu")),
+            "2026-11-13"
+        )
+        .is_ok());
     }
 
     #[test]
@@ -3064,7 +4201,12 @@ mod tests {
             CASE.with(|c| *c.borrow_mut() = Some(config));
             evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
         };
-        let okw = || Worker::new("w").compatibility_date("2026-11-13").env(DB, bindings::d1().id("d")).env("GREETING", bindings::text("hi"));
+        let okw = || {
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .env(DB, bindings::d1().id("d"))
+                .env("GREETING", bindings::text("hi"))
+        };
         let ok = || base().worker(okw());
         let cases: Vec<(Config, &str)> = vec![
             (ok().account_id(""), "account_id is empty"),
@@ -3116,27 +4258,94 @@ mod tests {
         for (config, text) in cases {
             assert_eq!(why(eval(config)), text);
         }
-        assert!(eval(base().account_id("acc").worker(okw().observability(Json::obj([("enabled", Json::Bool(true))])).env("ASSETS", bindings::assets()).assets(Assets::new().html_handling("none").not_found_handling("404-page")))).is_ok());
+        assert!(eval(
+            base().account_id("acc").worker(
+                okw()
+                    .observability(Json::obj([("enabled", Json::Bool(true))]))
+                    .env("ASSETS", bindings::assets())
+                    .assets(
+                        Assets::new()
+                            .html_handling("none")
+                            .not_found_handling("404-page")
+                    )
+            )
+        )
+        .is_ok());
         // A plain name can be a String, owned or borrowed (a name built at evaluation time)
         let name = String::from("FLAG_alice");
-        let r = eval(base().worker(okw().env(&name, bindings::text("on")).env(name.clone(), bindings::json(Json::Int(1))).env(String::from("FILES"), bindings::assets()))).unwrap_err();
+        let r = eval(
+            base().worker(
+                okw()
+                    .env(&name, bindings::text("on"))
+                    .env(name.clone(), bindings::json(Json::Int(1)))
+                    .env(String::from("FILES"), bindings::assets()),
+            ),
+        )
+        .unwrap_err();
         assert_eq!(r.to_string(), "the binding name FLAG_alice is used twice");
-        assert!(eval(base().worker(okw().env(&name, bindings::text("on")).env(String::from("FILES"), bindings::assets()))).unwrap().wrangler_json().contains(r#""FLAG_alice":"on""#));
+        assert!(eval(
+            base().worker(
+                okw()
+                    .env(&name, bindings::text("on"))
+                    .env(String::from("FILES"), bindings::assets())
+            )
+        )
+        .unwrap()
+        .wrangler_json()
+        .contains(r#""FLAG_alice":"on""#));
         // One Worker has one assets binding
-        assert_eq!(why(eval(base().worker(okw().env("ASSETS", bindings::assets()).env("FILES", bindings::assets())))), "the assets binding is given twice (ASSETS, FILES). A Worker has one");
+        assert_eq!(
+            why(eval(
+                base().worker(
+                    okw()
+                        .env("ASSETS", bindings::assets())
+                        .env("FILES", bindings::assets())
+                )
+            )),
+            "the assets binding is given twice (ASSETS, FILES). A Worker has one"
+        );
     }
 
     #[test]
     fn the_compatibility_date_must_be_a_real_date() {
-        for date in ["2025-2-01", "latest", "2026/11/13", "2026-13-01", "2026-00-10", "2026-11-00", "2026-11-31", "2026-02-29", "2026-02-30", "2100-02-29", "2026-99-99", "２０２６-11-13", " 2026-11-13", "2026-11-13 ", ""] {
-            assert_eq!(why(check(Worker::new("w"), date)), format!("compatibility_date \"{date}\" is not a date (YYYY-MM-DD)"), "{date:?}");
+        for date in [
+            "2025-2-01",
+            "latest",
+            "2026/11/13",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-11-00",
+            "2026-11-31",
+            "2026-02-29",
+            "2026-02-30",
+            "2100-02-29",
+            "2026-99-99",
+            "２０２６-11-13",
+            " 2026-11-13",
+            "2026-11-13 ",
+            "",
+        ] {
+            assert_eq!(
+                why(check(Worker::new("w"), date)),
+                format!("compatibility_date \"{date}\" is not a date (YYYY-MM-DD)"),
+                "{date:?}"
+            );
         }
         // Real dates: the last day of a month, 29 February in leap years (2028, and 2400 by the 400-year rule), the minimum itself
-        for date in ["2026-11-30", "2026-12-31", "2028-02-29", "2400-02-29", MIN_COMPATIBILITY_DATE] {
+        for date in [
+            "2026-11-30",
+            "2026-12-31",
+            "2028-02-29",
+            "2400-02-29",
+            MIN_COMPATIBILITY_DATE,
+        ] {
             assert!(check(Worker::new("w"), date).is_ok(), "{date}");
         }
         // A real date older than the minimum is a different message
-        assert_eq!(why(check(Worker::new("w"), "2025-11-16")), "compatibility_date is too old (2025-11-16). Use 2025-11-17 or later");
+        assert_eq!(
+            why(check(Worker::new("w"), "2025-11-16")),
+            "compatibility_date is too old (2025-11-16). Use 2025-11-17 or later"
+        );
     }
 
     /// The Workers AI binding: one, with no settings, the same kind in every mode
@@ -3145,10 +4354,19 @@ mod tests {
         const AI: Ai = Ai::binding("AI");
         let eval = |f: ConfigFn| evaluate(&Ctx::with_env("default", []), &Site::new(f));
         fn one(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(AI, bindings::ai())))
+            Ok(Config::new().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .env(AI, bindings::ai()),
+            ))
         }
         fn two(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(AI, bindings::ai()).env(Ai::binding("SECOND"), bindings::ai())))
+            Ok(Config::new().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .env(AI, bindings::ai())
+                    .env(Ai::binding("SECOND"), bindings::ai()),
+            ))
         }
         fn none(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13")))
@@ -3157,10 +4375,23 @@ mod tests {
         assert!(json.contains(r#""ai":{"binding":"AI"}"#), "{json}");
         assert!(!eval(none).unwrap().wrangler_json().contains("\"ai\""));
         let why = eval(two).unwrap_err().to_string();
-        assert!(why.contains("the Workers AI binding is given twice (AI, SECOND)"), "{why}");
-        let all: Vec<Resolved> = ["default", "dev"].iter().map(|mode| evaluate(&Ctx::with_env(mode, []), &Site::new(one).mode("dev", none)).unwrap()).collect();
+        assert!(
+            why.contains("the Workers AI binding is given twice (AI, SECOND)"),
+            "{why}"
+        );
+        let all: Vec<Resolved> = ["default", "dev"]
+            .iter()
+            .map(|mode| {
+                evaluate(&Ctx::with_env(mode, []), &Site::new(one).mode("dev", none)).unwrap()
+            })
+            .collect();
         let why = check_same_bindings(&all).unwrap_err().to_string();
-        assert!(why.contains("the binding AI (a Workers AI binding) is in mode default and not in mode dev"), "{why}");
+        assert!(
+            why.contains(
+                "the binding AI (a Workers AI binding) is in mode default and not in mode dev"
+            ),
+            "{why}"
+        );
     }
 
     /// A queue to send to is a binding; a queue to receive from is a trigger, under a name of the site's
@@ -3170,13 +4401,40 @@ mod tests {
         const NOTIFY: Consumer = Consumer::named("NOTIFY");
         const DEAD: Consumer = Consumer::named("DEAD");
         let w = || Worker::new("w");
-        let json = check(w().env(JOBS, bindings::queue().name("my-site-jobs")), "2026-11-13").unwrap().wrangler_json();
+        let json = check(
+            w().env(JOBS, bindings::queue().name("my-site-jobs")),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
         assert!(json.contains(r#""queues":{"producers":[{"binding":"JOBS","queue":"my-site-jobs"}],"consumers":[]}"#), "{json}");
         // A Worker that only receives has no binding. Settings left out are not written (Cloudflare's defaults apply)
-        let json = check(w().triggers([triggers::queue(NOTIFY).name("my-site-jobs")]), "2026-11-13").unwrap().wrangler_json();
+        let json = check(
+            w().triggers([triggers::queue(NOTIFY).name("my-site-jobs")]),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
         assert!(json.contains(r#""queues":{"producers":[],"consumers":[{"consumer":"NOTIFY","queue":"my-site-jobs"}]}"#), "{json}");
-        let full = triggers::queue(NOTIFY).name("my-site-jobs").max_batch_size(25).max_batch_timeout(0).max_retries(3).dead_letter_queue("my-site-jobs-dead").max_concurrency(1).retry_delay(300);
-        let json = check(w().env(JOBS, bindings::queue().name("my-site-jobs")).triggers([triggers::scheduled("0 * * * *"), full.clone(), triggers::queue(DEAD).name("my-site-jobs-dead")]), "2026-11-13").unwrap().wrangler_json();
+        let full = triggers::queue(NOTIFY)
+            .name("my-site-jobs")
+            .max_batch_size(25)
+            .max_batch_timeout(0)
+            .max_retries(3)
+            .dead_letter_queue("my-site-jobs-dead")
+            .max_concurrency(1)
+            .retry_delay(300);
+        let json = check(
+            w().env(JOBS, bindings::queue().name("my-site-jobs"))
+                .triggers([
+                    triggers::scheduled("0 * * * *"),
+                    full.clone(),
+                    triggers::queue(DEAD).name("my-site-jobs-dead"),
+                ]),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
         assert!(
             json.contains(concat!(
                 r#""queues":{"producers":[{"binding":"JOBS","queue":"my-site-jobs"}],"consumers":["#,
@@ -3185,15 +4443,43 @@ mod tests {
             )),
             "{json}"
         );
-        assert!(json.contains(r#""triggers":{"crons":["0 * * * *"]}"#), "{json}");
+        assert!(
+            json.contains(r#""triggers":{"crons":["0 * * * *"]}"#),
+            "{json}"
+        );
         // A site without a queue: the key is not written
-        assert!(!check(w(), "2026-11-13").unwrap().wrangler_json().contains("queues"));
+        assert!(!check(w(), "2026-11-13")
+            .unwrap()
+            .wrangler_json()
+            .contains("queues"));
 
         let why = |r: Result<Resolved, ConfigError>| r.unwrap_err().to_string();
-        assert_eq!(why(check(w().env(JOBS, bindings::queue()), "2026-11-13")), "the queue of JOBS is not given: add .name(…) to bindings::queue()");
-        assert_eq!(why(check(w().env(JOBS, bindings::queue().name("")), "2026-11-13")), "the queue of JOBS is empty");
-        assert_eq!(why(check(w().env(JOBS, bindings::queue().name("<your-queue>")), "2026-11-13")), "the queue of JOBS (\"<your-queue>\") is still a placeholder (<…>)");
-        assert_eq!(why(check(w().env(JOBS, bindings::queue().name("q")).env("JOBS", bindings::text("x")), "2026-11-13")), "the binding name JOBS is used twice");
+        assert_eq!(
+            why(check(w().env(JOBS, bindings::queue()), "2026-11-13")),
+            "the queue of JOBS is not given: add .name(…) to bindings::queue()"
+        );
+        assert_eq!(
+            why(check(
+                w().env(JOBS, bindings::queue().name("")),
+                "2026-11-13"
+            )),
+            "the queue of JOBS is empty"
+        );
+        assert_eq!(
+            why(check(
+                w().env(JOBS, bindings::queue().name("<your-queue>")),
+                "2026-11-13"
+            )),
+            "the queue of JOBS (\"<your-queue>\") is still a placeholder (<…>)"
+        );
+        assert_eq!(
+            why(check(
+                w().env(JOBS, bindings::queue().name("q"))
+                    .env("JOBS", bindings::text("x")),
+                "2026-11-13"
+            )),
+            "the binding name JOBS is used twice"
+        );
         let q = || triggers::queue(NOTIFY).name("q");
         let cases: Vec<(Vec<triggers::Trigger>, &str)> = vec![
             (vec![triggers::queue(NOTIFY)], "the queue of the consumer NOTIFY is not given: add .name(…) to triggers::queue(NOTIFY)"),
@@ -3223,9 +4509,19 @@ mod tests {
         }
         // A chain that ends is not a ring: the dead letter queue of one consumer is received by another, whose own
         // dead letter queue has no consumer here
-        assert!(check(w().triggers([q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("e")]), "2026-11-13").is_ok());
+        assert!(check(
+            w().triggers([
+                q().dead_letter_queue("d"),
+                triggers::queue(DEAD).name("d").dead_letter_queue("e")
+            ]),
+            "2026-11-13"
+        )
+        .is_ok());
         // The ends of Cloudflare's ranges are taken
-        for t in [q().max_concurrency(1).retry_delay(0), q().max_concurrency(250).retry_delay(86_400)] {
+        for t in [
+            q().max_concurrency(1).retry_delay(0),
+            q().max_concurrency(250).retry_delay(86_400),
+        ] {
             assert!(check(w().triggers([t]), "2026-11-13").is_ok());
         }
         // One name cannot be both: the site's code gets one constant for each
@@ -3234,8 +4530,17 @@ mod tests {
             "JOBS names both a binding and a consumer. Give the consumer another name: the site's code gets one constant for each"
         );
         // A second call replaces the list, the consumers with it
-        let json = check(w().triggers([q()]).triggers([triggers::scheduled("0 * * * *")]), "2026-11-13").unwrap().wrangler_json();
-        assert!(!json.contains("queues") && json.contains(r#""crons":["0 * * * *"]"#), "{json}");
+        let json = check(
+            w().triggers([q()])
+                .triggers([triggers::scheduled("0 * * * *")]),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
+        assert!(
+            !json.contains("queues") && json.contains(r#""crons":["0 * * * *"]"#),
+            "{json}"
+        );
     }
 
     /// A queue the Worker stops receiving from is named: a deploy removes the Worker from that queue and no other
@@ -3244,26 +4549,74 @@ mod tests {
         const NOTIFY: Consumer = Consumer::named("NOTIFY");
         let w = || Worker::new("w");
         // Alone: the Worker receives from no queue any more
-        let json = check(w().triggers([triggers::queue_detached("old-jobs")]), "2026-11-13").unwrap().wrangler_json();
-        assert!(json.contains(r#""queues":{"producers":[],"consumers":[],"detached":["old-jobs"]}"#), "{json}");
+        let json = check(
+            w().triggers([triggers::queue_detached("old-jobs")]),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
+        assert!(
+            json.contains(r#""queues":{"producers":[],"consumers":[],"detached":["old-jobs"]}"#),
+            "{json}"
+        );
         // Beside a consumer of another queue (the queue was renamed), in the order written
-        let json = check(w().triggers([triggers::queue(NOTIFY).name("jobs"), triggers::queue_detached("old-jobs"), triggers::queue_detached("older-jobs")]), "2026-11-13").unwrap().wrangler_json();
+        let json = check(
+            w().triggers([
+                triggers::queue(NOTIFY).name("jobs"),
+                triggers::queue_detached("old-jobs"),
+                triggers::queue_detached("older-jobs"),
+            ]),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
         assert!(json.contains(r#""consumers":[{"consumer":"NOTIFY","queue":"jobs"}],"detached":["old-jobs","older-jobs"]}"#), "{json}");
         // Without one the key is not written
-        assert!(!check(w().triggers([triggers::queue(NOTIFY).name("jobs")]), "2026-11-13").unwrap().wrangler_json().contains("detached"));
+        assert!(!check(
+            w().triggers([triggers::queue(NOTIFY).name("jobs")]),
+            "2026-11-13"
+        )
+        .unwrap()
+        .wrangler_json()
+        .contains("detached"));
 
-        let why = |list: Vec<triggers::Trigger>| check(w().triggers(list), "2026-11-13").unwrap_err().to_string();
-        assert_eq!(why(vec![triggers::queue_detached("")]), "the queue of triggers::queue_detached(…) is empty");
-        assert_eq!(why(vec![triggers::queue_detached("<queue>")]), "the queue of triggers::queue_detached(\"<queue>\") is still a placeholder (<…>)");
-        assert_eq!(why(vec![triggers::queue_detached("q ")]), "the queue of triggers::queue_detached(\"q \") starts or ends with whitespace");
-        assert_eq!(why(vec![triggers::queue_detached("q"), triggers::queue_detached("q")]), "triggers::queue_detached(\"q\") is written twice");
+        let why = |list: Vec<triggers::Trigger>| {
+            check(w().triggers(list), "2026-11-13")
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            why(vec![triggers::queue_detached("")]),
+            "the queue of triggers::queue_detached(…) is empty"
+        );
+        assert_eq!(
+            why(vec![triggers::queue_detached("<queue>")]),
+            "the queue of triggers::queue_detached(\"<queue>\") is still a placeholder (<…>)"
+        );
+        assert_eq!(
+            why(vec![triggers::queue_detached("q ")]),
+            "the queue of triggers::queue_detached(\"q \") starts or ends with whitespace"
+        );
+        assert_eq!(
+            why(vec![
+                triggers::queue_detached("q"),
+                triggers::queue_detached("q")
+            ]),
+            "triggers::queue_detached(\"q\") is written twice"
+        );
         assert_eq!(
             why(vec![triggers::queue(NOTIFY).name("q"), triggers::queue_detached("q")]),
             "the queue q is both received from (the consumer NOTIFY) and detached (triggers::queue_detached). Keep one of the two"
         );
         assert_eq!(why(vec![triggers::queue_detached("q").max_retries(3)]), "triggers::queue_detached(\"q\") has .max_retries(…), which is a setting of triggers::queue(…)");
         // A second call replaces the list, this with it
-        assert!(!check(w().triggers([triggers::queue_detached("q")]).triggers([]), "2026-11-13").unwrap().wrangler_json().contains("queues"));
+        assert!(!check(
+            w().triggers([triggers::queue_detached("q")]).triggers([]),
+            "2026-11-13"
+        )
+        .unwrap()
+        .wrangler_json()
+        .contains("queues"));
     }
 
     /// Every mode declares the same consumers, each with a queue of its own choice
@@ -3271,7 +4624,9 @@ mod tests {
     fn modes_must_share_their_consumers() {
         const NOTIFY: Consumer = Consumer::named("NOTIFY");
         fn with(queue: Option<&str>, name: &str) -> Result<Config, ConfigError> {
-            let w = Worker::new(name).compatibility_date("2026-11-13").env(DB, bindings::d1().id("id"));
+            let w = Worker::new(name)
+                .compatibility_date("2026-11-13")
+                .env(DB, bindings::d1().id("id"));
             Ok(base().worker(match queue {
                 Some(q) => w.triggers([triggers::queue(NOTIFY).name(q)]),
                 None => w,
@@ -3286,20 +4641,45 @@ mod tests {
         fn dev_without(_: &Ctx) -> Result<Config, ConfigError> {
             with(None, "w-dev")
         }
-        let all = |site: &Site| -> Vec<Resolved> { ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), site).unwrap()).collect() };
-        assert!(check_same_bindings(&all(&Site::new(production).mode("dev", dev_own_queue))).is_ok());
-        let e = check_same_bindings(&all(&Site::new(production).mode("dev", dev_without))).unwrap_err();
+        let all = |site: &Site| -> Vec<Resolved> {
+            ["default", "dev"]
+                .iter()
+                .map(|m| evaluate(&Ctx::with_env(m, []), site).unwrap())
+                .collect()
+        };
+        assert!(
+            check_same_bindings(&all(&Site::new(production).mode("dev", dev_own_queue))).is_ok()
+        );
+        let e =
+            check_same_bindings(&all(&Site::new(production).mode("dev", dev_without))).unwrap_err();
         assert_eq!(e.code(), "config.bindings_differ");
-        assert!(e.to_string().starts_with("the consumer NOTIFY is in mode default and not in mode dev."), "{e}");
-        let e = check_same_bindings(&all(&Site::new(dev_without).mode("dev", dev_own_queue))).unwrap_err();
-        assert!(e.to_string().starts_with("the consumer NOTIFY is in mode dev and not in mode default."), "{e}");
+        assert!(
+            e.to_string()
+                .starts_with("the consumer NOTIFY is in mode default and not in mode dev."),
+            "{e}"
+        );
+        let e = check_same_bindings(&all(&Site::new(dev_without).mode("dev", dev_own_queue)))
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("the consumer NOTIFY is in mode dev and not in mode default."),
+            "{e}"
+        );
     }
 
     #[test]
     fn a_rate_limiting_binding() {
         const BRAKE: RateLimit = RateLimit::binding("BRAKE");
         let w = || Worker::new("w");
-        let json = check(w().env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60)), "2026-11-13").unwrap().wrangler_json();
+        let json = check(
+            w().env(
+                BRAKE,
+                bindings::rate_limit().namespace("1001").simple(30, 60),
+            ),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
         assert!(json.contains(r#""ratelimits":[{"name":"BRAKE","namespace_id":"1001","simple":{"limit":30,"period":60}}]"#), "{json}");
         let why = |r: Result<Resolved, ConfigError>| r.unwrap_err().to_string();
         let cases: Vec<(bindings::RateLimitBinding, &str)> = vec![
@@ -3317,23 +4697,46 @@ mod tests {
         for (binding, want) in cases {
             assert_eq!(why(check(w().env(BRAKE, binding), "2026-11-13")), want);
         }
-        assert_eq!(why(check(w().env(BRAKE, bindings::rate_limit().namespace("1").simple(1, 10)).env("BRAKE", bindings::text("x")), "2026-11-13")), "the binding name BRAKE is used twice");
+        assert_eq!(
+            why(check(
+                w().env(BRAKE, bindings::rate_limit().namespace("1").simple(1, 10))
+                    .env("BRAKE", bindings::text("x")),
+                "2026-11-13"
+            )),
+            "the binding name BRAKE is used twice"
+        );
     }
 
     #[test]
     fn empty_email_lists_are_omitted_independently() {
         const MAIL: Email = Email::binding("MAIL");
-        let json = |binding: bindings::SendEmailBinding| check(Worker::new("w").env(MAIL, binding), "2026-11-13").unwrap().wrangler_json();
+        let json = |binding: bindings::SendEmailBinding| {
+            check(Worker::new("w").env(MAIL, binding), "2026-11-13")
+                .unwrap()
+                .wrangler_json()
+        };
         let empty: [&str; 0] = [];
-        let plain = bindings::send_email().allowed_destination_addresses(empty).allowed_sender_addresses(empty);
+        let plain = bindings::send_email()
+            .allowed_destination_addresses(empty)
+            .allowed_sender_addresses(empty);
         assert_eq!(json(plain), json(bindings::send_email()));
 
         let fixed = || bindings::send_email().destination_address("owner@example.com");
-        assert_eq!(json(fixed().allowed_destination_addresses(empty)), json(fixed()));
+        assert_eq!(
+            json(fixed().allowed_destination_addresses(empty)),
+            json(fixed())
+        );
         let senders = || bindings::send_email().allowed_sender_addresses(["site@example.com"]);
-        assert_eq!(json(senders().allowed_destination_addresses(empty)), json(senders()));
-        let recipients = || bindings::send_email().allowed_destination_addresses(["owner@example.com"]);
-        assert_eq!(json(recipients().allowed_sender_addresses(empty)), json(recipients()));
+        assert_eq!(
+            json(senders().allowed_destination_addresses(empty)),
+            json(senders())
+        );
+        let recipients =
+            || bindings::send_email().allowed_destination_addresses(["owner@example.com"]);
+        assert_eq!(
+            json(recipients().allowed_sender_addresses(empty)),
+            json(recipients())
+        );
     }
 
     #[test]
@@ -3341,16 +4744,30 @@ mod tests {
         const MAIL: Email = Email::binding("MAIL");
         let w = || Worker::new("w");
         // Nothing is required; the three restrictions are written when given, under Wrangler's keys
-        let plain = check(w().env(MAIL, bindings::send_email()), "2026-11-13").unwrap().wrangler_json();
-        assert!(plain.contains(r#""send_email":[{"name":"MAIL"}]"#), "{plain}");
-        let one = bindings::send_email().destination_address("owner@example.com").allowed_sender_addresses(["site@example.com"]);
-        let json = check(w().env(MAIL, one), "2026-11-13").unwrap().wrangler_json();
+        let plain = check(w().env(MAIL, bindings::send_email()), "2026-11-13")
+            .unwrap()
+            .wrangler_json();
+        assert!(
+            plain.contains(r#""send_email":[{"name":"MAIL"}]"#),
+            "{plain}"
+        );
+        let one = bindings::send_email()
+            .destination_address("owner@example.com")
+            .allowed_sender_addresses(["site@example.com"]);
+        let json = check(w().env(MAIL, one), "2026-11-13")
+            .unwrap()
+            .wrangler_json();
         assert!(json.contains(r#""send_email":[{"name":"MAIL","destination_address":"owner@example.com","allowed_sender_addresses":["site@example.com"]}]"#), "{json}");
-        let list = bindings::send_email().allowed_destination_addresses(["a@example.com", "b@example.com"]);
-        let json = check(w().env(MAIL, list), "2026-11-13").unwrap().wrangler_json();
+        let list = bindings::send_email()
+            .allowed_destination_addresses(["a@example.com", "b@example.com"]);
+        let json = check(w().env(MAIL, list), "2026-11-13")
+            .unwrap()
+            .wrangler_json();
         assert!(json.contains(r#""send_email":[{"name":"MAIL","allowed_destination_addresses":["a@example.com","b@example.com"]}]"#), "{json}");
         // One recipient or a list of them: not both on one binding
-        let both = bindings::send_email().destination_address("owner@example.com").allowed_destination_addresses(["a@example.com"]);
+        let both = bindings::send_email()
+            .destination_address("owner@example.com")
+            .allowed_destination_addresses(["a@example.com"]);
         assert_eq!(
             why(check(w().env(MAIL, both), "2026-11-13")),
             "MAIL sets both destination_address and allowed_destination_addresses. Use one: destination_address for a single recipient, allowed_destination_addresses for a list"
@@ -3376,17 +4793,45 @@ mod tests {
             assert_eq!(why(check(w().env(MAIL, binding), "2026-11-13")), text);
         }
         // The name shares the Worker's one namespace of bindings
-        assert_eq!(why(check(w().env(MAIL, bindings::send_email()).env("MAIL", bindings::text("x")), "2026-11-13")), "the binding name MAIL is used twice");
+        assert_eq!(
+            why(check(
+                w().env(MAIL, bindings::send_email())
+                    .env("MAIL", bindings::text("x")),
+                "2026-11-13"
+            )),
+            "the binding name MAIL is used twice"
+        );
     }
 
     #[test]
     fn floats_are_written_as_floats() {
         fn rates(_: &Ctx) -> Result<Config, ConfigError> {
-            let observability = Json::obj([("enabled", Json::Bool(true)), ("head_sampling_rate", Json::Float(0.25))]);
-            Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").observability(observability).env("R", bindings::json(Json::arr([Json::Float(1.0), Json::from(-0.5), Json::Float(1e100), Json::Int(1)])))))
+            let observability = Json::obj([
+                ("enabled", Json::Bool(true)),
+                ("head_sampling_rate", Json::Float(0.25)),
+            ]);
+            Ok(base().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .observability(observability)
+                    .env(
+                        "R",
+                        bindings::json(Json::arr([
+                            Json::Float(1.0),
+                            Json::from(-0.5),
+                            Json::Float(1e100),
+                            Json::Int(1),
+                        ])),
+                    ),
+            ))
         }
-        let json = evaluate(&Ctx::with_env("default", []), &Site::new(rates)).unwrap().wrangler_json();
-        assert!(json.contains(r#""observability":{"enabled":true,"head_sampling_rate":0.25}"#), "{json}");
+        let json = evaluate(&Ctx::with_env("default", []), &Site::new(rates))
+            .unwrap()
+            .wrangler_json();
+        assert!(
+            json.contains(r#""observability":{"enabled":true,"head_sampling_rate":0.25}"#),
+            "{json}"
+        );
         // 1.0 keeps its point (it is not the integer 1, which is written beside it)
         assert!(json.contains(r#""R":[1.0,-0.5,1e100,1]"#), "{json}");
     }
@@ -3394,10 +4839,28 @@ mod tests {
     #[test]
     fn an_r2_jurisdiction_is_written_when_set_and_left_out_otherwise() {
         const BUCKET: R2 = R2::binding("BUCKET");
-        let set = check(Worker::new("w").env(BUCKET, bindings::r2().name("data").jurisdiction("eu")), "2026-11-13").unwrap().wrangler_json();
-        assert!(set.contains(r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"data","jurisdiction":"eu"}]"#), "{set}");
-        let unset = check(Worker::new("w").env(BUCKET, bindings::r2().name("data")), "2026-11-13").unwrap().wrangler_json();
-        assert!(unset.contains(r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"data"}]"#), "{unset}");
+        let set = check(
+            Worker::new("w").env(BUCKET, bindings::r2().name("data").jurisdiction("eu")),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
+        assert!(
+            set.contains(
+                r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"data","jurisdiction":"eu"}]"#
+            ),
+            "{set}"
+        );
+        let unset = check(
+            Worker::new("w").env(BUCKET, bindings::r2().name("data")),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
+        assert!(
+            unset.contains(r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"data"}]"#),
+            "{unset}"
+        );
         assert!(!unset.contains("jurisdiction"), "{unset}");
     }
 
@@ -3405,29 +4868,63 @@ mod tests {
     fn modes_must_share_binding_names_and_kinds() {
         const CACHE: Kv = Kv::binding("DB");
         fn dev_with_kv(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env(CACHE, bindings::kv().id("k"))))
+            Ok(base().worker(
+                Worker::new("w-dev")
+                    .compatibility_date("2026-11-13")
+                    .env(CACHE, bindings::kv().id("k")),
+            ))
         }
         let differs = Site::new(default).mode("dev", dev_with_kv);
-        let all: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &differs).unwrap()).collect();
+        let all: Vec<Resolved> = ["default", "dev"]
+            .iter()
+            .map(|m| evaluate(&Ctx::with_env(m, []), &differs).unwrap())
+            .collect();
         let e = check_same_bindings(&all).unwrap_err();
         assert_eq!(e.code(), "config.bindings_differ");
-        assert!(e.to_string().starts_with("the binding DB is a D1 database in mode default and a KV namespace in mode dev."), "{e}");
+        assert!(
+            e.to_string().starts_with(
+                "the binding DB is a D1 database in mode default and a KV namespace in mode dev."
+            ),
+            "{e}"
+        );
         // The same name and kind connected to another database is what a mode is for: not a difference
         fn dev_other_db(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env(DB, bindings::d1().id("another-database").name("dev-copy"))))
+            Ok(base().worker(
+                Worker::new("w-dev")
+                    .compatibility_date("2026-11-13")
+                    .env(DB, bindings::d1().id("another-database").name("dev-copy")),
+            ))
         }
         let other_target = Site::new(default).mode("dev", dev_other_db);
-        let all: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &other_target).unwrap()).collect();
-        assert_ne!(all[0].wrangler_json().contains("another-database"), all[1].wrangler_json().contains("another-database"), "the two modes connect DB to different databases");
+        let all: Vec<Resolved> = ["default", "dev"]
+            .iter()
+            .map(|m| evaluate(&Ctx::with_env(m, []), &other_target).unwrap())
+            .collect();
+        assert_ne!(
+            all[0].wrangler_json().contains("another-database"),
+            all[1].wrangler_json().contains("another-database"),
+            "the two modes connect DB to different databases"
+        );
         assert_eq!(check_same_bindings(&all), Ok(()));
         // The assets binding is a name the site's code uses too
         fn dev_with_assets(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env("ASSETS", bindings::assets()).env(DB, bindings::d1().id("a"))))
+            Ok(base().worker(
+                Worker::new("w-dev")
+                    .compatibility_date("2026-11-13")
+                    .env("ASSETS", bindings::assets())
+                    .env(DB, bindings::d1().id("a")),
+            ))
         }
         let differs = Site::new(default).mode("dev", dev_with_assets);
-        let all: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &differs).unwrap()).collect();
+        let all: Vec<Resolved> = ["default", "dev"]
+            .iter()
+            .map(|m| evaluate(&Ctx::with_env(m, []), &differs).unwrap())
+            .collect();
         assert_eq!(check_same_bindings(&all).unwrap_err().to_string(), "the binding ASSETS (the assets binding) is in mode dev and not in mode default. Every mode must have the same bindings (the site's code uses one constant for each)");
-        let same: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, [("DEV_DB_ID", "x")]), &site()).unwrap()).collect();
+        let same: Vec<Resolved> = ["default", "dev"]
+            .iter()
+            .map(|m| evaluate(&Ctx::with_env(m, [("DEV_DB_ID", "x")]), &site()).unwrap())
+            .collect();
         assert_eq!(check_same_bindings(&same), Ok(()));
     }
 
@@ -3437,7 +4934,13 @@ mod tests {
         let w = || Worker::new("w");
         let counter = || exports::durable_object("Counter").storage("sqlite");
         // The class goes beside the Gate and the Shared Renderer in the shape the upload takes, and the binding in Wrangler's
-        let json = check(w().env(COUNTER, bindings::durable_object().export_name("Counter")).exports([counter()]), "2026-11-13").unwrap().wrangler_json();
+        let json = check(
+            w().env(COUNTER, bindings::durable_object().export_name("Counter"))
+                .exports([counter()]),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
         assert!(
             json.contains(concat!(
                 r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}},"#,
@@ -3445,10 +4948,21 @@ mod tests {
             )),
             "{json}"
         );
-        assert!(json.contains(r#""durable_objects":{"bindings":[{"name":"COUNTER","class_name":"Counter"}]}"#), "{json}");
+        assert!(
+            json.contains(
+                r#""durable_objects":{"bindings":[{"name":"COUNTER","class_name":"Counter"}]}"#
+            ),
+            "{json}"
+        );
         // A rename and a deletion, as entries beside the class that is exported. A class needs no binding
-        let later = [exports::durable_object("Room").storage("legacy-kv"), exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Unused").deleted()];
-        let json = check(w().exports(later), "2026-11-13").unwrap().wrangler_json();
+        let later = [
+            exports::durable_object("Room").storage("legacy-kv"),
+            exports::durable_object("Counter").renamed_to("Room"),
+            exports::durable_object("Unused").deleted(),
+        ];
+        let json = check(w().exports(later), "2026-11-13")
+            .unwrap()
+            .wrangler_json();
         assert!(
             json.contains(concat!(
                 r#""Room":{"type":"durable-object","storage":"legacy-kv"},"#,
@@ -3462,8 +4976,17 @@ mod tests {
         let json = check(w(), "2026-11-13").unwrap().wrangler_json();
         assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"SharedRenderer":{"type":"worker","cache":{"enabled":true}}},"#) && !json.contains("durable"), "{json}");
         // The list replaces the one set before
-        let json = check(w().exports([counter()]).exports([exports::durable_object("Room").storage("sqlite")]), "2026-11-13").unwrap().wrangler_json();
-        assert!(json.contains("\"Room\"") && !json.contains("\"Counter\""), "{json}");
+        let json = check(
+            w().exports([counter()])
+                .exports([exports::durable_object("Room").storage("sqlite")]),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
+        assert!(
+            json.contains("\"Room\"") && !json.contains("\"Counter\""),
+            "{json}"
+        );
 
         let bound = |class: &str| w().env(COUNTER, bindings::durable_object().export_name(class));
         let cases: Vec<(Worker, &str)> = vec![
@@ -3496,8 +5019,22 @@ mod tests {
             assert!(message.contains(text), "expected {text:?}: {message}");
         }
         // The binding's name is checked as every binding's is, and shares their one set of names
-        assert!(why(check(w().env(DurableObject::binding("my-counter"), bindings::durable_object().export_name("Counter")).exports([counter()]), "2026-11-13")).contains("the binding name \"my-counter\" is not usable"));
-        assert!(why(check(bound("Counter").env("COUNTER", bindings::text("x")).exports([counter()]), "2026-11-13")).contains("the binding name COUNTER is used twice"));
+        assert!(why(check(
+            w().env(
+                DurableObject::binding("my-counter"),
+                bindings::durable_object().export_name("Counter")
+            )
+            .exports([counter()]),
+            "2026-11-13"
+        ))
+        .contains("the binding name \"my-counter\" is not usable"));
+        assert!(why(check(
+            bound("Counter")
+                .env("COUNTER", bindings::text("x"))
+                .exports([counter()]),
+            "2026-11-13"
+        ))
+        .contains("the binding name COUNTER is used twice"));
     }
 
     #[test]
@@ -3508,7 +5045,10 @@ mod tests {
         let all = |state: WebSockets| check(w().websockets(state), "2026-11-13").unwrap();
         // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Shared Renderer,
         // and the two bindings Hermet reaches them through in both. The variable says which of the two states it is
-        for (state, word) in [(WebSockets::Enabled, "enabled"), (WebSockets::DisabledKeepData, "disabled-keep-data")] {
+        for (state, word) in [
+            (WebSockets::Enabled, "enabled"),
+            (WebSockets::DisabledKeepData, "disabled-keep-data"),
+        ] {
             let (resolved, json) = (all(state), all(state).wrangler_json());
             assert!(
                 json.contains(concat!(
@@ -3519,23 +5059,62 @@ mod tests {
             );
             let bound = json.contains(r#""durable_objects":{"bindings":[{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","class_name":"HermetWebSocketRegistry"}]}"#);
             assert!(bound, "{json}");
-            assert!(json.contains(&format!(r#""vars":{{"HERMET_WEBSOCKET_STATE":"{word}"}}"#)), "{json}");
+            assert!(
+                json.contains(&format!(r#""vars":{{"HERMET_WEBSOCKET_STATE":"{word}"}}"#)),
+                "{json}"
+            );
             assert_eq!(resolved.websockets(), Some(state));
-            assert!(resolved.to_json().ends_with(&format!(",\"websockets\":\"{word}\"}}")), "{}", resolved.to_json());
+            assert!(
+                resolved
+                    .to_json()
+                    .ends_with(&format!(",\"websockets\":\"{word}\"}}")),
+                "{}",
+                resolved.to_json()
+            );
         }
         // Deleted: the two classes as deleted entries, and no binding (a class is not deleted while a binding names it)
-        let (resolved, json) = (all(WebSockets::DeleteData), all(WebSockets::DeleteData).wrangler_json());
+        let (resolved, json) = (
+            all(WebSockets::DeleteData),
+            all(WebSockets::DeleteData).wrangler_json(),
+        );
         assert!(json.contains(r#""HermetWebSocketRoom":{"type":"durable-object","state":"deleted"},"HermetWebSocketRegistry":{"type":"durable-object","state":"deleted"}}"#), "{json}");
-        assert!(!json.contains("durable_objects") && !json.contains("HERMET_WEBSOCKET"), "{json}");
-        assert!(resolved.to_json().ends_with(",\"websockets\":\"delete-data\"}"), "{}", resolved.to_json());
+        assert!(
+            !json.contains("durable_objects") && !json.contains("HERMET_WEBSOCKET"),
+            "{json}"
+        );
+        assert!(
+            resolved
+                .to_json()
+                .ends_with(",\"websockets\":\"delete-data\"}"),
+            "{}",
+            resolved.to_json()
+        );
         // A mode that does not say: nothing of the two classes, and the resolved configuration as before
         let resolved = check(w(), "2026-11-13").unwrap();
-        assert!(!resolved.to_json().contains("WebSocket") && !resolved.to_json().contains("websockets") && resolved.websockets().is_none(), "{}", resolved.to_json());
+        assert!(
+            !resolved.to_json().contains("WebSocket")
+                && !resolved.to_json().contains("websockets")
+                && resolved.websockets().is_none(),
+            "{}",
+            resolved.to_json()
+        );
         // Beside the site's own class, binding and variable: the site's come first. The last call is the mode's state
-        let json = check(w().env(COUNTER, bindings::durable_object().export_name("Counter")).env("GREETING", bindings::text("hi")).exports([counter()]).websockets(WebSockets::DeleteData).websockets(WebSockets::Enabled), "2026-11-13").unwrap().wrangler_json();
+        let json = check(
+            w().env(COUNTER, bindings::durable_object().export_name("Counter"))
+                .env("GREETING", bindings::text("hi"))
+                .exports([counter()])
+                .websockets(WebSockets::DeleteData)
+                .websockets(WebSockets::Enabled),
+            "2026-11-13",
+        )
+        .unwrap()
+        .wrangler_json();
         assert!(json.contains(r#""Counter":{"type":"durable-object","storage":"sqlite"},"HermetWebSocketRoom":{"type":"durable-object","storage":"sqlite"},"#), "{json}");
         assert!(json.contains(r#""bindings":[{"name":"COUNTER","class_name":"Counter"},{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},"#), "{json}");
-        assert!(json.contains(r#""vars":{"GREETING":"hi","HERMET_WEBSOCKET_STATE":"enabled"}"#), "{json}");
+        assert!(
+            json.contains(r#""vars":{"GREETING":"hi","HERMET_WEBSOCKET_STATE":"enabled"}"#),
+            "{json}"
+        );
         // The names are Hermet's, whether or not the mode has WebSocket routes: a class, the new name of a class, the
         // class of a binding, and the name of a binding of any kind
         let cases = [
@@ -3559,43 +5138,122 @@ mod tests {
         let w = || Worker::new("w");
         const ROOM: &str = r#""HermetWebSocketRoom":{"type":"durable-object","#;
         const RECORD: &str = r#""HermetWebSocketRegistry":{"type":"durable-object","#;
-        const RECORD_BOUND: &str = r#"{"name":"HERMET_WEBSOCKET_REGISTRY","class_name":"HermetWebSocketRegistry"}"#;
+        const RECORD_BOUND: &str =
+            r#"{"name":"HERMET_WEBSOCKET_REGISTRY","class_name":"HermetWebSocketRegistry"}"#;
         let stored = |class: &str| format!(r#"{class}"storage":"sqlite"}}"#);
         let deleted = |class: &str| format!(r#"{class}"state":"deleted"}}"#);
         // On: the one class with SQLite storage and its binding. No class of the rooms, and no variable that says a
         // state of WebSocket routes
-        let resolved = check(w().revocation_record(RevocationRecord::Enabled), "2026-11-13").unwrap();
+        let resolved = check(
+            w().revocation_record(RevocationRecord::Enabled),
+            "2026-11-13",
+        )
+        .unwrap();
         let json = resolved.wrangler_json();
-        assert!(json.contains(&stored(RECORD)) && json.contains(&format!(r#""durable_objects":{{"bindings":[{RECORD_BOUND}]}}"#)), "{json}");
-        assert!(!json.contains("HermetWebSocketRoom") && !json.contains("HERMET_WEBSOCKET_ROOM") && !json.contains("HERMET_WEBSOCKET_STATE"), "{json}");
-        assert_eq!((resolved.revocation_record(), resolved.websockets(), resolved.hermet_classes()), (Some(RevocationRecord::Enabled), None, [None, Some(true)]));
-        assert!(!resolved.to_json().contains("revocation_record"), "{}", resolved.to_json());
+        assert!(
+            json.contains(&stored(RECORD))
+                && json.contains(&format!(
+                    r#""durable_objects":{{"bindings":[{RECORD_BOUND}]}}"#
+                )),
+            "{json}"
+        );
+        assert!(
+            !json.contains("HermetWebSocketRoom")
+                && !json.contains("HERMET_WEBSOCKET_ROOM")
+                && !json.contains("HERMET_WEBSOCKET_STATE"),
+            "{json}"
+        );
+        assert_eq!(
+            (
+                resolved.revocation_record(),
+                resolved.websockets(),
+                resolved.hermet_classes()
+            ),
+            (Some(RevocationRecord::Enabled), None, [None, Some(true)])
+        );
+        assert!(
+            !resolved.to_json().contains("revocation_record"),
+            "{}",
+            resolved.to_json()
+        );
         // Deleted: the class as a deleted entry, and no binding
-        let resolved = check(w().revocation_record(RevocationRecord::DeleteData), "2026-11-13").unwrap();
+        let resolved = check(
+            w().revocation_record(RevocationRecord::DeleteData),
+            "2026-11-13",
+        )
+        .unwrap();
         let json = resolved.wrangler_json();
-        assert!(json.contains(&deleted(RECORD)) && !json.contains("durable_objects") && !json.contains("HermetWebSocketRoom"), "{json}");
+        assert!(
+            json.contains(&deleted(RECORD))
+                && !json.contains("durable_objects")
+                && !json.contains("HermetWebSocketRoom"),
+            "{json}"
+        );
         assert_eq!(resolved.hermet_classes(), [None, Some(false)]);
         // A mode that does not say: nothing, and the resolved configuration as before
         let resolved = check(w(), "2026-11-13").unwrap();
-        assert!(!resolved.to_json().contains("revocation_record") && resolved.revocation_record().is_none() && resolved.hermet_classes() == [None, None], "{}", resolved.to_json());
+        assert!(
+            !resolved.to_json().contains("revocation_record")
+                && resolved.revocation_record().is_none()
+                && resolved.hermet_classes() == [None, None],
+            "{}",
+            resolved.to_json()
+        );
         // Beside WebSocket routes that keep their classes: the routes have the record, and the line changes nothing
         for state in [WebSockets::Enabled, WebSockets::DisabledKeepData] {
-            let with = check(w().websockets(state).revocation_record(RevocationRecord::Enabled), "2026-11-13").unwrap();
-            assert_eq!(with.wrangler_json(), check(w().websockets(state), "2026-11-13").unwrap().wrangler_json());
+            let with = check(
+                w().websockets(state)
+                    .revocation_record(RevocationRecord::Enabled),
+                "2026-11-13",
+            )
+            .unwrap();
+            assert_eq!(
+                with.wrangler_json(),
+                check(w().websockets(state), "2026-11-13")
+                    .unwrap()
+                    .wrangler_json()
+            );
             assert_eq!(with.hermet_classes(), [Some(true), Some(true)]);
             // ... and they cannot lose it
-            let said = why(check(w().websockets(state).revocation_record(RevocationRecord::DeleteData), "2026-11-13"));
+            let said = why(check(
+                w().websockets(state)
+                    .revocation_record(RevocationRecord::DeleteData),
+                "2026-11-13",
+            ));
             assert!(said.starts_with("Worker::revocation_record(RevocationRecord::DeleteData) deletes the record of each user's revocations, and the mode's WebSocket routes keep that class"), "{said}");
         }
         // The routes' data deleted and the record kept: the rooms go, the record stays with its binding
-        let resolved = check(w().websockets(WebSockets::DeleteData).revocation_record(RevocationRecord::Enabled), "2026-11-13").unwrap();
+        let resolved = check(
+            w().websockets(WebSockets::DeleteData)
+                .revocation_record(RevocationRecord::Enabled),
+            "2026-11-13",
+        )
+        .unwrap();
         let json = resolved.wrangler_json();
-        assert!(json.contains(&deleted(ROOM)) && json.contains(&stored(RECORD)) && json.contains(&format!(r#""bindings":[{RECORD_BOUND}]"#)), "{json}");
-        assert!(!json.contains("HERMET_WEBSOCKET_ROOM") && !json.contains("HERMET_WEBSOCKET_STATE"), "{json}");
+        assert!(
+            json.contains(&deleted(ROOM))
+                && json.contains(&stored(RECORD))
+                && json.contains(&format!(r#""bindings":[{RECORD_BOUND}]"#)),
+            "{json}"
+        );
+        assert!(
+            !json.contains("HERMET_WEBSOCKET_ROOM") && !json.contains("HERMET_WEBSOCKET_STATE"),
+            "{json}"
+        );
         assert_eq!(resolved.hermet_classes(), [Some(false), Some(true)]);
         // Both deleted
-        let resolved = check(w().websockets(WebSockets::DeleteData).revocation_record(RevocationRecord::DeleteData), "2026-11-13").unwrap();
-        assert_eq!(resolved.wrangler_json(), check(w().websockets(WebSockets::DeleteData), "2026-11-13").unwrap().wrangler_json());
+        let resolved = check(
+            w().websockets(WebSockets::DeleteData)
+                .revocation_record(RevocationRecord::DeleteData),
+            "2026-11-13",
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.wrangler_json(),
+            check(w().websockets(WebSockets::DeleteData), "2026-11-13")
+                .unwrap()
+                .wrangler_json()
+        );
     }
 
     /// Each mode says its own state of the WebSocket routes: the two classes are not among the classes every mode
@@ -3603,7 +5261,9 @@ mod tests {
     #[test]
     fn modes_have_their_own_state_of_the_websocket_routes() {
         fn with(name: &str, state: Option<WebSockets>) -> Result<Config, ConfigError> {
-            let worker = Worker::new(name).compatibility_date("2026-11-13").env(DB, bindings::d1().id("id"));
+            let worker = Worker::new(name)
+                .compatibility_date("2026-11-13")
+                .env(DB, bindings::d1().id("id"));
             Ok(base().worker(match state {
                 Some(state) => worker.websockets(state),
                 None => worker,
@@ -3621,41 +5281,93 @@ mod tests {
         fn unsaid(_: &Ctx) -> Result<Config, ConfigError> {
             with("w-unsaid", None)
         }
-        let site = Site::new(on).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid);
-        let all: Vec<Resolved> = ["default", "stopped", "deleted", "unsaid"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &site).unwrap()).collect();
+        let site = Site::new(on)
+            .mode("stopped", stopped)
+            .mode("deleted", deleted)
+            .mode("unsaid", unsaid);
+        let all: Vec<Resolved> = ["default", "stopped", "deleted", "unsaid"]
+            .iter()
+            .map(|m| evaluate(&Ctx::with_env(m, []), &site).unwrap())
+            .collect();
         assert_eq!(check_same_bindings(&all), Ok(()));
-        assert_eq!(all.iter().map(Resolved::websockets).collect::<Vec<_>>(), [Some(WebSockets::Enabled), Some(WebSockets::DisabledKeepData), Some(WebSockets::DeleteData), None]);
+        assert_eq!(
+            all.iter().map(Resolved::websockets).collect::<Vec<_>>(),
+            [
+                Some(WebSockets::Enabled),
+                Some(WebSockets::DisabledKeepData),
+                Some(WebSockets::DeleteData),
+                None
+            ]
+        );
     }
 
     #[test]
     fn modes_must_share_their_durable_object_classes() {
         const COUNTER: DurableObject = DurableObject::binding("COUNTER");
         fn with(name: &str, classes: Vec<exports::Export>) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new(name).compatibility_date("2026-11-13").env(DB, bindings::d1().id("id")).env(COUNTER, bindings::durable_object().export_name("Room")).exports(classes)))
+            Ok(base().worker(
+                Worker::new(name)
+                    .compatibility_date("2026-11-13")
+                    .env(DB, bindings::d1().id("id"))
+                    .env(COUNTER, bindings::durable_object().export_name("Room"))
+                    .exports(classes),
+            ))
         }
         fn production(_: &Ctx) -> Result<Config, ConfigError> {
             // Production still has the objects under the old name and an unused class to delete: its own entries
-            with("w", vec![exports::durable_object("Room").storage("legacy-kv"), exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Unused").deleted()])
+            with(
+                "w",
+                vec![
+                    exports::durable_object("Room").storage("legacy-kv"),
+                    exports::durable_object("Counter").renamed_to("Room"),
+                    exports::durable_object("Unused").deleted(),
+                ],
+            )
         }
         fn dev(_: &Ctx) -> Result<Config, ConfigError> {
-            with("w-dev", vec![exports::durable_object("Room").storage("sqlite")])
+            with(
+                "w-dev",
+                vec![exports::durable_object("Room").storage("sqlite")],
+            )
         }
         fn dev_with_more(_: &Ctx) -> Result<Config, ConfigError> {
-            with("w-dev", vec![exports::durable_object("Room").storage("sqlite"), exports::durable_object("Lobby").storage("sqlite")])
+            with(
+                "w-dev",
+                vec![
+                    exports::durable_object("Room").storage("sqlite"),
+                    exports::durable_object("Lobby").storage("sqlite"),
+                ],
+            )
         }
         fn dev_with_d1(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env(DB, bindings::d1().id("id")).env(D1::binding("COUNTER"), bindings::d1().id("x"))))
+            Ok(base().worker(
+                Worker::new("w-dev")
+                    .compatibility_date("2026-11-13")
+                    .env(DB, bindings::d1().id("id"))
+                    .env(D1::binding("COUNTER"), bindings::d1().id("x")),
+            ))
         }
-        let all = |site: &Site| -> Vec<Resolved> { ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), site).unwrap()).collect() };
+        let all = |site: &Site| -> Vec<Resolved> {
+            ["default", "dev"]
+                .iter()
+                .map(|m| evaluate(&Ctx::with_env(m, []), site).unwrap())
+                .collect()
+        };
         // The same classes with a storage; the storage itself and what became of earlier classes are each mode's
-        assert_eq!(check_same_bindings(&all(&Site::new(production).mode("dev", dev))), Ok(()));
-        let e = check_same_bindings(&all(&Site::new(production).mode("dev", dev_with_more))).unwrap_err();
+        assert_eq!(
+            check_same_bindings(&all(&Site::new(production).mode("dev", dev))),
+            Ok(())
+        );
+        let e = check_same_bindings(&all(&Site::new(production).mode("dev", dev_with_more)))
+            .unwrap_err();
         assert_eq!(e.code(), "config.bindings_differ");
         assert!(e.to_string().starts_with("the Durable Object class Lobby is declared with a storage in mode dev and not in mode default."), "{e}");
-        let e = check_same_bindings(&all(&Site::new(dev_with_more).mode("dev", production))).unwrap_err();
+        let e = check_same_bindings(&all(&Site::new(dev_with_more).mode("dev", production)))
+            .unwrap_err();
         assert!(e.to_string().starts_with("the Durable Object class Lobby is declared with a storage in mode default and not in mode dev."), "{e}");
         // The binding's kind is compared as every binding's is
-        let e = check_same_bindings(&all(&Site::new(production).mode("dev", dev_with_d1))).unwrap_err();
+        let e =
+            check_same_bindings(&all(&Site::new(production).mode("dev", dev_with_d1))).unwrap_err();
         assert!(e.to_string().starts_with("the binding COUNTER is a Durable Object binding in mode default and a D1 database in mode dev."), "{e}");
     }
 
@@ -3664,7 +5376,11 @@ mod tests {
         thread_local! { static CASE: RefCell<(Option<ServiceWorker>, bool)> = const { RefCell::new((None, true)) }; }
         fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
             let (service_worker, prerender) = CASE.with(|c| c.borrow().clone());
-            let config = if prerender { base().build(Build::prerender()) } else { base() };
+            let config = if prerender {
+                base().build(Build::prerender())
+            } else {
+                base()
+            };
             let config = config.worker(Worker::new("w").compatibility_date("2026-11-13"));
             Ok(match service_worker {
                 Some(s) => config.service_worker(s),
@@ -3677,27 +5393,69 @@ mod tests {
         };
         // Written beside Wrangler's settings, not among them; a site without one writes nothing
         let r = eval(Some(ServiceWorker::scope("/guide/")), true).unwrap();
-        assert_eq!(r.service_worker().and_then(ServiceWorker::scope_path), Some("/guide/"));
-        assert!(r.to_json().ends_with(",\"service_worker\":{\"scope\":\"/guide/\"}}") && !r.wrangler_json().contains("service_worker"), "{}", r.to_json());
+        assert_eq!(
+            r.service_worker().and_then(ServiceWorker::scope_path),
+            Some("/guide/")
+        );
+        assert!(
+            r.to_json()
+                .ends_with(",\"service_worker\":{\"scope\":\"/guide/\"}}")
+                && !r.wrangler_json().contains("service_worker"),
+            "{}",
+            r.to_json()
+        );
         let removed = eval(Some(ServiceWorker::removed()), true).unwrap();
-        assert!(removed.to_json().ends_with(",\"service_worker\":{\"removed\":true}}"), "{}", removed.to_json());
+        assert!(
+            removed
+                .to_json()
+                .ends_with(",\"service_worker\":{\"removed\":true}}"),
+            "{}",
+            removed.to_json()
+        );
         let none = eval(None, true).unwrap();
         assert!(none.service_worker().is_none() && !none.to_json().contains("service_worker"));
         // The scope is a folder of the site
         for ok in ["/", "/guide/", "/a/b-c/d_e.f/"] {
             assert!(eval(Some(ServiceWorker::scope(ok)), true).is_ok(), "{ok:?}");
         }
-        for bad in ["", "guide/", "/guide", "//", "/a//b/", "/a/../b/", "/./", "/a b/", "/a?x/", "/a#/", "/%61/", "https://example.com/", "/ガイド/"] {
+        for bad in [
+            "",
+            "guide/",
+            "/guide",
+            "//",
+            "/a//b/",
+            "/a/../b/",
+            "/./",
+            "/a b/",
+            "/a?x/",
+            "/a#/",
+            "/%61/",
+            "https://example.com/",
+            "/ガイド/",
+        ] {
             let e = eval(Some(ServiceWorker::scope(bad)), true).unwrap_err();
             assert_eq!(e.code(), "config.invalid", "{bad:?}");
             assert!(e.to_string().contains("is not a folder of the site"), "{e}");
         }
-        assert_eq!(eval(Some(ServiceWorker::scope("/<folder>/")), true).unwrap_err().code(), "deploy.placeholder");
+        assert_eq!(
+            eval(Some(ServiceWorker::scope("/<folder>/")), true)
+                .unwrap_err()
+                .code(),
+            "deploy.placeholder"
+        );
         // Only generated pages are stored, and static generation writes /sw.js
         let e = eval(Some(ServiceWorker::scope("/")), false).unwrap_err();
-        assert!(e.to_string().contains("its build is not static generation") && e.to_string().contains("Build::prerender()"), "{e}");
+        assert!(
+            e.to_string().contains("its build is not static generation")
+                && e.to_string().contains("Build::prerender()"),
+            "{e}"
+        );
         let e = eval(Some(ServiceWorker::removed()), false).unwrap_err();
-        assert!(e.to_string().contains("removes its Service Worker") && e.to_string().contains("Build::prerender()"), "{e}");
+        assert!(
+            e.to_string().contains("removes its Service Worker")
+                && e.to_string().contains("Build::prerender()"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -3705,7 +5463,11 @@ mod tests {
         thread_local! { static CASE: RefCell<(&'static str, Vec<&'static str>)> = const { RefCell::new(("", Vec::new())) }; }
         fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
             let (origin, domains) = CASE.with(|c| c.borrow().clone());
-            Ok(base().public_origin(origin).worker(Worker::new("w").compatibility_date("2026-11-13").domains(domains)))
+            Ok(base().public_origin(origin).worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .domains(domains),
+            ))
         }
         let eval = |origin: &'static str, domains: &[&'static str]| {
             CASE.with(|c| *c.borrow_mut() = (origin, domains.to_vec()));
@@ -3714,35 +5476,83 @@ mod tests {
         // Written beside Wrangler's settings, not among them; a site without one writes nothing
         let r = eval("https://example.com", &[]).unwrap();
         assert_eq!(r.public_origin(), Some("https://example.com"));
-        assert!(r.to_json().ends_with(",\"public_origin\":\"https://example.com\"}") && !r.wrangler_json().contains("public_origin"), "{}", r.to_json());
-        let none = evaluate(&Ctx::with_env("default", []), &Site::new(|_| Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13"))))).unwrap();
+        assert!(
+            r.to_json()
+                .ends_with(",\"public_origin\":\"https://example.com\"}")
+                && !r.wrangler_json().contains("public_origin"),
+            "{}",
+            r.to_json()
+        );
+        let none = evaluate(
+            &Ctx::with_env("default", []),
+            &Site::new(|_| Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13")))),
+        )
+        .unwrap();
         assert!(none.public_origin().is_none() && !none.to_json().contains("public_origin"));
         // With custom domains, the origin is one of them
-        assert!(eval("https://www.example.com", &["example.com", "www.example.com"]).is_ok());
+        assert!(eval(
+            "https://www.example.com",
+            &["example.com", "www.example.com"]
+        )
+        .is_ok());
         let e = eval("https://example.org", &["example.com", "www.example.com"]).unwrap_err();
         assert_eq!(e.to_string(), "the public origin \"https://example.org\" is not one of the Worker's domains (example.com, www.example.com). The pages would name an address this Worker is not published at");
-        for bad in ["", "example.com", "http://example.com", "https://example.com/", "https://example.com/shop", "https://example.com:443", "https://Example.com", "https://", "https://例え.com", " https://example.com", "https://example.com?x"] {
+        for bad in [
+            "",
+            "example.com",
+            "http://example.com",
+            "https://example.com/",
+            "https://example.com/shop",
+            "https://example.com:443",
+            "https://Example.com",
+            "https://",
+            "https://例え.com",
+            " https://example.com",
+            "https://example.com?x",
+        ] {
             let e = eval(bad, &[]).unwrap_err();
             assert_eq!(e.code(), "config.invalid", "{bad:?}");
-            assert!(e.to_string().contains("is not https:// and a host name"), "{e}");
+            assert!(
+                e.to_string().contains("is not https:// and a host name"),
+                "{e}"
+            );
         }
-        assert_eq!(eval("https://<your-domain>", &[]).unwrap_err().code(), "deploy.placeholder");
+        assert_eq!(
+            eval("https://<your-domain>", &[]).unwrap_err().code(),
+            "deploy.placeholder"
+        );
     }
 
     #[test]
     fn custom_domains() {
         thread_local! { static CASE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) }; }
         fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").domains(CASE.with(|c| c.borrow().clone()))))
+            Ok(base().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .domains(CASE.with(|c| c.borrow().clone())),
+            ))
         }
         let eval = |domains: &[&'static str]| {
             CASE.with(|c| *c.borrow_mut() = domains.to_vec());
             evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
         };
         // In Wrangler's shape a custom domain is a route, as Cloudflare's own conversion of `domains` writes it
-        let r = eval(&["example.com", "www.example.com", "xn--r8jz45g.example.co.jp"]).unwrap();
+        let r = eval(&[
+            "example.com",
+            "www.example.com",
+            "xn--r8jz45g.example.co.jp",
+        ])
+        .unwrap();
         assert!(eval(&["1.example.com", "123.example.co"]).is_ok());
-        assert_eq!(r.domains(), ["example.com", "www.example.com", "xn--r8jz45g.example.co.jp"]);
+        assert_eq!(
+            r.domains(),
+            [
+                "example.com",
+                "www.example.com",
+                "xn--r8jz45g.example.co.jp"
+            ]
+        );
         assert!(
             r.wrangler_json().contains(r#""routes":[{"pattern":"example.com","custom_domain":true},{"pattern":"www.example.com","custom_domain":true},{"pattern":"xn--r8jz45g.example.co.jp","custom_domain":true}]"#),
             "{}",
@@ -3751,22 +5561,66 @@ mod tests {
         // With a domain, workers.dev and the preview URLs are off unless the site says otherwise (Wrangler's rule)
         assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
         fn kept(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").domains(["example.com"]).workers_dev(true)))
+            Ok(base().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .domains(["example.com"])
+                    .workers_dev(true),
+            ))
         }
         let r = evaluate(&Ctx::with_env("default", []), &Site::new(kept)).unwrap();
         assert_eq!((r.workers_dev(), r.preview_urls()), (true, true));
         // No domain: nothing about routes is written
         let r = eval(&[]).unwrap();
-        assert!(!r.wrangler_json().contains("routes") && r.workers_dev(), "{}", r.wrangler_json());
+        assert!(
+            !r.wrangler_json().contains("routes") && r.workers_dev(),
+            "{}",
+            r.wrangler_json()
+        );
 
-        for bad in ["", " ", "example", "https://example.com", "example.com/", "example.com/shop", "example.com:443", "*.example.com", "Example.com", "example..com", ".example.com", "example.com.", "-a.example.com", "a-.example.com", "ex ample.com", "例え.com", "127.0.0.1", "1.2", "example.123"] {
+        for bad in [
+            "",
+            " ",
+            "example",
+            "https://example.com",
+            "example.com/",
+            "example.com/shop",
+            "example.com:443",
+            "*.example.com",
+            "Example.com",
+            "example..com",
+            ".example.com",
+            "example.com.",
+            "-a.example.com",
+            "a-.example.com",
+            "ex ample.com",
+            "例え.com",
+            "127.0.0.1",
+            "1.2",
+            "example.123",
+        ] {
             let e = eval(&[bad]).unwrap_err();
             assert_eq!(e.code(), "config.invalid", "{bad:?}");
-            assert!(e.to_string().contains(&format!("the domain {bad:?} is not a host name")), "{e}");
+            assert!(
+                e.to_string()
+                    .contains(&format!("the domain {bad:?} is not a host name")),
+                "{e}"
+            );
         }
         let e = eval(&["<your-domain>"]).unwrap_err();
-        assert_eq!((e.code(), e.to_string().as_str()), ("deploy.placeholder", "the domain \"<your-domain>\" is still a placeholder (<…>)"));
-        assert_eq!(eval(&["a.example.com", "b.example.com", "a.example.com"]).unwrap_err().to_string(), "the domain \"a.example.com\" is listed twice");
+        assert_eq!(
+            (e.code(), e.to_string().as_str()),
+            (
+                "deploy.placeholder",
+                "the domain \"<your-domain>\" is still a placeholder (<…>)"
+            )
+        );
+        assert_eq!(
+            eval(&["a.example.com", "b.example.com", "a.example.com"])
+                .unwrap_err()
+                .to_string(),
+            "the domain \"a.example.com\" is listed twice"
+        );
     }
 
     #[test]
@@ -3774,23 +5628,50 @@ mod tests {
         thread_local! { static CASE: RefCell<(Option<&'static str>, Vec<&'static str>, Vec<&'static str>)> = const { RefCell::new((None, Vec::new(), Vec::new())) }; }
         fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
             let (origin, domains, routes) = CASE.with(|c| c.borrow().clone());
-            let config = base().worker(Worker::new("w").compatibility_date("2026-11-13").domains(domains).triggers(routes.into_iter().map(triggers::fetch)));
+            let config = base().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .domains(domains)
+                    .triggers(routes.into_iter().map(triggers::fetch)),
+            );
             Ok(match origin {
                 Some(origin) => config.public_origin(origin),
                 None => config,
             })
         }
-        let eval = |origin: Option<&'static str>, domains: &[&'static str], routes: &[&'static str]| {
-            CASE.with(|c| *c.borrow_mut() = (origin, domains.to_vec(), routes.to_vec()));
-            evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
-        };
+        let eval =
+            |origin: Option<&'static str>, domains: &[&'static str], routes: &[&'static str]| {
+                CASE.with(|c| *c.borrow_mut() = (origin, domains.to_vec(), routes.to_vec()));
+                evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
+            };
         // After the custom domains, as the pattern alone; workers.dev is off with a route, as with a domain
-        let r = eval(None, &["shop.example.com"], &["example.com/api/*", "example.com/hook"]).unwrap();
+        let r = eval(
+            None,
+            &["shop.example.com"],
+            &["example.com/api/*", "example.com/hook"],
+        )
+        .unwrap();
         assert!(r.wrangler_json().contains(r#""routes":[{"pattern":"shop.example.com","custom_domain":true},"example.com/api/*","example.com/hook"]"#), "{}", r.wrangler_json());
         let r = eval(None, &[], &["example.com/api/*"]).unwrap();
-        assert!(r.wrangler_json().contains(r#""routes":["example.com/api/*"]"#) && !r.workers_dev() && !r.preview_urls(), "{}", r.wrangler_json());
-        assert_eq!((r.routes(), r.domains().len()), (&["example.com/api/*".to_string()][..], 0));
-        for ok in ["example.com/", "example.com/api*", "example.com/a/b.c-d_e~f/%E3%81%82/*", "example.com/a//b", "xn--r8jz45g.example.co.jp/api/*"] {
+        assert!(
+            r.wrangler_json()
+                .contains(r#""routes":["example.com/api/*"]"#)
+                && !r.workers_dev()
+                && !r.preview_urls(),
+            "{}",
+            r.wrangler_json()
+        );
+        assert_eq!(
+            (r.routes(), r.domains().len()),
+            (&["example.com/api/*".to_string()][..], 0)
+        );
+        for ok in [
+            "example.com/",
+            "example.com/api*",
+            "example.com/a/b.c-d_e~f/%E3%81%82/*",
+            "example.com/a//b",
+            "xn--r8jz45g.example.co.jp/api/*",
+        ] {
             assert!(eval(None, &[], &[ok]).is_ok(), "{ok}");
         }
         for (bad, said) in [
@@ -3811,36 +5692,120 @@ mod tests {
         ] {
             let e = eval(None, &[], &[bad]).unwrap_err();
             assert_eq!(e.code(), "config.invalid", "{bad:?}");
-            assert!(e.to_string().starts_with(&format!("the route {bad:?} {said}")), "{e}");
+            assert!(
+                e.to_string()
+                    .starts_with(&format!("the route {bad:?} {said}")),
+                "{e}"
+            );
         }
-        assert_eq!(eval(None, &[], &["<your-domain>/api/*"]).unwrap_err().code(), "deploy.placeholder");
-        assert_eq!(eval(None, &[], &["example.com/a", "example.com/a"]).unwrap_err().to_string(), "the route \"example.com/a\" is listed twice");
+        assert_eq!(
+            eval(None, &[], &["<your-domain>/api/*"])
+                .unwrap_err()
+                .code(),
+            "deploy.placeholder"
+        );
+        assert_eq!(
+            eval(None, &[], &["example.com/a", "example.com/a"])
+                .unwrap_err()
+                .to_string(),
+            "the route \"example.com/a\" is listed twice"
+        );
         // The public origin may be a route's host
-        assert!(eval(Some("https://example.com"), &["shop.example.com"], &["example.com/api/*"]).is_ok());
-        let e = eval(Some("https://example.org"), &["shop.example.com"], &["example.com/api/*"]).unwrap_err();
+        assert!(eval(
+            Some("https://example.com"),
+            &["shop.example.com"],
+            &["example.com/api/*"]
+        )
+        .is_ok());
+        let e = eval(
+            Some("https://example.org"),
+            &["shop.example.com"],
+            &["example.com/api/*"],
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("is not one of the Worker's domains and routes (shop.example.com, example.com/api/*)"), "{e}");
         // Routes given up, and the hosts that may share the session cookie: beside Wrangler's settings, not among them
         thread_local! { static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) }; }
         let worker = |of: fn(Worker) -> Worker| {
-            WORKER.with(|w| *w.borrow_mut() = Some(of(Worker::new("w").compatibility_date("2026-11-13"))));
-            evaluate(&Ctx::with_env("default", []), &Site::new(|_| Ok(base().worker(WORKER.with(|w| w.borrow().clone().unwrap())))))
+            WORKER.with(|w| {
+                *w.borrow_mut() = Some(of(Worker::new("w").compatibility_date("2026-11-13")))
+            });
+            evaluate(
+                &Ctx::with_env("default", []),
+                &Site::new(|_| Ok(base().worker(WORKER.with(|w| w.borrow().clone().unwrap())))),
+            )
         };
-        let r = worker(|w| w.triggers([triggers::fetch("example.com/api/*"), triggers::fetch_detached("example.com/old/*")]).shared_session_hosts(["example.com"])).unwrap();
+        let r = worker(|w| {
+            w.triggers([
+                triggers::fetch("example.com/api/*"),
+                triggers::fetch_detached("example.com/old/*"),
+            ])
+            .shared_session_hosts(["example.com"])
+        })
+        .unwrap();
         assert!(r.to_json().ends_with(",\"routes_detached\":[\"example.com/old/*\"],\"shared_session_hosts\":[\"example.com\"]}") && !r.wrangler_json().contains("old"), "{}", r.to_json());
-        assert!(worker(|w| w.triggers([triggers::fetch_detached("example.com/api/*")])).unwrap().workers_dev(), "no route is left");
+        assert!(
+            worker(|w| w.triggers([triggers::fetch_detached("example.com/api/*")]))
+                .unwrap()
+                .workers_dev(),
+            "no route is left"
+        );
         for (of, said) in [
-            ((|w| w.triggers([triggers::fetch("example.com/a"), triggers::fetch_detached("example.com/a")])) as fn(Worker) -> Worker, "is both added (triggers::fetch) and removed (triggers::fetch_detached)"),
-            (|w| w.triggers([triggers::fetch_detached("example.com/a"), triggers::fetch_detached("example.com/a")]), "is written twice"),
-            (|w| w.triggers([triggers::fetch_detached("example.com")]), "has no path"),
-            (|w| w.shared_session_hosts(["example.com"]), "is not the host of a route"),
-            (|w| w.triggers([triggers::fetch("example.com/a")]).shared_session_hosts(["example.com/a"]), "is not the host of a route"),
-            (|w| w.triggers([triggers::fetch("example.com/a")]).shared_session_hosts(["example.com", "example.com"]), "twice"),
+            (
+                (|w| {
+                    w.triggers([
+                        triggers::fetch("example.com/a"),
+                        triggers::fetch_detached("example.com/a"),
+                    ])
+                }) as fn(Worker) -> Worker,
+                "is both added (triggers::fetch) and removed (triggers::fetch_detached)",
+            ),
+            (
+                |w| {
+                    w.triggers([
+                        triggers::fetch_detached("example.com/a"),
+                        triggers::fetch_detached("example.com/a"),
+                    ])
+                },
+                "is written twice",
+            ),
+            (
+                |w| w.triggers([triggers::fetch_detached("example.com")]),
+                "has no path",
+            ),
+            (
+                |w| w.shared_session_hosts(["example.com"]),
+                "is not the host of a route",
+            ),
+            (
+                |w| {
+                    w.triggers([triggers::fetch("example.com/a")])
+                        .shared_session_hosts(["example.com/a"])
+                },
+                "is not the host of a route",
+            ),
+            (
+                |w| {
+                    w.triggers([triggers::fetch("example.com/a")])
+                        .shared_session_hosts(["example.com", "example.com"])
+                },
+                "twice",
+            ),
         ] {
             let e = worker(of).unwrap_err();
-            assert!(e.code() == "config.invalid" && e.to_string().contains(said), "{e}");
+            assert!(
+                e.code() == "config.invalid" && e.to_string().contains(said),
+                "{e}"
+            );
         }
         // A queue's setting on a route is said, as on a schedule
-        let misplaced = |_: &Ctx| Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").triggers([triggers::fetch("example.com/api/*").max_retries(3)])));
+        let misplaced = |_: &Ctx| {
+            Ok(base().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .triggers([triggers::fetch("example.com/api/*").max_retries(3)]),
+            ))
+        };
         let e = evaluate(&Ctx::with_env("default", []), &Site::new(misplaced)).unwrap_err();
         assert_eq!(e.to_string(), "triggers::fetch(\"example.com/api/*\") has .max_retries(…), which is a setting of triggers::queue(…)");
     }
@@ -3848,13 +5813,36 @@ mod tests {
     #[test]
     fn build_command_and_defaults() {
         let b = Build::worker_build().release().features(["island-bundle"]);
-        assert_eq!(b.command(), "worker-build --release --features island-bundle");
+        assert_eq!(
+            b.command(),
+            "worker-build --release --features island-bundle"
+        );
         assert_eq!(Build::prerender().command(), "hermet-prerender");
         // One form whatever the calls: twice is once, features add up, the order of calls does not matter
-        assert_eq!(Build::worker_build().features(["a"]).release().release().features(["b", "a", "dep/feat"]).command(), "worker-build --release --features a,b,dep/feat");
+        assert_eq!(
+            Build::worker_build()
+                .features(["a"])
+                .release()
+                .release()
+                .features(["b", "a", "dep/feat"])
+                .command(),
+            "worker-build --release --features a,b,dep/feat"
+        );
         assert_eq!(Build::worker_build().command(), "worker-build");
-        assert_eq!(Build::worker_build().features(Vec::<String>::new()).command(), "worker-build");
+        assert_eq!(
+            Build::worker_build()
+                .features(Vec::<String>::new())
+                .command(),
+            "worker-build"
+        );
         let r = evaluate(&Ctx::with_env("default", []), &site()).unwrap();
-        assert_eq!((r.workers_dev(), r.preview_urls(), r.build_command().as_str()), (true, true, "worker-build --release"));
+        assert_eq!(
+            (
+                r.workers_dev(),
+                r.preview_urls(),
+                r.build_command().as_str()
+            ),
+            (true, true, "worker-build --release")
+        );
     }
 }

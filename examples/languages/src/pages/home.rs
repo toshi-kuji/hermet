@@ -21,11 +21,21 @@ hermet::template!(Row, "pages/home_row.html");
 /// Called by the render program once for each language of the page, with that language
 pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Home> {
     let lang = ctx.locale();
-    let rows = posts::POSTS.iter().filter_map(|post| posts::text(post.slug, lang).map(|(title, _)| Row { url: posts::url(post.slug, lang), title }));
+    let rows = posts::POSTS.iter().filter_map(|post| {
+        posts::text(post.slug, lang).map(|(title, _)| Row {
+            url: posts::url(post.slug, lang),
+            title,
+        })
+    });
     let (heading, hello_label) = match lang {
         Lang::En => ("Posts", "Hello"),
         Lang::Ja => ("投稿", "こんにちは"),
     };
     let hello = lang.url(&Lang::path("/hello").expect("a path without a language"));
-    Ok(Home { heading, rows: Markup::each(rows), hello, hello_label })
+    Ok(Home {
+        heading,
+        rows: Markup::each(rows),
+        hello,
+        hello_label,
+    })
 }

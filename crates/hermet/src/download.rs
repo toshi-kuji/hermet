@@ -17,7 +17,13 @@ pub enum TextKind {
     Json,
 }
 
-const KINDS: [TextKind; 5] = [TextKind::Plain, TextKind::Xml, TextKind::Rss, TextKind::Atom, TextKind::Json];
+const KINDS: [TextKind; 5] = [
+    TextKind::Plain,
+    TextKind::Xml,
+    TextKind::Rss,
+    TextKind::Atom,
+    TextKind::Json,
+];
 
 impl TextKind {
     pub fn content_type(self) -> &'static str {
@@ -51,18 +57,30 @@ pub struct Text {
 
 impl Text {
     pub fn plain(body: impl Into<String>) -> Text {
-        Text { kind: TextKind::Plain, body: body.into() }
+        Text {
+            kind: TextKind::Plain,
+            body: body.into(),
+        }
     }
     /// XML. When inserting values, use `hermet::escape_text` for element content and `hermet::escape_attr` for attribute values
     /// (the same replacements as HTML have the same meaning in XML).
     pub fn xml(body: impl Into<String>) -> Text {
-        Text { kind: TextKind::Xml, body: body.into() }
+        Text {
+            kind: TextKind::Xml,
+            body: body.into(),
+        }
     }
     pub fn rss(body: impl Into<String>) -> Text {
-        Text { kind: TextKind::Rss, body: body.into() }
+        Text {
+            kind: TextKind::Rss,
+            body: body.into(),
+        }
     }
     pub fn atom(body: impl Into<String>) -> Text {
-        Text { kind: TextKind::Atom, body: body.into() }
+        Text {
+            kind: TextKind::Atom,
+            body: body.into(),
+        }
     }
     pub fn kind(&self) -> TextKind {
         self.kind
@@ -98,7 +116,19 @@ pub enum FileKind {
 }
 
 const FILE_KINDS: [FileKind; 13] = [
-    FileKind::Mpeg, FileKind::Ogg, FileKind::Wav, FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Pdf, FileKind::Csv, FileKind::Json, FileKind::Zip, FileKind::Xlsx, FileKind::Docx, FileKind::OctetStream,
+    FileKind::Mpeg,
+    FileKind::Ogg,
+    FileKind::Wav,
+    FileKind::Png,
+    FileKind::Jpeg,
+    FileKind::Webp,
+    FileKind::Pdf,
+    FileKind::Csv,
+    FileKind::Json,
+    FileKind::Zip,
+    FileKind::Xlsx,
+    FileKind::Docx,
+    FileKind::OctetStream,
 ];
 
 /// How long the browser may keep a file that is the same for everyone (a `File` of `Api::get(shared(…), …)`) (seconds). The shorter of the Shared Renderer cache TTL and 1 hour.
@@ -110,19 +140,36 @@ pub const PUBLIC_FILE_BROWSER_MAX_AGE: u64 = 3600;
 /// `age_secs` is the number of seconds since the Shared Renderer produced the response (time it sat in the cache). The browser gets the shorter of
 /// the **remaining time** of the Shared Renderer cache and 1 hour, so the browser never keeps an old version past the Shared Renderer's expiry
 /// (fixed 2026-11-20 after a review comment. Before, the original TTL was passed as is, so a version received just before expiry stayed for another full TTL).
-pub fn public_file_browser_cache(shared_renderer_cache_control: Option<&str>, age_secs: u64) -> String {
-    let n = shared_renderer_cache_control.and_then(|cc| cc.split(',').map(str::trim).find_map(|d| d.strip_prefix("max-age=")?.parse::<u64>().ok()));
+pub fn public_file_browser_cache(
+    shared_renderer_cache_control: Option<&str>,
+    age_secs: u64,
+) -> String {
+    let n = shared_renderer_cache_control.and_then(|cc| {
+        cc.split(',')
+            .map(str::trim)
+            .find_map(|d| d.strip_prefix("max-age=")?.parse::<u64>().ok())
+    });
     match n.map(|n| n.saturating_sub(age_secs)) {
-        Some(left) if left > 0 => format!("public, max-age={}", left.min(PUBLIC_FILE_BROWSER_MAX_AGE)),
+        Some(left) if left > 0 => {
+            format!("public, max-age={}", left.min(PUBLIC_FILE_BROWSER_MAX_AGE))
+        }
         _ => "no-cache".to_string(),
     }
 }
 
 /// Seconds since the Shared Renderer produced the response. The larger of the cache `Age` and the creation time the Shared Renderer set (milliseconds) (never underestimated).
 /// 0 if neither is present (the Shared Renderer just produced it).
-pub fn shared_renderer_age_secs(age_header: Option<&str>, made_at_ms: Option<&str>, now_ms: u64) -> u64 {
-    let age = age_header.and_then(|a| a.trim().parse::<u64>().ok()).unwrap_or(0);
-    let since = made_at_ms.and_then(|t| t.trim().parse::<u64>().ok()).map_or(0, |t| now_ms.saturating_sub(t) / 1000);
+pub fn shared_renderer_age_secs(
+    age_header: Option<&str>,
+    made_at_ms: Option<&str>,
+    now_ms: u64,
+) -> u64 {
+    let age = age_header
+        .and_then(|a| a.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let since = made_at_ms
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .map_or(0, |t| now_ms.saturating_sub(t) / 1000);
     age.max(since)
 }
 
@@ -140,7 +187,9 @@ pub fn single_range(range: Option<String>) -> Option<String> {
 impl FileKind {
     /// Whether the Content-Type set by the Shared Renderer is exactly one on the allow list.
     pub fn from_content_type(content_type: &str) -> Option<FileKind> {
-        FILE_KINDS.into_iter().find(|k| k.content_type() == content_type)
+        FILE_KINDS
+            .into_iter()
+            .find(|k| k.content_type() == content_type)
     }
 
     pub fn content_type(self) -> &'static str {
@@ -156,7 +205,9 @@ impl FileKind {
             FileKind::Json => "application/json",
             FileKind::Zip => "application/zip",
             FileKind::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            FileKind::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            FileKind::Docx => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            }
             FileKind::OctetStream => "application/octet-stream",
         }
     }
@@ -164,7 +215,15 @@ impl FileKind {
     /// Things used inside a page (<audio>, <img>) are inline. Everything else is a file to save (attachment).
     /// PDFs are attachments too (not opened as a document in the browser's viewer).
     pub fn inline_by_default(self) -> bool {
-        matches!(self, FileKind::Mpeg | FileKind::Ogg | FileKind::Wav | FileKind::Png | FileKind::Jpeg | FileKind::Webp)
+        matches!(
+            self,
+            FileKind::Mpeg
+                | FileKind::Ogg
+                | FileKind::Wav
+                | FileKind::Png
+                | FileKind::Jpeg
+                | FileKind::Webp
+        )
     }
 }
 
@@ -203,16 +262,28 @@ pub const RANGE_NUMBER_MAX: u64 = (1 << 53) - 1;
 /// Parses the Range header. If there is not exactly one range, or the syntax cannot be read, Range is ignored and everything is returned (the spec allows this).
 pub fn range_request(header: Option<&str>) -> RangeRequest {
     use RangeRequest::*;
-    let Some(spec) = header.map(str::trim).and_then(|h| h.strip_prefix("bytes=")) else { return Full };
+    let Some(spec) = header.map(str::trim).and_then(|h| h.strip_prefix("bytes=")) else {
+        return Full;
+    };
     if spec.contains(',') {
         return Full;
     }
-    let Some((a, b)) = spec.trim().split_once('-') else { return Full };
-    let num = |s: &str| if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
+    let Some((a, b)) = spec.trim().split_once('-') else {
+        return Full;
+    };
+    let num = |s: &str| {
+        if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) {
+            s.parse::<u64>().ok()
+        } else {
+            None
+        }
+    };
     match (a.trim(), b.trim()) {
         ("", n) => match num(n) {
             Some(0) => Unsatisfiable,
-            Some(n) => Suffix { n: n.min(RANGE_NUMBER_MAX) },
+            Some(n) => Suffix {
+                n: n.min(RANGE_NUMBER_MAX),
+            },
             None => Full,
         },
         (s, "") => match num(s) {
@@ -237,10 +308,21 @@ impl RangeRequest {
             RangeRequest::Full => ByteRange::Full,
             RangeRequest::Unsatisfiable => ByteRange::Unsatisfiable,
             RangeRequest::Suffix { .. } if size == 0 => ByteRange::Unsatisfiable,
-            RangeRequest::Suffix { n } => ByteRange::Part { start: size.saturating_sub(n), end: size - 1 },
-            RangeRequest::From { start } | RangeRequest::Span { start, .. } if start >= size => ByteRange::Unsatisfiable,
-            RangeRequest::From { start } => ByteRange::Part { start, end: size - 1 },
-            RangeRequest::Span { start, end } => ByteRange::Part { start, end: end.min(size - 1) },
+            RangeRequest::Suffix { n } => ByteRange::Part {
+                start: size.saturating_sub(n),
+                end: size - 1,
+            },
+            RangeRequest::From { start } | RangeRequest::Span { start, .. } if start >= size => {
+                ByteRange::Unsatisfiable
+            }
+            RangeRequest::From { start } => ByteRange::Part {
+                start,
+                end: size - 1,
+            },
+            RangeRequest::Span { start, end } => ByteRange::Part {
+                start,
+                end: end.min(size - 1),
+            },
         }
     }
 }
@@ -254,14 +336,29 @@ pub fn parse_range(header: Option<&str>, size: u64) -> ByteRange {
 /// but no ETag or Last-Modified is sent yet, so there is no way to tell whether it is the same version. Returning the rest without that check
 /// would mix a fragment of the replaced file in as the continuation of the old version (decided 2026-11-20 after a review comment).
 pub fn usable_range(range: Option<String>, if_range: Option<&str>) -> Option<String> {
-    if if_range.is_some() { None } else { range }
+    if if_range.is_some() {
+        None
+    } else {
+        range
+    }
 }
 
 /// `Content-Disposition`. The name is given both as `filename` with only safe ASCII characters and as UTF-8 `filename*`.
 pub fn content_disposition(inline: bool, filename: Option<&str>) -> String {
     let kind = if inline { "inline" } else { "attachment" };
-    let Some(name) = filename.filter(|n| !n.is_empty()) else { return kind.to_string() };
-    let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._- ".contains(c) { c } else { '_' }).collect();
+    let Some(name) = filename.filter(|n| !n.is_empty()) else {
+        return kind.to_string();
+    };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._- ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let mut encoded = String::new();
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b"._-".contains(&b) {
@@ -307,10 +404,28 @@ mod tests {
             (None, Full),
             (Some("bytes=0-"), Part { start: 0, end: 999 }),
             (Some("bytes=0-99"), Part { start: 0, end: 99 }),
-            (Some("bytes=900-2000"), Part { start: 900, end: 999 }),
-            (Some("bytes=-100"), Part { start: 900, end: 999 }),
+            (
+                Some("bytes=900-2000"),
+                Part {
+                    start: 900,
+                    end: 999,
+                },
+            ),
+            (
+                Some("bytes=-100"),
+                Part {
+                    start: 900,
+                    end: 999,
+                },
+            ),
             (Some("bytes=-5000"), Part { start: 0, end: 999 }),
-            (Some("bytes=999-"), Part { start: 999, end: 999 }),
+            (
+                Some("bytes=999-"),
+                Part {
+                    start: 999,
+                    end: 999,
+                },
+            ),
             (Some("bytes=1000-"), Unsatisfiable),
             (Some("bytes=1000-1001"), Unsatisfiable),
             (Some("bytes=-0"), Unsatisfiable),
@@ -325,71 +440,169 @@ mod tests {
         }
         // Forms before the size is known. Numbers too large to pass to R2 become out of range or "to the end", without a panic
         use super::{range_request, RangeRequest as R, RANGE_NUMBER_MAX as MAX};
-        assert_eq!(range_request(Some("bytes=0-99")), R::Span { start: 0, end: 99 });
+        assert_eq!(
+            range_request(Some("bytes=0-99")),
+            R::Span { start: 0, end: 99 }
+        );
         assert_eq!(range_request(Some("bytes=5-")), R::From { start: 5 });
         assert_eq!(range_request(Some("bytes=-100")), R::Suffix { n: 100 });
         assert_eq!(range_request(Some("bytes=-0")), R::Unsatisfiable);
         assert_eq!(range_request(Some("bytes=9-3")), R::Full);
         assert_eq!(range_request(Some("bytes=0-1,5-9")), R::Full);
         assert_eq!(range_request(None), R::Full);
-        assert_eq!(range_request(Some("bytes=18446744073709551615-")), R::Unsatisfiable);
-        assert_eq!(range_request(Some("bytes=9007199254740992-9007199254740993")), R::Unsatisfiable);
-        assert_eq!(range_request(Some("bytes=5-18446744073709551615")), R::From { start: 5 });
-        assert_eq!(range_request(Some("bytes=-18446744073709551615")), R::Suffix { n: MAX });
-        assert_eq!(range_request(Some("bytes=99999999999999999999999-")), R::Full, "a number that does not fit in u64 is unreadable syntax");
-        assert_eq!(R::Suffix { n: MAX }.resolve(1000), Part { start: 0, end: 999 });
+        assert_eq!(
+            range_request(Some("bytes=18446744073709551615-")),
+            R::Unsatisfiable
+        );
+        assert_eq!(
+            range_request(Some("bytes=9007199254740992-9007199254740993")),
+            R::Unsatisfiable
+        );
+        assert_eq!(
+            range_request(Some("bytes=5-18446744073709551615")),
+            R::From { start: 5 }
+        );
+        assert_eq!(
+            range_request(Some("bytes=-18446744073709551615")),
+            R::Suffix { n: MAX }
+        );
+        assert_eq!(
+            range_request(Some("bytes=99999999999999999999999-")),
+            R::Full,
+            "a number that does not fit in u64 is unreadable syntax"
+        );
+        assert_eq!(
+            R::Suffix { n: MAX }.resolve(1000),
+            Part { start: 0, end: 999 }
+        );
         assert_eq!(parse_range(Some("bytes=0-"), 0), Unsatisfiable);
         assert_eq!(parse_range(Some("bytes=-10"), 0), Unsatisfiable);
     }
 
     #[test]
     fn public_file_helpers() {
-        assert_eq!(public_file_browser_cache(Some("public, max-age=86400"), 0), "public, max-age=3600");
-        assert_eq!(public_file_browser_cache(Some("public, max-age=300"), 0), "public, max-age=300");
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=86400"), 0),
+            "public, max-age=3600"
+        );
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=300"), 0),
+            "public, max-age=300"
+        );
         assert_eq!(public_file_browser_cache(Some("no-cache"), 0), "no-cache");
         assert_eq!(public_file_browser_cache(None, 0), "no-cache");
-        assert_eq!(public_file_browser_cache(Some("public, max-age=0"), 0), "no-cache");
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=0"), 0),
+            "no-cache"
+        );
         // Up to the remaining time of the Shared Renderer cache
-        assert_eq!(public_file_browser_cache(Some("public, max-age=300"), 299), "public, max-age=1");
-        assert_eq!(public_file_browser_cache(Some("public, max-age=300"), 300), "no-cache");
-        assert_eq!(public_file_browser_cache(Some("public, max-age=300"), 9999), "no-cache");
-        assert_eq!(public_file_browser_cache(Some("public, max-age=86400"), 84000), "public, max-age=2400");
-        assert_eq!(public_file_browser_cache(Some("public, max-age=86400"), 1000), "public, max-age=3600");
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=300"), 299),
+            "public, max-age=1"
+        );
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=300"), 300),
+            "no-cache"
+        );
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=300"), 9999),
+            "no-cache"
+        );
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=86400"), 84000),
+            "public, max-age=2400"
+        );
+        assert_eq!(
+            public_file_browser_cache(Some("public, max-age=86400"), 1000),
+            "public, max-age=3600"
+        );
         assert_eq!(shared_renderer_age_secs(None, None, 1_000_000), 0);
         assert_eq!(shared_renderer_age_secs(Some("42"), None, 1_000_000), 42);
-        assert_eq!(shared_renderer_age_secs(None, Some("990000"), 1_000_000), 10);
-        assert_eq!(shared_renderer_age_secs(Some("5"), Some("990000"), 1_000_000), 10);
-        assert_eq!(shared_renderer_age_secs(Some("30"), Some("990000"), 1_000_000), 30);
-        assert_eq!(shared_renderer_age_secs(Some("x"), Some("2000000"), 1_000_000), 0);
-        assert_eq!(range_for_method(true, Some("bytes=0-9".into())), Some("bytes=0-9".into()));
+        assert_eq!(
+            shared_renderer_age_secs(None, Some("990000"), 1_000_000),
+            10
+        );
+        assert_eq!(
+            shared_renderer_age_secs(Some("5"), Some("990000"), 1_000_000),
+            10
+        );
+        assert_eq!(
+            shared_renderer_age_secs(Some("30"), Some("990000"), 1_000_000),
+            30
+        );
+        assert_eq!(
+            shared_renderer_age_secs(Some("x"), Some("2000000"), 1_000_000),
+            0
+        );
+        assert_eq!(
+            range_for_method(true, Some("bytes=0-9".into())),
+            Some("bytes=0-9".into())
+        );
         assert_eq!(range_for_method(false, Some("bytes=0-9".into())), None);
-        assert_eq!(single_range(Some("bytes=0-99".into())), Some("bytes=0-99".into()));
+        assert_eq!(
+            single_range(Some("bytes=0-99".into())),
+            Some("bytes=0-99".into())
+        );
         assert_eq!(single_range(Some("bytes=0-1,5-9".into())), None);
         assert_eq!(single_range(Some("items=0-1".into())), None);
         assert_eq!(single_range(None), None);
         for k in FILE_KINDS {
             assert_eq!(FileKind::from_content_type(k.content_type()), Some(k));
         }
-        assert_eq!(FileKind::from_content_type("text/html; charset=utf-8"), None);
-        assert_eq!(FileKind::from_content_type("multipart/byteranges; boundary=x"), None);
+        assert_eq!(
+            FileKind::from_content_type("text/html; charset=utf-8"),
+            None
+        );
+        assert_eq!(
+            FileKind::from_content_type("multipart/byteranges; boundary=x"),
+            None
+        );
     }
 
     #[test]
     fn if_range_drops_the_range() {
-        assert_eq!(usable_range(Some("bytes=0-9".into()), None), Some("bytes=0-9".into()));
-        assert_eq!(usable_range(Some("bytes=0-9".into()), Some("\"abc\"")), None);
-        assert_eq!(usable_range(Some("bytes=0-9".into()), Some("Wed, 21 Oct 2015 07:28:00 GMT")), None);
+        assert_eq!(
+            usable_range(Some("bytes=0-9".into()), None),
+            Some("bytes=0-9".into())
+        );
+        assert_eq!(
+            usable_range(Some("bytes=0-9".into()), Some("\"abc\"")),
+            None
+        );
+        assert_eq!(
+            usable_range(
+                Some("bytes=0-9".into()),
+                Some("Wed, 21 Oct 2015 07:28:00 GMT")
+            ),
+            None
+        );
         assert_eq!(usable_range(None, Some("\"abc\"")), None);
     }
 
     #[test]
     fn dispositions_and_kinds() {
         assert_eq!(content_disposition(true, None), "inline");
-        assert_eq!(content_disposition(false, Some("memo.csv")), "attachment; filename=\"memo.csv\"; filename*=UTF-8''memo.csv");
+        assert_eq!(
+            content_disposition(false, Some("memo.csv")),
+            "attachment; filename=\"memo.csv\"; filename*=UTF-8''memo.csv"
+        );
         let jp = content_disposition(false, Some("憲法\"x\r\n.csv"));
-        assert!(jp.starts_with("attachment; filename=\"") && !jp.contains('\r') && !jp.contains('\n') && jp.matches('"').count() == 2, "{jp}");
-        assert!(jp.contains("filename*=UTF-8''%E6%86%B2%E6%B3%95%22x%0D%0A.csv"), "{jp}");
-        assert!(FileKind::Mpeg.inline_by_default() && !FileKind::Pdf.inline_by_default() && !FileKind::Csv.inline_by_default());
+        assert!(
+            jp.starts_with("attachment; filename=\"")
+                && !jp.contains('\r')
+                && !jp.contains('\n')
+                && jp.matches('"').count() == 2,
+            "{jp}"
+        );
+        assert!(
+            jp.contains("filename*=UTF-8''%E6%86%B2%E6%B3%95%22x%0D%0A.csv"),
+            "{jp}"
+        );
+        assert!(
+            FileKind::Mpeg.inline_by_default()
+                && !FileKind::Pdf.inline_by_default()
+                && !FileKind::Csv.inline_by_default()
+        );
         // No kind of the list has a type a browser could run as a document, a style or a script. The check runs over
         // the whole list, so a kind added later is seen by it
         for k in FILE_KINDS {
@@ -397,11 +610,23 @@ mod tests {
             // "openxmlformats" has "xml" in its name and is not XML: the body is a zip, which a browser does not open as a document
             let office = matches!(k, FileKind::Xlsx | FileKind::Docx);
             assert!(office || !ct.contains("xml"), "{ct}");
-            assert!(!ct.contains("html") && !ct.contains("javascript") && !ct.contains("css") && !ct.contains("svg"), "{ct}");
+            assert!(
+                !ct.contains("html")
+                    && !ct.contains("javascript")
+                    && !ct.contains("css")
+                    && !ct.contains("svg"),
+                "{ct}"
+            );
         }
         // Office files: their own types, and files to save
-        assert_eq!(FileKind::Xlsx.content_type(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        assert_eq!(FileKind::Docx.content_type(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(
+            FileKind::Xlsx.content_type(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(
+            FileKind::Docx.content_type(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
         assert!(!FileKind::Xlsx.inline_by_default() && !FileKind::Docx.inline_by_default());
     }
 }

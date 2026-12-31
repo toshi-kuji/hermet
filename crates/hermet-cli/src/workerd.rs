@@ -33,16 +33,49 @@ pub(crate) const BIN_ENV: &str = "HERMET_WORKERD_BIN";
 
 /// (OS, CPU) as `std::env::consts` names them, the package's platform name, and the SHA-256 of its `.tgz` and executable
 const PACKAGES: [(&str, &str, &str, &str, &str); 5] = [
-    ("linux", "x86_64", "linux-64", "dc141e1b0548178d7e4fdd01839d7b5114650033dc60646cabb14593b644521f", "2fd184b4c58d85c1379668be2e3bd8531ef4ea37a455cc1c56e293974618169e"),
-    ("linux", "aarch64", "linux-arm64", "ff03718c3249ec41f46d8d1fc094100f101f51b638c98bbd4a2ec02609140a1d", "a5147adf689685dc6ca12ad455610989727cf9d57841059e0de6ccd6aeb21cf6"),
-    ("macos", "x86_64", "darwin-64", "7332e1a56fd048b8a4aa9d635faec39d494c43d9831ea5526ef9af2ca5634ebc", "a5855ce4a4327a502585de92267c86744da5954c76cb128fd25f995e75e4923a"),
-    ("macos", "aarch64", "darwin-arm64", "6335e4e7591af23f61876d2a525cfca7025215d01117fe1a85267e63b04988e2", "351fb2286042ebdda9c69ea31d0257162acdc69f032c71602407f6205253b4e6"),
-    ("windows", "x86_64", "windows-64", "7c6d6e2942914d72ce08f5806ad39848c878666a76f67d0ba9ff5581b5045fbf", "1d35944ff4eea1432f0d733b854235ad3549bd32ab62647e0d060c543abe8623"),
+    (
+        "linux",
+        "x86_64",
+        "linux-64",
+        "dc141e1b0548178d7e4fdd01839d7b5114650033dc60646cabb14593b644521f",
+        "2fd184b4c58d85c1379668be2e3bd8531ef4ea37a455cc1c56e293974618169e",
+    ),
+    (
+        "linux",
+        "aarch64",
+        "linux-arm64",
+        "ff03718c3249ec41f46d8d1fc094100f101f51b638c98bbd4a2ec02609140a1d",
+        "a5147adf689685dc6ca12ad455610989727cf9d57841059e0de6ccd6aeb21cf6",
+    ),
+    (
+        "macos",
+        "x86_64",
+        "darwin-64",
+        "7332e1a56fd048b8a4aa9d635faec39d494c43d9831ea5526ef9af2ca5634ebc",
+        "a5855ce4a4327a502585de92267c86744da5954c76cb128fd25f995e75e4923a",
+    ),
+    (
+        "macos",
+        "aarch64",
+        "darwin-arm64",
+        "6335e4e7591af23f61876d2a525cfca7025215d01117fe1a85267e63b04988e2",
+        "351fb2286042ebdda9c69ea31d0257162acdc69f032c71602407f6205253b4e6",
+    ),
+    (
+        "windows",
+        "x86_64",
+        "windows-64",
+        "7c6d6e2942914d72ce08f5806ad39848c878666a76f67d0ba9ff5581b5045fbf",
+        "1d35944ff4eea1432f0d733b854235ad3549bd32ab62647e0d060c543abe8623",
+    ),
 ];
 
 /// The package for an OS and CPU: (platform name, archive hash, executable hash)
 pub(crate) fn package(os: &str, arch: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    PACKAGES.iter().find(|(o, a, _, _, _)| *o == os && *a == arch).map(|(_, _, name, sha, exe)| (*name, *sha, *exe))
+    PACKAGES
+        .iter()
+        .find(|(o, a, _, _, _)| *o == os && *a == arch)
+        .map(|(_, _, name, sha, exe)| (*name, *sha, *exe))
 }
 
 /// Where the package is downloaded from
@@ -77,9 +110,16 @@ fn file_name() -> &'static str {
 
 /// What `workerd --version` says, trimmed
 fn version_of(bin: &Path) -> Result<String, String> {
-    let out = hermet_build::credentials::command(bin).arg("--version").output().map_err(|e| format!("cannot run {} ({e})", bin.display()))?;
+    let out = hermet_build::credentials::command(bin)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("cannot run {} ({e})", bin.display()))?;
     if !out.status.success() {
-        return Err(format!("{} --version failed ({})", bin.display(), out.status));
+        return Err(format!(
+            "{} --version failed ({})",
+            bin.display(),
+            out.status
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -89,7 +129,10 @@ pub(crate) fn binary() -> Result<PathBuf, String> {
     if let Some(given) = std::env::var_os(BIN_ENV).filter(|v| !v.is_empty()) {
         let bin = PathBuf::from(given);
         if !bin.is_file() {
-            return Err(format!("{BIN_ENV} names {}, which is not a file", bin.display()));
+            return Err(format!(
+                "{BIN_ENV} names {}, which is not a file",
+                bin.display()
+            ));
         }
         let version = version_of(&bin)?;
         if version != VERSION_LINE {
@@ -113,12 +156,17 @@ pub(crate) fn binary() -> Result<PathBuf, String> {
 /// Starts workerd with `listener` as the socket its configuration calls `name`. On Unix workerd is given the open socket, so
 /// that no other process can take the port in between. Elsewhere it is closed just before workerd starts, and workerd opens
 /// the address its configuration has.
-pub(crate) fn spawn_with_socket(command: &mut Command, name: &str, listener: TcpListener) -> std::io::Result<Child> {
+pub(crate) fn spawn_with_socket(
+    command: &mut Command,
+    name: &str,
+    listener: TcpListener,
+) -> std::io::Result<Child> {
     #[cfg(unix)]
     {
         use std::os::unix::{io::AsRawFd, process::CommandExt};
         extern "C" {
-            fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
+            fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...)
+                -> std::os::raw::c_int;
         }
         // The same number on Linux and macOS
         const F_SETFD: std::os::raw::c_int = 2;
@@ -162,7 +210,10 @@ fn verify_executable(path: &Path, expected: &str) -> Result<(), String> {
         hash.update(&buf[..n]);
     }
     if hermet_syntax::hex(hash.finish().as_ref()) != expected {
-        return Err(format!("{} is not the pinned workerd executable. Remove it to download a fresh copy", path.display()));
+        return Err(format!(
+            "{} is not the pinned workerd executable. Remove it to download a fresh copy",
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -173,7 +224,10 @@ const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 fn read_package(input: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    input.take(limit + 1).read_to_end(&mut bytes).map_err(|e| format!("cannot read the workerd package ({e})"))?;
+    input
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read the workerd package ({e})"))?;
     if bytes.len() as u64 > limit {
         return Err(format!("the workerd package exceeds {limit} bytes"));
     }
@@ -182,19 +236,35 @@ fn read_package(input: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String
 
 /// Downloads the package at `url`, checks its SHA-256, unpacks the executable and moves it to `bin`.
 fn download(url: &str, sha256: &str, folder: &Path, bin: &Path) -> Result<(), String> {
-    println!("workerd {VERSION}: not in {} yet. Downloading {url} (once; about 45 MB)", folder.display());
-    let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(900)).user_agent("hermet-cli");
+    println!(
+        "workerd {VERSION}: not in {} yet. Downloading {url} (once; about 45 MB)",
+        folder.display()
+    );
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(900))
+        .user_agent("hermet-cli");
     if url.starts_with("http://127.0.0.1:") {
         // A test's local server is never reached through the proxy
         builder = builder.no_proxy();
     }
-    let client = builder.build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?;
+    let client = builder
+        .build()
+        .map_err(|e| format!("failed to set up the HTTP client: {e}"))?;
     let hint = format!("To use a workerd already on this machine, set {BIN_ENV} to it");
-    let response = client.get(url).send().map_err(|e| format!("downloading workerd failed ({}). {hint}", crate::api::chain(&e)))?;
+    let response = client.get(url).send().map_err(|e| {
+        format!(
+            "downloading workerd failed ({}). {hint}",
+            crate::api::chain(&e)
+        )
+    })?;
     if !response.status().is_success() {
-        return Err(format!("downloading workerd failed: {url} answered {}. {hint}", response.status().as_u16()));
+        return Err(format!(
+            "downloading workerd failed: {url} answered {}. {hint}",
+            response.status().as_u16()
+        ));
     }
-    let bytes = read_package(response, MAX_PACKAGE_BYTES).map_err(|e| format!("downloading workerd failed ({e}). {hint}"))?;
+    let bytes = read_package(response, MAX_PACKAGE_BYTES)
+        .map_err(|e| format!("downloading workerd failed ({e}). {hint}"))?;
     let got = hermet_syntax::hex(&hermet_syntax::sha256(&bytes));
     if got != sha256 {
         return Err(format!("the downloaded workerd package is not the pinned one: its SHA-256 is {got}, expected {sha256}. Nothing was unpacked"));
@@ -204,7 +274,10 @@ fn download(url: &str, sha256: &str, folder: &Path, bin: &Path) -> Result<(), St
     let result = unpack(&bytes, &work, bin);
     let _ = fs::remove_dir_all(&work);
     result?;
-    println!("workerd {VERSION}: SHA-256 checked, kept at {}", bin.display());
+    println!(
+        "workerd {VERSION}: SHA-256 checked, kept at {}",
+        bin.display()
+    );
     Ok(())
 }
 
@@ -225,11 +298,15 @@ fn unpack(tgz: &[u8], work: &Path, bin: &Path) -> Result<(), String> {
         .status()
         .map_err(|e| format!("cannot run tar to unpack workerd ({e}). Unpack {member} from the package yourself and set {BIN_ENV} to it"))?;
     if !status.success() {
-        return Err(format!("tar could not unpack {member} from the workerd package ({status})"));
+        return Err(format!(
+            "tar could not unpack {member} from the workerd package ({status})"
+        ));
     }
     let parent = bin.parent().ok_or("the cache path has no folder")?;
-    fs::create_dir_all(parent).map_err(|e| io(&format!("cannot create {}", parent.display()), e))?;
-    fs::rename(work.join(&member), bin).map_err(|e| io(&format!("cannot move workerd to {}", bin.display()), e))
+    fs::create_dir_all(parent)
+        .map_err(|e| io(&format!("cannot create {}", parent.display()), e))?;
+    fs::rename(work.join(&member), bin)
+        .map_err(|e| io(&format!("cannot move workerd to {}", bin.display()), e))
 }
 
 #[cfg(test)]
@@ -239,14 +316,29 @@ mod tests {
     #[test]
     fn packages_by_platform() {
         assert_eq!(package("linux", "x86_64").map(|p| p.0), Some("linux-64"));
-        assert_eq!(package("macos", "aarch64").map(|p| p.0), Some("darwin-arm64"));
-        assert_eq!(package("windows", "x86_64").map(|p| p.0), Some("windows-64"));
+        assert_eq!(
+            package("macos", "aarch64").map(|p| p.0),
+            Some("darwin-arm64")
+        );
+        assert_eq!(
+            package("windows", "x86_64").map(|p| p.0),
+            Some("windows-64")
+        );
         assert_eq!(package("windows", "aarch64"), None);
         assert_eq!(package("freebsd", "x86_64"), None);
         // Every hash is a SHA-256 in lowercase hex, and no two packages share one
         let mut seen = Vec::new();
-        for sha in PACKAGES.into_iter().flat_map(|(_, _, _, archive, exe)| [archive, exe]) {
-            assert!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{sha}");
+        for sha in PACKAGES
+            .into_iter()
+            .flat_map(|(_, _, _, archive, exe)| [archive, exe])
+        {
+            assert!(
+                sha.len() == 64
+                    && sha
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{sha}"
+            );
             assert!(!seen.contains(&sha));
             seen.push(sha);
         }
@@ -261,12 +353,16 @@ mod tests {
     #[test]
     fn version_line_matches_the_version() {
         let date = VERSION.split('.').nth(1).unwrap();
-        assert_eq!(VERSION_LINE, format!("workerd {}-{}-{}", &date[..4], &date[4..6], &date[6..]));
+        assert_eq!(
+            VERSION_LINE,
+            format!("workerd {}-{}-{}", &date[..4], &date[4..6], &date[6..])
+        );
     }
 
     #[test]
     fn cached_executable_must_match_the_pin() {
-        let root = std::env::temp_dir().join(format!("hermet-workerd-test-{}", getrandom::u64().unwrap()));
+        let root =
+            std::env::temp_dir().join(format!("hermet-workerd-test-{}", getrandom::u64().unwrap()));
         fs::create_dir(&root).unwrap();
         let path = root.join(file_name());
         let bytes = vec![7u8; 32769];
@@ -274,7 +370,9 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         verify_executable(&path, &expected).unwrap();
         fs::write(&path, &bytes[..32768]).unwrap();
-        assert!(verify_executable(&path, &expected).unwrap_err().contains("not the pinned"));
+        assert!(verify_executable(&path, &expected)
+            .unwrap_err()
+            .contains("not the pinned"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -298,22 +396,50 @@ mod tests {
             let _ = stream.read(&mut buf);
             stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 12\r\nconnection: close\r\n\r\nnot a tgz...").unwrap();
         });
-        let root = std::env::temp_dir().join(format!("hermet-workerd-test-{}-{port}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("hermet-workerd-test-{}-{port}", std::process::id()));
         let folder = root.join(VERSION);
         let bin = folder.join(file_name());
         let pinned = package("linux", "x86_64").unwrap().1;
-        let why = download(&format!("http://127.0.0.1:{port}/workerd.tgz"), pinned, &folder, &bin).unwrap_err();
+        let why = download(
+            &format!("http://127.0.0.1:{port}/workerd.tgz"),
+            pinned,
+            &folder,
+            &bin,
+        )
+        .unwrap_err();
         server.join().unwrap();
-        assert!(why.contains("not the pinned one") && why.contains(pinned) && why.contains("Nothing was unpacked"), "{why}");
+        assert!(
+            why.contains("not the pinned one")
+                && why.contains(pinned)
+                && why.contains("Nothing was unpacked"),
+            "{why}"
+        );
         assert!(!root.exists(), "nothing is written for a refused package");
     }
 
     #[test]
     fn cache_folder() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string());
-        assert_eq!(cache_root(env(&[("XDG_CACHE_HOME", "/x"), ("HOME", "/h")]), false), Some(PathBuf::from("/x")));
-        assert_eq!(cache_root(env(&[("XDG_CACHE_HOME", ""), ("HOME", "/h")]), false), Some(PathBuf::from("/h/.cache")));
-        assert_eq!(cache_root(env(&[("LOCALAPPDATA", "C:\\l"), ("HOME", "/h")]), true), Some(PathBuf::from("C:\\l")));
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert_eq!(
+            cache_root(env(&[("XDG_CACHE_HOME", "/x"), ("HOME", "/h")]), false),
+            Some(PathBuf::from("/x"))
+        );
+        assert_eq!(
+            cache_root(env(&[("XDG_CACHE_HOME", ""), ("HOME", "/h")]), false),
+            Some(PathBuf::from("/h/.cache"))
+        );
+        assert_eq!(
+            cache_root(env(&[("LOCALAPPDATA", "C:\\l"), ("HOME", "/h")]), true),
+            Some(PathBuf::from("C:\\l"))
+        );
         assert_eq!(cache_root(env(&[]), false), None);
     }
 }

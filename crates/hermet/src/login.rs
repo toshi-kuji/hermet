@@ -69,16 +69,19 @@ pub const LOGIN_SWEEP_ANSWERS_SQL: &str = "DELETE FROM hermet_login_answers WHER
 /// Removes the requests that are over. ?1 now (Unix seconds).
 pub const LOGIN_SWEEP_SQL: &str = "DELETE FROM hermet_logins WHERE expires <= ?1";
 /// Stores a request. ?1 the request's key, ?2 the address, ?3 the Unix second it ends, ?4 where to go after (or NULL).
-pub const LOGIN_ASK_SQL: &str = "INSERT INTO hermet_logins (id, address, expires, tries, next) VALUES (?1, ?2, ?3, 0, ?4)";
+pub const LOGIN_ASK_SQL: &str =
+    "INSERT INTO hermet_logins (id, address, expires, tries, next) VALUES (?1, ?2, ?3, 0, ?4)";
 /// Stores a way to answer a request. ?1 the request's key, ?2 the kind, ?3 the MAC.
-pub const LOGIN_ANSWER_SQL: &str = "INSERT INTO hermet_login_answers (login, kind, mac) VALUES (?1, ?2, ?3)";
+pub const LOGIN_ANSWER_SQL: &str =
+    "INSERT INTO hermet_login_answers (login, kind, mac) VALUES (?1, ?2, ?3)";
 /// Counts one answer to a request that is not over and has answers left, and says whose it is. The check of the number
 /// and the count are one statement: answers at the same moment cannot pass the number together. Nothing comes back for
 /// a request that is unknown, over or out of answers. ?1 the request's key, ?2 now (Unix seconds), ?3 the answers a
 /// request takes.
 pub const LOGIN_TRY_SQL: &str = "UPDATE hermet_logins SET tries = tries + 1 WHERE id = ?1 AND expires > ?2 AND tries < ?3 RETURNING address, tries, next, expires";
 /// Reads what answers a request in one way. ?1 the request's key, ?2 the kind.
-pub const LOGIN_READ_ANSWER_SQL: &str = "SELECT mac FROM hermet_login_answers WHERE login = ?1 AND kind = ?2";
+pub const LOGIN_READ_ANSWER_SQL: &str =
+    "SELECT mac FROM hermet_login_answers WHERE login = ?1 AND kind = ?2";
 /// Uses a request: removes it and says so. Of two right answers at once, one gets the row back and the other nothing.
 /// ?1 the request's key.
 pub const LOGIN_USE_SQL: &str = "DELETE FROM hermet_logins WHERE id = ?1 RETURNING id";
@@ -100,7 +103,9 @@ pub fn login_address(typed: &str) -> Option<String> {
         && domain.split('.').count() >= 2
         && domain.split('.').all(|label| !label.is_empty())
         && address.chars().count() <= LOGIN_ADDRESS_MAX
-        && !address.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';' | '"'));
+        && !address.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';' | '"')
+        });
     shape_ok.then_some(address)
 }
 
@@ -110,19 +115,30 @@ pub fn login_address(typed: &str) -> Option<String> {
 pub fn login_code_from(random: &[u8; 16]) -> Option<String> {
     // 2^32 = 4294 * 10^6 + 967296
     const WHOLE: u32 = 4_294_000_000;
-    random.chunks_exact(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).find(|n| *n < WHOLE).map(|n| format!("{:06}", n % 1_000_000))
+    random
+        .chunks_exact(4)
+        .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+        .find(|n| *n < WHOLE)
+        .map(|n| format!("{:06}", n % 1_000_000))
 }
 
 /// The code a visitor typed, as digits: spaces and hyphens are dropped (`123 456`, `123-456`), and the digits of other
 /// scripts that a keyboard may give are not accepted. `None` unless six ASCII digits are left.
 pub fn login_code_typed(typed: &str) -> Option<String> {
-    let digits: String = typed.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
-    (digits.len() == LOGIN_CODE_DIGITS && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+    let digits: String = typed
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    (digits.len() == LOGIN_CODE_DIGITS && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(digits)
 }
 
 /// Whether a cookie's value has the form of a request's ID (22 characters of base64url, as `session_id_from` makes).
 pub fn login_id_ok(id: &str) -> bool {
-    id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    id.len() == 22
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The key a request is stored under: the SHA-256 of the ID in the cookie, in hex. The database then holds nothing a
@@ -134,7 +150,10 @@ pub fn login_request_key(id: &str) -> String {
 /// What is stored of an answer: HMAC-SHA256 under the Worker's secret, in hex, of the request's key, the kind and the
 /// answer. The request's key is part of it, so the same code for two requests is stored as two values.
 pub fn login_mac(secret: &str, request_key: &str, kind: &str, answer: &str) -> String {
-    hermet_syntax::hex(&crate::hmac_sha256(secret.as_bytes(), format!("hermet login\n{request_key}\n{kind}\n{answer}").as_bytes()))
+    hermet_syntax::hex(&crate::hmac_sha256(
+        secret.as_bytes(),
+        format!("hermet login\n{request_key}\n{kind}\n{answer}").as_bytes(),
+    ))
 }
 
 /// The code of one login request, given to the site's function that writes the email.
@@ -148,7 +167,10 @@ pub struct LoginCode {
 
 impl std::fmt::Debug for LoginCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LoginCode").field("digits", &crate::http::NOT_SHOWN).field("minutes", &self.minutes).finish()
+        f.debug_struct("LoginCode")
+            .field("digits", &crate::http::NOT_SHOWN)
+            .field("minutes", &self.minutes)
+            .finish()
     }
 }
 
@@ -181,13 +203,19 @@ pub struct LoginMessage {
 
 impl std::fmt::Debug for LoginMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LoginMessage").field("subject", &crate::http::NOT_SHOWN).field("text", &crate::http::NOT_SHOWN).finish()
+        f.debug_struct("LoginMessage")
+            .field("subject", &crate::http::NOT_SHOWN)
+            .field("text", &crate::http::NOT_SHOWN)
+            .finish()
     }
 }
 
 impl LoginMessage {
     pub fn new(subject: impl Into<String>, text: impl Into<String>) -> LoginMessage {
-        LoginMessage { subject: subject.into(), text: text.into() }
+        LoginMessage {
+            subject: subject.into(),
+            text: text.into(),
+        }
     }
 }
 
@@ -207,15 +235,41 @@ mod tests {
 
     #[test]
     fn an_address_is_trimmed_and_lower_case_or_refused() {
-        assert_eq!(login_address("  Ada@Example.COM \n").as_deref(), Some("ada@example.com"));
-        assert_eq!(login_address("a.b+tag@mail.example.co.jp").as_deref(), Some("a.b+tag@mail.example.co.jp"));
-        for refused in ["", "ada", "@example.com", "ada@", "ada@example", "ada@@example.com", "ada@example..com", "ada@.com", "a da@example.com", "ada@exa mple.com", "ada@example.com,eve@example.com", "Ada <ada@example.com>", "ada@example.com\r\nBcc: eve@example.com"] {
+        assert_eq!(
+            login_address("  Ada@Example.COM \n").as_deref(),
+            Some("ada@example.com")
+        );
+        assert_eq!(
+            login_address("a.b+tag@mail.example.co.jp").as_deref(),
+            Some("a.b+tag@mail.example.co.jp")
+        );
+        for refused in [
+            "",
+            "ada",
+            "@example.com",
+            "ada@",
+            "ada@example",
+            "ada@@example.com",
+            "ada@example..com",
+            "ada@.com",
+            "a da@example.com",
+            "ada@exa mple.com",
+            "ada@example.com,eve@example.com",
+            "Ada <ada@example.com>",
+            "ada@example.com\r\nBcc: eve@example.com",
+        ] {
             assert_eq!(login_address(refused), None, "{refused:?}");
         }
         let long = format!("{}@example.com", "a".repeat(LOGIN_ADDRESS_MAX));
         assert_eq!(login_address(&long), None);
-        let fits = format!("{}@example.com", "a".repeat(LOGIN_ADDRESS_MAX - "@example.com".len()));
-        assert_eq!(login_address(&fits).map(|a| a.len()), Some(LOGIN_ADDRESS_MAX));
+        let fits = format!(
+            "{}@example.com",
+            "a".repeat(LOGIN_ADDRESS_MAX - "@example.com".len())
+        );
+        assert_eq!(
+            login_address(&fits).map(|a| a.len()),
+            Some(LOGIN_ADDRESS_MAX)
+        );
     }
 
     #[test]
@@ -232,7 +286,10 @@ mod tests {
         assert_eq!(from([4_293_999_999, 0, 0, 0]).as_deref(), Some("999999"));
         // Skipped: 4294000000 and above would make 000000 to 967295 more likely than the rest
         assert_eq!(from([4_294_000_000, 42, 0, 0]).as_deref(), Some("000042"));
-        assert_eq!(from([u32::MAX, u32::MAX, u32::MAX, 7_000_001]).as_deref(), Some("000001"));
+        assert_eq!(
+            from([u32::MAX, u32::MAX, u32::MAX, 7_000_001]).as_deref(),
+            Some("000001")
+        );
         assert_eq!(from([u32::MAX; 4]), None);
     }
 
@@ -241,7 +298,14 @@ mod tests {
         assert_eq!(login_code_typed(" 123 456\n").as_deref(), Some("123456"));
         assert_eq!(login_code_typed("123-456").as_deref(), Some("123456"));
         assert_eq!(login_code_typed("000000").as_deref(), Some("000000"));
-        for refused in ["", "12345", "1234567", "12345a", "１２３４５６", "123456'--"] {
+        for refused in [
+            "",
+            "12345",
+            "1234567",
+            "12345a",
+            "１２３４５６",
+            "123456'--",
+        ] {
             assert_eq!(login_code_typed(refused), None, "{refused:?}");
         }
     }
@@ -257,7 +321,15 @@ mod tests {
         assert_eq!(mac, login_mac("secret", &key, LOGIN_KIND_CODE, "123456"));
         assert_ne!(mac, login_mac("other", &key, LOGIN_KIND_CODE, "123456"));
         assert_ne!(mac, login_mac("secret", &key, LOGIN_KIND_CODE, "123457"));
-        assert_ne!(mac, login_mac("secret", &login_request_key("BAAAAAAAAAAAAAAAAAAAAA"), LOGIN_KIND_CODE, "123456"));
+        assert_ne!(
+            mac,
+            login_mac(
+                "secret",
+                &login_request_key("BAAAAAAAAAAAAAAAAAAAAA"),
+                LOGIN_KIND_CODE,
+                "123456"
+            )
+        );
         assert_ne!(mac, login_mac("secret", &key, "link", "123456"));
     }
 
@@ -269,7 +341,10 @@ mod tests {
         assert!(shown.contains("minutes: 10"), "{shown}");
         let message = LoginMessage::new("Your code is 482913", "Your code:\n\n482913\n");
         let shown = format!("{message:?} {:#?} {:?}", message, Some(&message));
-        assert!(!shown.contains("482913") && !shown.contains("Your code"), "{shown}");
+        assert!(
+            !shown.contains("482913") && !shown.contains("Your code"),
+            "{shown}"
+        );
         // What the site's function and Hermet read is unchanged
         assert_eq!(code.digits(), "482913");
         assert_eq!(message.subject, "Your code is 482913");
@@ -278,7 +353,12 @@ mod tests {
     #[test]
     fn the_id_in_the_cookie_has_the_form_of_a_session_id() {
         assert!(login_id_ok(&crate::session_id_from(&[7; 16])));
-        for refused in ["", "short", "AAAAAAAAAAAAAAAAAAAAA!", "AAAAAAAAAAAAAAAAAAAAAAA"] {
+        for refused in [
+            "",
+            "short",
+            "AAAAAAAAAAAAAAAAAAAAA!",
+            "AAAAAAAAAAAAAAAAAAAAAAA",
+        ] {
             assert!(!login_id_ok(refused), "{refused:?}");
         }
     }
@@ -287,12 +367,21 @@ mod tests {
     // that each names the two tables as the migration makes them
     #[test]
     fn the_statements_name_the_tables_of_the_migration() {
-        assert!(LOGIN_TABLES_SQL.contains("CREATE TABLE hermet_logins (") && LOGIN_TABLES_SQL.contains("CREATE TABLE hermet_login_answers ("));
-        assert!(LOGIN_TABLES_SQL.contains("CREATE INDEX hermet_logins_expires ON hermet_logins (expires);"));
+        assert!(
+            LOGIN_TABLES_SQL.contains("CREATE TABLE hermet_logins (")
+                && LOGIN_TABLES_SQL.contains("CREATE TABLE hermet_login_answers (")
+        );
+        assert!(LOGIN_TABLES_SQL
+            .contains("CREATE INDEX hermet_logins_expires ON hermet_logins (expires);"));
         for sql in [LOGIN_SWEEP_SQL, LOGIN_ASK_SQL, LOGIN_TRY_SQL, LOGIN_USE_SQL] {
             assert!(sql.contains("hermet_logins"), "{sql}");
         }
-        for sql in [LOGIN_SWEEP_ANSWERS_SQL, LOGIN_ANSWER_SQL, LOGIN_READ_ANSWER_SQL, LOGIN_DROP_ANSWERS_SQL] {
+        for sql in [
+            LOGIN_SWEEP_ANSWERS_SQL,
+            LOGIN_ANSWER_SQL,
+            LOGIN_READ_ANSWER_SQL,
+            LOGIN_DROP_ANSWERS_SQL,
+        ] {
             assert!(sql.contains("hermet_login_answers"), "{sql}");
         }
     }

@@ -17,30 +17,41 @@
 //! expires, and the end of its session closes it: the record tells the room, and the room also reads the session
 //! store itself before it sends to a connection it has not checked for a minute (`room_check.rs`).
 
-use std::{any::TypeId, cell::{Cell, OnceCell, RefCell}, future::Future, marker::PhantomData, pin::Pin, rc::Rc};
+use std::{
+    any::TypeId,
+    cell::{Cell, OnceCell, RefCell},
+    future::Future,
+    marker::PhantomData,
+    pin::Pin,
+    rc::Rc,
+};
 
 use serde::{de::DeserializeOwned, Serialize};
-use worker::{console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State, WebSocket, WebSocketIncomingMessage, WebSocketPair};
+use worker::{
+    console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State,
+    WebSocket, WebSocketIncomingMessage, WebSocketPair,
+};
 
 use crate::{
+    context,
     members::{self, RoomNotice, Told, WEBSOCKET_CLOSE_REMOVED, WEBSOCKET_CLOSE_SESSION_ENDED},
     registry::{Closing, Entered, OperationRefused, Reason, Refusal, Refused, RoomRef},
     room_check::{self, Verdict},
-    context, runtime, App, GetDeps, Member, OperationId, Pattern, Reject, RouteParams,
+    runtime, App, GetDeps, Member, OperationId, Pattern, Reject, RouteParams,
 };
 
 type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 
+pub(crate) use hermet_syntax::WEBSOCKET_BINDING_PREFIX;
 /// The binding the Gate, the handlers and the record of a member's connections reach the rooms through.
 /// `cloudflare.rs` writes it for a mode whose routes are on (`WebSockets::Enabled`) and for one whose routes are
 /// stopped with their data kept (`WebSockets::DisabledKeepData`). Whether the routes are on is said apart, by
 /// [`WEBSOCKET_STATE_BINDING`].
 pub use hermet_syntax::WEBSOCKET_ROOM_BINDING;
-/// The variable that says which state the mode has the routes in, and its value where they are on.
-pub use hermet_syntax::{WEBSOCKET_STATE_BINDING, WEBSOCKET_STATE_ENABLED};
 /// The section of the built Worker's Wasm that holds the IDs of the routes the site's code registers.
 pub use hermet_syntax::WEBSOCKET_ROUTES_SECTION;
-pub(crate) use hermet_syntax::WEBSOCKET_BINDING_PREFIX;
+/// The variable that says which state the mode has the routes in, and its value where they are on.
+pub use hermet_syntax::{WEBSOCKET_STATE_BINDING, WEBSOCKET_STATE_ENABLED};
 
 /// A fictitious host for the requests to a room's object. The object is chosen by its name, not by this.
 pub(crate) const ROOM_ORIGIN: &str = "https://room.internal";
@@ -51,7 +62,9 @@ pub(crate) const ROOM_ORIGIN: &str = "https://room.internal";
 const CONNECTION_HEADER: &str = "x-hermet-connection-token";
 
 fn encode_connection(kept: &str) -> String {
-    url::form_urlencoded::Serializer::new(String::new()).append_pair("kept", kept).finish()
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("kept", kept)
+        .finish()
 }
 
 fn decode_connection(header: Option<&str>, url: &url::Url) -> Option<String> {
@@ -111,7 +124,11 @@ pub struct RoomNameTooLong {
 
 impl std::fmt::Display for RoomNameTooLong {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the room name is {} bytes, and a room name is at most {} bytes", self.actual_bytes, self.max_bytes)
+        write!(
+            f,
+            "the room name is {} bytes, and a room name is at most {} bytes",
+            self.actual_bytes, self.max_bytes
+        )
     }
 }
 
@@ -124,9 +141,18 @@ impl std::error::Error for RoomNameTooLong {}
 /// same name, whatever the room name holds. The ID is one that [`websocket_route_id_ok`] passed.
 pub fn websocket_object_name(route_id: &str, room: &str) -> Result<String, RoomNameTooLong> {
     if room.len() > WEBSOCKET_ROOM_NAME_MAX {
-        return Err(RoomNameTooLong { actual_bytes: room.len(), max_bytes: WEBSOCKET_ROOM_NAME_MAX });
+        return Err(RoomNameTooLong {
+            actual_bytes: room.len(),
+            max_bytes: WEBSOCKET_ROOM_NAME_MAX,
+        });
     }
-    Ok(format!("v1:{}:{}:{}:{}", route_id.len(), route_id, room.len(), room))
+    Ok(format!(
+        "v1:{}:{}:{}:{}",
+        route_id.len(),
+        route_id,
+        room.len(),
+        room
+    ))
 }
 
 /// A message over [`WEBSOCKET_MESSAGE_MAX`]. From a handler it is answered before the room is called; from the room
@@ -139,7 +165,11 @@ pub struct MessageTooLarge {
 
 impl std::fmt::Display for MessageTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the message is {} bytes as JSON, and a message is at most {} bytes", self.actual_bytes, self.max_bytes)
+        write!(
+            f,
+            "the message is {} bytes as JSON, and a message is at most {} bytes",
+            self.actual_bytes, self.max_bytes
+        )
     }
 }
 
@@ -148,7 +178,10 @@ impl std::error::Error for MessageTooLarge {}
 /// Whether a message of `bytes` bytes (its JSON text, in UTF-8) may travel.
 pub fn websocket_message_size(bytes: usize) -> Result<(), MessageTooLarge> {
     if bytes > WEBSOCKET_MESSAGE_MAX {
-        return Err(MessageTooLarge { actual_bytes: bytes, max_bytes: WEBSOCKET_MESSAGE_MAX });
+        return Err(MessageTooLarge {
+            actual_bytes: bytes,
+            max_bytes: WEBSOCKET_MESSAGE_MAX,
+        });
     }
     Ok(())
 }
@@ -180,7 +213,9 @@ impl WebSocketClose {
 ///
 /// The size is that of the text as it was received, looked at before the JSON is read: the same value can be written
 /// with other whitespace and other escapes, so a size taken after reading would judge differently from what travelled.
-pub fn read_websocket_message<T: serde::de::DeserializeOwned>(text: &str) -> std::result::Result<T, WebSocketClose> {
+pub fn read_websocket_message<T: serde::de::DeserializeOwned>(
+    text: &str,
+) -> std::result::Result<T, WebSocketClose> {
     if text.len() > WEBSOCKET_MESSAGE_MAX {
         return Err(WebSocketClose::TooLarge);
     }
@@ -192,7 +227,10 @@ pub fn read_websocket_message<T: serde::de::DeserializeOwned>(text: &str) -> std
 pub fn websocket_object_name_parts(name: &str) -> Option<(&str, &str)> {
     fn counted(text: &str) -> Option<(&str, &str)> {
         let (length, rest) = text.split_once(':')?;
-        if length.is_empty() || (length.len() > 1 && length.starts_with('0')) || !length.bytes().all(|b| b.is_ascii_digit()) {
+        if length.is_empty()
+            || (length.len() > 1 && length.starts_with('0'))
+            || !length.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
         let length: usize = length.parse().ok()?;
@@ -200,7 +238,8 @@ pub fn websocket_object_name_parts(name: &str) -> Option<(&str, &str)> {
     }
     let (route_id, rest) = counted(name.strip_prefix("v1:")?)?;
     let (room, rest) = counted(rest.strip_prefix(':')?)?;
-    (rest.is_empty() && websocket_route_id_ok(route_id) && room.len() <= WEBSOCKET_ROOM_NAME_MAX).then_some((route_id, room))
+    (rest.is_empty() && websocket_route_id_ok(route_id) && room.len() <= WEBSOCKET_ROOM_NAME_MAX)
+        .then_some((route_id, room))
 }
 
 /// A WebSocket route's typed constant: the route's ID, and the three types of its messages.
@@ -238,7 +277,10 @@ impl<B, H, S> Copy for WebSocketRoute<B, H, S> {}
 impl<B, H, S> WebSocketRoute<B, H, S> {
     pub const fn new(id: &'static str) -> Self {
         assert!(websocket_route_id_ok(id), "the ID of a WebSocket route is 1 to 64 bytes of lowercase letters, digits, _ and -, and begins with a lowercase letter");
-        WebSocketRoute { id, types: PhantomData }
+        WebSocketRoute {
+            id,
+            types: PhantomData,
+        }
     }
 
     /// The route's ID.
@@ -352,7 +394,10 @@ struct KeptMember {
 impl KeptMember {
     /// The use this connection carries: `entered` and the record's lifetime.
     fn seen(&self) -> Entered {
-        Entered { number: self.entered, lifetime: self.lifetime }
+        Entered {
+            number: self.entered,
+            lifetime: self.lifetime,
+        }
     }
 }
 
@@ -380,7 +425,8 @@ impl KeptMember {
         if self.created_ms == 0 || ttl_secs == 0 {
             return 0;
         }
-        self.expires_ms.min((self.created_ms / 1000 + ttl_secs).saturating_mul(1000))
+        self.expires_ms
+            .min((self.created_ms / 1000 + ttl_secs).saturating_mul(1000))
     }
 }
 
@@ -388,7 +434,9 @@ impl Kept {
     fn take_message(&mut self, max: u32, per: crate::Per, now: u64) -> bool {
         let window = crate::ExactWindow::at(now, per);
         let used = match self.messages {
-            Some((period, index, count)) if (period, index) == (window.period, window.window) => count,
+            Some((period, index, count)) if (period, index) == (window.period, window.window) => {
+                count
+            }
             _ => 0,
         };
         if used >= max {
@@ -400,22 +448,31 @@ impl Kept {
 
     /// Whether nothing is sent to this connection any more: a member's, at or after the session's expiry.
     fn expired(&self, now_ms: u64, ttl_secs: u64) -> bool {
-        self.member.as_ref().is_some_and(|member| now_ms >= member.expires_at(ttl_secs))
+        self.member
+            .as_ref()
+            .is_some_and(|member| now_ms >= member.expires_at(ttl_secs))
     }
 
     /// Whether a message may be sent to this connection, and one from it passed on: a guest's always; a member's
     /// before its session's expiry, if the session was confirmed at `since_ms` or later (`check_members` gives the
     /// time).
     fn current(&self, now_ms: u64, since_ms: u64, ttl_secs: u64) -> bool {
-        self.member.as_ref().is_none_or(|member| !member.ended && now_ms < member.expires_at(ttl_secs) && member.checked_ms >= since_ms)
+        self.member.as_ref().is_none_or(|member| {
+            !member.ended && now_ms < member.expires_at(ttl_secs) && member.checked_ms >= since_ms
+        })
     }
 }
 
 /// The text the Gate sent for a member's connection, with the number of the use the room is accepting it with.
 /// Written into the text as it came, so that what a Gate of a later version added to it stays.
 fn with_entered(kept: &str, entered: Entered) -> String {
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(kept) else { return kept.to_string() };
-    match value.get_mut("member").and_then(|member| member.as_object_mut()) {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(kept) else {
+        return kept.to_string();
+    };
+    match value
+        .get_mut("member")
+        .and_then(|member| member.as_object_mut())
+    {
         Some(member) if entered.number > 0 => {
             member.insert("entered".to_string(), entered.number.into());
             member.insert("lifetime".to_string(), entered.lifetime.into());
@@ -539,7 +596,8 @@ impl AttachmentCache {
         }
         let id = self.next_id.get();
         self.next_id.set(id.wrapping_add(1));
-        self.ids.set(key, &worker::wasm_bindgen::JsValue::from_f64(id as f64));
+        self.ids
+            .set(key, &worker::wasm_bindgen::JsValue::from_f64(id as f64));
         id
     }
 
@@ -582,7 +640,11 @@ impl AttachmentCache {
         self.bump_epoch();
     }
 
-    fn get_or_load(&self, ws: &WebSocket, #[cfg(feature = "test-faults")] deserializations: &Cell<usize>) -> Option<Rc<Kept>> {
+    fn get_or_load(
+        &self,
+        ws: &WebSocket,
+        #[cfg(feature = "test-faults")] deserializations: &Cell<usize>,
+    ) -> Option<Rc<Kept>> {
         if let Some(kept) = self.get(ws) {
             return Some(kept);
         }
@@ -625,7 +687,13 @@ fn ended_attachment(kept: Rc<Kept>, session_ended: bool) -> Result<String> {
 
 // A Close frame starts a handshake. End permission locally before sending it, even if the
 // peer takes time to answer. A notice must not be acknowledged if that transition failed.
-fn close_member(attachments: &AttachmentCache, ws: &WebSocket, kept: Rc<Kept>, code: u16, reason: &str) -> Result<()> {
+fn close_member(
+    attachments: &AttachmentCache,
+    ws: &WebSocket,
+    kept: Rc<Kept>,
+    code: u16,
+    reason: &str,
+) -> Result<()> {
     let updated = ended_kept(kept, code == WEBSOCKET_CLOSE_SESSION_ENDED);
     let saved = serde_json::to_string(updated.as_ref())
         .map_err(|e| Error::RustError(e.to_string()))
@@ -646,7 +714,13 @@ fn send_text(ws: &WebSocket, text: &str) {
 /// For Hermet's own tests: the fault a test set on this room.
 #[cfg(feature = "test-faults")]
 async fn test_fault_of(state: &State) -> String {
-    state.storage().get::<String>("hermet:test-fault").await.ok().flatten().unwrap_or_default()
+    state
+        .storage()
+        .get::<String>("hermet:test-fault")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Abstraction over a slice of room sockets so `check_members_with` can be tested natively without a JS runtime.
@@ -677,15 +751,26 @@ impl MemberSockets for RoomSockets<'_> {
     }
 
     fn write_kept(&self, index: usize, kept: &Rc<Kept>) -> bool {
-        let ok = serde_json::to_string(kept.as_ref()).ok().and_then(|text| self.sockets[index].serialize_attachment(text).ok()).is_some();
+        let ok = serde_json::to_string(kept.as_ref())
+            .ok()
+            .and_then(|text| self.sockets[index].serialize_attachment(text).ok())
+            .is_some();
         if ok {
-            self.room.attachments.put(&self.sockets[index], kept.clone());
+            self.room
+                .attachments
+                .put(&self.sockets[index], kept.clone());
         }
         ok
     }
 
     fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()> {
-        close_member(&self.room.attachments, &self.sockets[index], kept, WEBSOCKET_CLOSE_SESSION_ENDED, "the session has ended")
+        close_member(
+            &self.room.attachments,
+            &self.sockets[index],
+            kept,
+            WEBSOCKET_CLOSE_SESSION_ENDED,
+            "the session has ended",
+        )
     }
 }
 
@@ -711,7 +796,11 @@ where
     Fut: Future<Output = std::collections::HashMap<String, room_check::Read>>,
 {
     let now = now_ms();
-    let since = if every { now } else { room_check::checked_since(now) };
+    let since = if every {
+        now
+    } else {
+        room_check::checked_since(now)
+    };
     let mut kepts = match pre_parsed {
         Some(kepts) => {
             debug_assert_eq!(kepts.len(), sockets.len());
@@ -722,21 +811,38 @@ where
     let mut is_due = vec![false; sockets.len()];
     let mut due_count = 0usize;
     for (i, kept) in kepts.iter().enumerate() {
-        let Some(kept) = kept.as_deref() else { continue };
-        let Some(member) = kept.member.as_ref() else { continue };
-        if !member.ended && now < member.expires_at(ttl_secs) && (every || member.checked_ms < since) {
+        let Some(kept) = kept.as_deref() else {
+            continue;
+        };
+        let Some(member) = kept.member.as_ref() else {
+            continue;
+        };
+        if !member.ended
+            && now < member.expires_at(ttl_secs)
+            && (every || member.checked_ms < since)
+        {
             is_due[i] = true;
             due_count += 1;
         }
     }
     if due_count == 0 {
-        return CheckOutcome { since, kepts, ended: 0, unknown: 0 };
+        return CheckOutcome {
+            since,
+            kepts,
+            ended: 0,
+            unknown: 0,
+        };
     }
     // A read of this room failed less than `CHECK_AGAIN_MS` ago: KV is not asked again yet. The wait is the
     // room's, not a connection's: every connection that is due receives nothing until the room reads again, also
     // one that became due after the failure and whose markers nobody has tried to read (`CHECK_AGAIN_MS` says why)
     if !every && now.saturating_sub(check_failed.get()) < room_check::CHECK_AGAIN_MS {
-        return CheckOutcome { since, kepts, ended: 0, unknown: 0 };
+        return CheckOutcome {
+            since,
+            kepts,
+            ended: 0,
+            unknown: 0,
+        };
     }
     let keys = room_check::keys_of(
         is_due
@@ -775,7 +881,11 @@ where
             continue;
         }
         let read = |key: String| room_check::read_of(&found, &key);
-        match room_check::verdict(&read(crate::ended_ref_key(&member.session)), &read(crate::revoked_key(&member.tag)), member.created_ms) {
+        match room_check::verdict(
+            &read(crate::ended_ref_key(&member.session)),
+            &read(crate::revoked_key(&member.tag)),
+            member.created_ms,
+        ) {
             Verdict::Valid => {
                 let mut updated = (*kept).clone();
                 if let Some(member) = updated.member.as_mut() {
@@ -793,7 +903,9 @@ where
             Verdict::Ended => {
                 ended += 1;
                 if let Err(e) = sockets.close_ended(i, kept) {
-                    console_error!("WebSocket room: could not finish closing an ended connection: {e}");
+                    console_error!(
+                        "WebSocket room: could not finish closing an ended connection: {e}"
+                    );
                 }
                 kepts[i] = None;
             }
@@ -806,7 +918,12 @@ where
     if unknown > 0 {
         check_failed.set(now_ms());
     }
-    CheckOutcome { since, kepts, ended, unknown }
+    CheckOutcome {
+        since,
+        kepts,
+        ended,
+        unknown,
+    }
 }
 
 /// The room's own check of members' connections, before a message goes to them or comes from them: each of
@@ -853,9 +970,14 @@ async fn check_members_parsed(
             None => (test_fault_of(&room.state).await, None),
         };
         (
-            fault == "check-every-send" || fault == "lose-notices-and-check-every-send" || fault.starts_with("fail-checks"),
+            fault == "check-every-send"
+                || fault == "lose-notices-and-check-every-send"
+                || fault.starts_with("fail-checks"),
             fault == "fail-checks" || fault == "fail-reads",
-            fault.strip_prefix("fail-checks-of:").or_else(|| fault.strip_prefix("fail-reads-of:")).map(crate::user_tag),
+            fault
+                .strip_prefix("fail-checks-of:")
+                .or_else(|| fault.strip_prefix("fail-reads-of:"))
+                .map(crate::user_tag),
             fault == "stall-reads",
             pre_parsed,
         )
@@ -863,25 +985,47 @@ async fn check_members_parsed(
     #[cfg(not(feature = "test-faults"))]
     let (every, unread, unread_of, stalled) = (false, false, None::<String>, false);
     let room_sockets = RoomSockets { room, sockets };
-    let outcome = check_members_with(&room_sockets, pre_parsed, runtime::now_ms, room.ttl_secs(), every, &room.check_failed, |keys| async move {
-        // For Hermet's own tests: how many keys each check read (`RoomCall::test_checks`)
-        #[cfg(feature = "test-faults")]
-        {
-            let storage = room.state.storage();
-            let mut checks: Vec<usize> = storage.get::<String>("hermet:test-checks").await.ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-            checks.push(keys.len());
-            let _ = storage.put("hermet:test-checks", serde_json::to_string(&checks).unwrap_or_default()).await;
-        }
-        let mut found = match room.sessions.as_ref().map(|sessions| sessions.kv) {
-            _ if unread => Default::default(),
-            Some(binding) => room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys, stalled).await,
-            None => Default::default(),
-        };
-        if let Some(tag) = unread_of {
-            found.remove(&crate::revoked_key(&tag));
-        }
-        found
-    })
+    let outcome = check_members_with(
+        &room_sockets,
+        pre_parsed,
+        runtime::now_ms,
+        room.ttl_secs(),
+        every,
+        &room.check_failed,
+        |keys| async move {
+            // For Hermet's own tests: how many keys each check read (`RoomCall::test_checks`)
+            #[cfg(feature = "test-faults")]
+            {
+                let storage = room.state.storage();
+                let mut checks: Vec<usize> = storage
+                    .get::<String>("hermet:test-checks")
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default();
+                checks.push(keys.len());
+                let _ = storage
+                    .put(
+                        "hermet:test-checks",
+                        serde_json::to_string(&checks).unwrap_or_default(),
+                    )
+                    .await;
+            }
+            let mut found = match room.sessions.as_ref().map(|sessions| sessions.kv) {
+                _ if unread => Default::default(),
+                Some(binding) => {
+                    room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys, stalled)
+                        .await
+                }
+                None => Default::default(),
+            };
+            if let Some(tag) = unread_of {
+                found.remove(&crate::revoked_key(&tag));
+            }
+            found
+        },
+    )
     .await;
     if outcome.ended > 0 {
         console_warn!(
@@ -947,7 +1091,12 @@ pub(crate) struct RoomInner {
     deserializations: Rc<Cell<usize>>,
 }
 
-fn refused_connection(kept: &Kept, declared: &[Member], allowed: Option<&[Member]>, has_key: impl FnOnce(u32) -> bool) -> Option<u16> {
+fn refused_connection(
+    kept: &Kept,
+    declared: &[Member],
+    allowed: Option<&[Member]>,
+    has_key: impl FnOnce(u32) -> bool,
+) -> Option<u16> {
     let Some(member) = &kept.member else {
         return allowed.map(|_| WEBSOCKET_CLOSE_REMOVED);
     };
@@ -974,24 +1123,37 @@ fn refusal_status(code: u16, kept: &Kept, newest: impl FnOnce() -> Option<u32>) 
 
 impl RoomInner {
     fn refused(&self, kept: &Kept) -> Option<u16> {
-        refused_connection(kept, &self.members, self.entry.only_for.as_deref(), |number| {
-            self.session_keys.has_key(number, |n| runtime::cookie_key(&self.env, n).is_some())
-        })
+        refused_connection(
+            kept,
+            &self.members,
+            self.entry.only_for.as_deref(),
+            |number| {
+                self.session_keys
+                    .has_key(number, |n| runtime::cookie_key(&self.env, n).is_some())
+            },
+        )
     }
 
     /// [`context::Room::send_to_room`]
-    pub(crate) async fn send<S: Serialize>(&self, message: &S) -> std::result::Result<(), RoomSendError> {
+    pub(crate) async fn send<S: Serialize>(
+        &self,
+        message: &S,
+    ) -> std::result::Result<(), RoomSendError> {
         send_to_all(self, &write_message(message)?).await;
         Ok(())
     }
 
     /// [`context::Room::storage`]
     pub(crate) fn storage(&self) -> RoomStorage {
-        RoomStorage { state: self.state.clone() }
+        RoomStorage {
+            state: self.state.clone(),
+        }
     }
 
     fn ttl_secs(&self) -> u64 {
-        self.sessions.as_ref().map_or(0, |sessions| sessions.ttl_secs())
+        self.sessions
+            .as_ref()
+            .map_or(0, |sessions| sessions.ttl_secs())
     }
 
     fn kept_of(&self, ws: &WebSocket) -> Option<Rc<Kept>> {
@@ -1027,12 +1189,20 @@ impl RoomStorage {
         let Some(text) = self.state.storage().get::<String>(&site_key(key)).await? else {
             return Ok(None);
         };
-        serde_json::from_str(&text).map(Some).map_err(|e| Error::RustError(format!("the room's value under {key:?} does not fit the type asked for: {e}")))
+        serde_json::from_str(&text).map(Some).map_err(|e| {
+            Error::RustError(format!(
+                "the room's value under {key:?} does not fit the type asked for: {e}"
+            ))
+        })
     }
 
     /// Writes `value` under `key`, in place of what was there.
     pub async fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        let text = serde_json::to_string(value).map_err(|e| Error::RustError(format!("the room's value for {key:?} could not be written as JSON: {e}")))?;
+        let text = serde_json::to_string(value).map_err(|e| {
+            Error::RustError(format!(
+                "the room's value for {key:?} could not be written as JSON: {e}"
+            ))
+        })?;
         self.state.storage().put(&site_key(key), text).await
     }
 
@@ -1044,17 +1214,26 @@ impl RoomStorage {
     /// The values whose keys begin with `prefix`, in the order of their keys.
     pub async fn list<T: DeserializeOwned>(&self, prefix: &str) -> Result<Vec<(String, T)>> {
         let prefix = site_key(prefix);
-        let found = self.state.storage().list_with_options(worker::durable::ListOptions::new().prefix(&prefix)).await?;
+        let found = self
+            .state
+            .storage()
+            .list_with_options(worker::durable::ListOptions::new().prefix(&prefix))
+            .await?;
         let mut values = Vec::new();
         for entry in found.entries() {
             let entry = worker::js_sys::Array::from(&entry?);
-            let (Some(key), Some(text)) = (entry.get(0).as_string(), entry.get(1).as_string()) else {
+            let (Some(key), Some(text)) = (entry.get(0).as_string(), entry.get(1).as_string())
+            else {
                 continue;
             };
             let Some(key) = key.strip_prefix("site:") else {
                 continue;
             };
-            let value = serde_json::from_str(&text).map_err(|e| Error::RustError(format!("the room's value under {key:?} does not fit the type asked for: {e}")))?;
+            let value = serde_json::from_str(&text).map_err(|e| {
+                Error::RustError(format!(
+                    "the room's value under {key:?} does not fit the type asked for: {e}"
+                ))
+            })?;
             values.push((key.to_string(), value));
         }
         Ok(values)
@@ -1073,7 +1252,10 @@ pub struct Connection<ToBrowser> {
 /// declares is `None`, as a session of it is a guest's.
 fn member_of(kept: &Kept, declared: &[Member]) -> Option<Member> {
     let name = &kept.member.as_ref()?.member;
-    declared.iter().copied().find(|member| member.name() == name)
+    declared
+        .iter()
+        .copied()
+        .find(|member| member.name() == name)
 }
 
 impl<S: Serialize> Connection<S> {
@@ -1084,7 +1266,11 @@ impl<S: Serialize> Connection<S> {
 
     /// A value of the route's URL at the handshake (`{room}` of `/rooms/{room}/ws`).
     pub fn param(&self, name: &str) -> Option<&str> {
-        self.kept.params.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+        self.kept
+            .params
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// The ID of the user who connected, as the Gate read it from the session at the handshake. `None` for a guest
@@ -1110,13 +1296,21 @@ impl<S: Serialize> Connection<S> {
     pub async fn reply(&self, message: &S) -> std::result::Result<(), RoomSendError> {
         let text = write_message(message)?;
         if self.kept.member.is_none() {
-            if self.room.kept_of(&self.ws).is_some_and(|kept| kept.current(runtime::now_ms(), 0, self.room.ttl_secs())) {
+            if self
+                .room
+                .kept_of(&self.ws)
+                .is_some_and(|kept| kept.current(runtime::now_ms(), 0, self.room.ttl_secs()))
+            {
                 send_text(&self.ws, &text);
             }
             return Ok(());
         }
         let (since, mut kepts) = check_members(&self.room, std::slice::from_ref(&self.ws)).await;
-        if kepts.pop().flatten().is_some_and(|kept| kept.current(runtime::now_ms(), since, self.room.ttl_secs())) {
+        if kepts
+            .pop()
+            .flatten()
+            .is_some_and(|kept| kept.current(runtime::now_ms(), since, self.room.ttl_secs()))
+        {
             send_text(&self.ws, &text);
         }
         Ok(())
@@ -1137,7 +1331,11 @@ impl ClosedConnection {
 
     /// A value of the route's URL at the handshake.
     pub fn param(&self, name: &str) -> Option<&str> {
-        self.kept.params.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+        self.kept
+            .params
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// The ID of the user who was connected; `None` for a guest.
@@ -1246,7 +1444,11 @@ pub const fn __websocket_route_entry<const N: usize>(id: &str) -> [u8; N] {
 /// The value [`websocket_route!`](crate::websocket_route) makes. A route is registered with the macro, so that the
 /// build knows of it.
 #[doc(hidden)]
-pub fn __websocket_route_at<B, H, S, F, Fut>(route: WebSocketRoute<B, H, S>, pattern: &str, room: F) -> WebSocketAt<B, H, S>
+pub fn __websocket_route_at<B, H, S, F, Fut>(
+    route: WebSocketRoute<B, H, S>,
+    pattern: &str,
+    room: F,
+) -> WebSocketAt<B, H, S>
 where
     B: DeserializeOwned + 'static,
     H: Serialize + DeserializeOwned + 'static,
@@ -1260,7 +1462,13 @@ where
         choose: Box::new(move |ctx| Box::pin(room(ctx))),
         only_for: None,
         limits: Vec::new(),
-        callbacks: Callbacks { limits: RoomLimits::default(), opened: None, message: None, closed: None, from_handler: None },
+        callbacks: Callbacks {
+            limits: RoomLimits::default(),
+            opened: None,
+            message: None,
+            closed: None,
+            from_handler: None,
+        },
     }
 }
 
@@ -1317,7 +1525,9 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
         F: Fn(context::Room<S>, Connection<S>) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.opened = Some(Box::new(move |ctx, connection| Box::pin(callback(ctx, connection))));
+        self.callbacks.opened = Some(Box::new(move |ctx, connection| {
+            Box::pin(callback(ctx, connection))
+        }));
         self
     }
 
@@ -1332,7 +1542,9 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
         F: Fn(context::Room<S>, Connection<S>, B) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.message = Some(Box::new(move |ctx, connection, message| Box::pin(callback(ctx, connection, message))));
+        self.callbacks.message = Some(Box::new(move |ctx, connection, message| {
+            Box::pin(callback(ctx, connection, message))
+        }));
         self
     }
 
@@ -1342,7 +1554,9 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
         F: Fn(context::Room<S>, ClosedConnection) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.closed = Some(Box::new(move |ctx, connection| Box::pin(callback(ctx, connection))));
+        self.callbacks.closed = Some(Box::new(move |ctx, connection| {
+            Box::pin(callback(ctx, connection))
+        }));
         self
     }
 
@@ -1354,7 +1568,9 @@ impl<B: 'static, H: 'static, S: 'static> WebSocketAt<B, H, S> {
         F: Fn(context::Room<S>, H) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.callbacks.from_handler = Some(Box::new(move |ctx, message| Box::pin(callback(ctx, message))));
+        self.callbacks.from_handler = Some(Box::new(move |ctx, message| {
+            Box::pin(callback(ctx, message))
+        }));
         self
     }
 }
@@ -1372,7 +1588,13 @@ trait RoomRoute {
     fn limits(&self) -> RoomLimits;
     fn opened(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>) -> Boxed<Result<()>>;
     /// `Err`: the message does not fit what the route declared, and no callback was called
-    fn message(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>, text: String) -> std::result::Result<Boxed<Result<()>>, WebSocketClose>;
+    fn message(
+        &self,
+        room: RoomInner,
+        ws: WebSocket,
+        kept: Rc<Kept>,
+        text: String,
+    ) -> std::result::Result<Boxed<Result<()>>, WebSocketClose>;
     fn closed(&self, room: RoomInner, kept: Rc<Kept>) -> Boxed<Result<()>>;
     fn from_handler(&self, room: RoomInner, text: String) -> Boxed<FromHandler>;
 }
@@ -1381,22 +1603,47 @@ fn done() -> Boxed<Result<()>> {
     Box::pin(async { Ok(()) })
 }
 
-impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> RoomRoute for Callbacks<B, H, S> {
+impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> RoomRoute
+    for Callbacks<B, H, S>
+{
     fn limits(&self) -> RoomLimits {
         self.limits
     }
 
     fn opened(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>) -> Boxed<Result<()>> {
         match &self.opened {
-            Some(callback) => callback(context::Room::new(room.clone()), Connection { room, ws, kept, types: PhantomData }),
+            Some(callback) => callback(
+                context::Room::new(room.clone()),
+                Connection {
+                    room,
+                    ws,
+                    kept,
+                    types: PhantomData,
+                },
+            ),
             None => done(),
         }
     }
 
-    fn message(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>, text: String) -> std::result::Result<Boxed<Result<()>>, WebSocketClose> {
+    fn message(
+        &self,
+        room: RoomInner,
+        ws: WebSocket,
+        kept: Rc<Kept>,
+        text: String,
+    ) -> std::result::Result<Boxed<Result<()>>, WebSocketClose> {
         let message: B = read_websocket_message(&text)?;
         Ok(match &self.message {
-            Some(callback) => callback(context::Room::new(room.clone()), Connection { room, ws, kept, types: PhantomData }, message),
+            Some(callback) => callback(
+                context::Room::new(room.clone()),
+                Connection {
+                    room,
+                    ws,
+                    kept,
+                    types: PhantomData,
+                },
+                message,
+            ),
             None => done(),
         })
     }
@@ -1448,7 +1695,14 @@ pub(crate) struct WebSocketHooks {
     /// the record alone ([`REVOCATION_RECORD`]): the record can still receive session ends
     pub(crate) rooms: bool,
     /// The Gate's entry: the answer to a request at a route's URL, or `None` for a path that is no route's.
-    pub(crate) answer: for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
+    pub(crate) answer: for<'a> fn(
+        &'a App,
+        &'a Request,
+        &'a Env,
+        &'a worker::Url,
+        &'a str,
+    )
+        -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
     /// Stops the manifest (a panic, as the other checks of its routes) when a route of it has the shape of
     /// `pattern`, the path of something that answers GET and is registered after the route.
     pub(crate) refuse_same_shape: fn(&crate::route::RouteTrie, &str, &Pattern),
@@ -1459,18 +1713,49 @@ pub(crate) struct WebSocketHooks {
     /// the user's record, which closes the session's connections and gives no later permission for it. Answers the
     /// state of the closing, or that the record did not record the end, and the value that goes on with it.
     #[allow(clippy::type_complexity)]
-    pub(crate) session_ended: for<'a> fn(&'a Env, &'a str, &'a str, u64, bool, bool) -> Pin<Box<dyn Future<Output = (std::result::Result<Closing, crate::registry::EndRefused>, String)> + 'a>>,
+    pub(crate) session_ended: for<'a> fn(
+        &'a Env,
+        &'a str,
+        &'a str,
+        u64,
+        bool,
+        bool,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = (
+                        std::result::Result<Closing, crate::registry::EndRefused>,
+                        String,
+                    ),
+                > + 'a,
+        >,
+    >,
     /// Goes on with the closing of an ended session's connections, from that value. `None`: not such a value.
-    pub(crate) session_retry: for<'a> fn(&'a Env, &'a str) -> Pin<Box<dyn Future<Output = Option<Closing>> + 'a>>,
+    pub(crate) session_retry:
+        for<'a> fn(&'a Env, &'a str) -> Pin<Box<dyn Future<Output = Option<Closing>> + 'a>>,
     /// A revocation of a user's sessions (the user ID, the operation ID if the caller has one, the time): answers
     /// the user's latest time of revocation, the state of the closing, and what became of the record's write of
     /// the time to the session store.
     #[allow(clippy::type_complexity)]
-    pub(crate) user_revoked: for<'a> fn(&'a Env, &'a str, Option<&'a str>, u64) -> Pin<Box<dyn Future<Output = Told<members::RevokedAt, OperationRefused>> + 'a>>,
+    pub(crate) user_revoked: for<'a> fn(
+        &'a Env,
+        &'a str,
+        Option<&'a str>,
+        u64,
+    ) -> Pin<
+        Box<dyn Future<Output = Told<members::RevokedAt, OperationRefused>> + 'a>,
+    >,
 }
 
-static HOOKS: WebSocketHooks =
-    WebSocketHooks { rooms: true, answer, refuse_same_shape, paths, session_ended: members::session_ended, session_retry: members::session_retry, user_revoked: members::user_revoked };
+static HOOKS: WebSocketHooks = WebSocketHooks {
+    rooms: true,
+    answer,
+    refuse_same_shape,
+    paths,
+    session_ended: members::session_ended,
+    session_retry: members::session_retry,
+    user_revoked: members::user_revoked,
+};
 
 /// What the build gives a manifest whose mode has Hermet's two classes in its Worker (`Generated::websocket_classes`).
 /// With it the end of a session is told to the record of the user's connections whether or not the manifest
@@ -1499,7 +1784,13 @@ static RECORD_HOOKS: WebSocketHooks = WebSocketHooks {
 #[doc(hidden)]
 pub static REVOCATION_RECORD: WebSocketClasses = WebSocketClasses(&RECORD_HOOKS);
 
-fn answer<'a>(app: &'a App, req: &'a Request, env: &'a Env, url: &'a worker::Url, path: &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>> {
+fn answer<'a>(
+    app: &'a App,
+    req: &'a Request,
+    env: &'a Env,
+    url: &'a worker::Url,
+    path: &'a str,
+) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>> {
     let (entry, params) = find(app, path)?;
     Some(Box::pin(connect(app, entry, params, req, env, url, path)))
 }
@@ -1523,7 +1814,10 @@ thread_local! {
 
 /// Adds a route to a manifest whose routes so far are `own`. Returns the manifest's routes with the new one, the
 /// entry index in `ROUTES`, and the Gate's entries. Stops at startup if the manifest has a route with the same ID already.
-pub(crate) fn register<B, H, S>(own: u64, at: WebSocketAt<B, H, S>) -> (u64, usize, &'static WebSocketHooks)
+pub(crate) fn register<B, H, S>(
+    own: u64,
+    at: WebSocketAt<B, H, S>,
+) -> (u64, usize, &'static WebSocketHooks)
 where
     B: DeserializeOwned + 'static,
     H: DeserializeOwned + 'static,
@@ -1552,11 +1846,21 @@ where
 
 /// The routes of a manifest.
 fn routes_of(own: u64) -> Vec<Rc<WebSocketEntry>> {
-    ROUTES.with(|all| all.borrow().iter().enumerate().filter(|(i, _)| own & (1 << i) != 0).map(|(_, e)| e.clone()).collect())
+    ROUTES.with(|all| {
+        all.borrow()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| own & (1 << i) != 0)
+            .map(|(_, e)| e.clone())
+            .collect()
+    })
 }
 
 fn paths(own: u64) -> Vec<String> {
-    routes_of(own).iter().map(|entry| entry.pattern.source()).collect()
+    routes_of(own)
+        .iter()
+        .map(|entry| entry.pattern.source())
+        .collect()
 }
 
 /// The WebSocket route for `path`, with the path's values. Among the routes the one whose fixed segment comes first
@@ -1564,7 +1868,10 @@ fn paths(own: u64) -> Vec<String> {
 fn find(app: &App, path: &str) -> Option<(Rc<WebSocketEntry>, RouteParams)> {
     let (entry_idx, params) = app.core.websocket_trie.lookup(path)?;
     let entry = ROUTES.with(|all| all.borrow()[entry_idx].clone());
-    if app.get_pattern_for(path).is_some_and(|other| other.beats(&entry.pattern)) {
+    if app
+        .get_pattern_for(path)
+        .is_some_and(|other| other.beats(&entry.pattern))
+    {
         return None;
     }
     Some((entry, params))
@@ -1574,7 +1881,8 @@ fn find(app: &App, path: &str) -> Option<(Rc<WebSocketEntry>, RouteParams)> {
 /// writes the two bindings for a mode whose routes are on and for one whose routes are stopped with their data kept,
 /// so a binding does not say that the routes are on: [`routes_on`] does.
 pub(crate) fn namespace(env: &Env, binding: &str) -> Option<worker::ObjectNamespace> {
-    let found = worker::js_sys::Reflect::get(env, &worker::wasm_bindgen::JsValue::from(binding)).ok()?;
+    let found =
+        worker::js_sys::Reflect::get(env, &worker::wasm_bindgen::JsValue::from(binding)).ok()?;
     if found.is_undefined() || found.is_null() {
         return None;
     }
@@ -1590,7 +1898,11 @@ fn rooms(env: &Env) -> Option<worker::ObjectNamespace> {
 /// refuses handshakes, a handler's send reaches no callback, and a room closes the connections it holds. What ends
 /// a member's connections does not ask this: the end of a session reaches the record and the rooms in both states.
 pub(crate) fn routes_on(env: &Env) -> bool {
-    let found = worker::js_sys::Reflect::get(env, &worker::wasm_bindgen::JsValue::from(WEBSOCKET_STATE_BINDING)).ok();
+    let found = worker::js_sys::Reflect::get(
+        env,
+        &worker::wasm_bindgen::JsValue::from(WEBSOCKET_STATE_BINDING),
+    )
+    .ok();
     websocket_state_on(found.and_then(|state| state.as_string()).as_deref())
 }
 
@@ -1601,14 +1913,30 @@ pub(crate) fn websocket_state_on(state: Option<&str>) -> bool {
 }
 
 /// The Gate's part of a handshake: where it comes from, the site's function, and the pass to the room's object.
-async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req: &Request, env: &Env, url: &worker::Url, path: &str) -> Result<Response> {
+async fn connect(
+    app: &App,
+    entry: Rc<WebSocketEntry>,
+    params: RouteParams,
+    req: &Request,
+    env: &Env,
+    url: &worker::Url,
+    path: &str,
+) -> Result<Response> {
     let headers = req.headers();
     // A plain GET of the route's URL: there is nothing to show
-    if !headers.get("upgrade")?.is_some_and(|u| u.eq_ignore_ascii_case("websocket")) || req.method() != Method::Get {
+    if !headers
+        .get("upgrade")?
+        .is_some_and(|u| u.eq_ignore_ascii_case("websocket"))
+        || req.method() != Method::Get
+    {
         return runtime::plain(426, "Upgrade Required");
     }
     let (site, origin) = (headers.get("sec-fetch-site")?, headers.get("origin")?);
-    if !crate::websocket_origin_allowed(site.as_deref(), origin.as_deref(), &url.origin().ascii_serialization()) {
+    if !crate::websocket_origin_allowed(
+        site.as_deref(),
+        origin.as_deref(),
+        &url.origin().ascii_serialization(),
+    ) {
         console_warn!("WebSocket handshake at {path} refused: it does not come from a page of this site (sec-fetch-site={site:?} origin={origin:?})");
         return runtime::plain(403, "Forbidden");
     }
@@ -1621,15 +1949,31 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     };
     let cookie_header = headers.get("cookie")?;
     let read_at = runtime::now_ms();
-    let (cookie, session) = runtime::load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
+    let (cookie, session) =
+        runtime::load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
     // Who may connect, then the route's limits: as on a GET API
-    if let Some(refused) = runtime::refuse_by_member(app, path, entry.only_for.as_deref(), session.as_ref(), None)? {
+    if let Some(refused) =
+        runtime::refuse_by_member(app, path, entry.only_for.as_deref(), session.as_ref(), None)?
+    {
         return Ok(refused);
     }
     if !entry.limits.is_empty() {
-        let ip = if runtime::limits_by_client(&entry.limits) { headers.get("cf-connecting-ip")? } else { None };
+        let ip = if runtime::limits_by_client(&entry.limits) {
+            headers.get("cf-connecting-ip")?
+        } else {
+            None
+        };
         // Counted for the route as it is registered (`/rooms/{room}/ws`), whatever the values in the path are
-        if let Some(refused) = runtime::refuse_by_limit(env, "GET", &entry.pattern.source(), &entry.limits, session.as_ref().map(|s| s.user.id.as_str()), ip.as_deref()).await? {
+        if let Some(refused) = runtime::refuse_by_limit(
+            env,
+            "GET",
+            &entry.pattern.source(),
+            &entry.limits,
+            session.as_ref().map(|s| s.user.id.as_str()),
+            ip.as_deref(),
+        )
+        .await?
+        {
             return Ok(refused);
         }
     }
@@ -1642,7 +1986,8 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
                 return runtime::plain(500, "Internal Server Error");
             };
             let name = crate::session_ref(&cookie.id);
-            match members::register(env, &cookie.tag, &name, created_ms, expires_ms, entry.id).await {
+            match members::register(env, &cookie.tag, &name, created_ms, expires_ms, entry.id).await
+            {
                 Told::Done(registered) => Some(KeptMember {
                     key_number: Some(cookie.key_number),
                     user: session.user.id.clone(),
@@ -1677,7 +2022,12 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
         _ => None,
     };
     let deps = GetDeps::new(app.bindings(env), cookie_header);
-    let kept = Kept { messages: None, id: hex(&runtime::random_16()?), params: params.pairs().to_vec(), member };
+    let kept = Kept {
+        messages: None,
+        id: hex(&runtime::random_16()?),
+        params: params.pairs().to_vec(),
+        member,
+    };
     let room = match (entry.choose)(context::WebSocket::new(deps, session, params)).await {
         Ok(room) => room,
         Err(reject) => return runtime::reject_response(path, reject),
@@ -1702,7 +2052,10 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     upgrade.set(CONNECTION_HEADER, &encode_connection(&kept))?;
     let mut init = RequestInit::new();
     init.with_headers(upgrade);
-    let answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new_with_init(to.as_str(), &init)?).await?;
+    let answer = rooms
+        .get_by_name(&name)?
+        .fetch_with_request(Request::new_with_init(to.as_str(), &init)?)
+        .await?;
     let status = answer.status_code();
     match answer.websocket() {
         // A new 101 around the room's socket: the headers of the room's own answer cannot be changed, and a
@@ -1768,11 +2121,21 @@ impl std::fmt::Display for WebSocketSendError {
         match self {
             WebSocketSendError::TooLarge(e) => e.fmt(f),
             WebSocketSendError::RoomNameTooLong(e) => e.fmt(f),
-            WebSocketSendError::NotJson(e) => write!(f, "the message could not be written as JSON: {e}"),
-            WebSocketSendError::NotRegistered => f.write_str("the WebSocket route is not registered in the manifest (App::websocket)"),
-            WebSocketSendError::Stopped => f.write_str("the WebSocket routes are not on in this mode"),
-            WebSocketSendError::NoCallback => f.write_str("the WebSocket route has no callback for messages from handlers (from_handler)"),
-            WebSocketSendError::CallbackFailed => f.write_str("the room's callback answered an error"),
+            WebSocketSendError::NotJson(e) => {
+                write!(f, "the message could not be written as JSON: {e}")
+            }
+            WebSocketSendError::NotRegistered => f.write_str(
+                "the WebSocket route is not registered in the manifest (App::websocket)",
+            ),
+            WebSocketSendError::Stopped => {
+                f.write_str("the WebSocket routes are not on in this mode")
+            }
+            WebSocketSendError::NoCallback => f.write_str(
+                "the WebSocket route has no callback for messages from handlers (from_handler)",
+            ),
+            WebSocketSendError::CallbackFailed => {
+                f.write_str("the room's callback answered an error")
+            }
             WebSocketSendError::Unreachable(e) => write!(f, "the room could not be called: {e}"),
         }
     }
@@ -1798,14 +2161,35 @@ pub struct RoomCall<FromHandler> {
 /// The room `room` of `route`, for a handler: what `Deps::room` and its like on the other handlers' types answer.
 /// `own`: the routes of the handler's manifest (`App::websockets`). A route that only another manifest of this Worker
 /// instance registered is not registered here.
-pub(crate) fn room_call<B: 'static, H: 'static, S: 'static>(env: &Env, own: u64, route: WebSocketRoute<B, H, S>, room: &str) -> RoomCall<H> {
+pub(crate) fn room_call<B: 'static, H: 'static, S: 'static>(
+    env: &Env,
+    own: u64,
+    route: WebSocketRoute<B, H, S>,
+    room: &str,
+) -> RoomCall<H> {
     room_call_with(env.clone(), own, route, room)
 }
 
-fn room_call_with<B: 'static, H: 'static, S: 'static>(env: Env, own: u64, route: WebSocketRoute<B, H, S>, room: &str) -> RoomCall<H> {
+fn room_call_with<B: 'static, H: 'static, S: 'static>(
+    env: Env,
+    own: u64,
+    route: WebSocketRoute<B, H, S>,
+    room: &str,
+) -> RoomCall<H> {
     let types = TypeId::of::<WebSocketRoute<B, H, S>>();
-    let registered = ROUTES.with(|all| all.borrow().iter().enumerate().any(|(i, e)| own & (1 << i) != 0 && e.id == route.id && e.types == types));
-    RoomCall { env, route_id: route.id, registered, room: room.to_string(), types: PhantomData }
+    let registered = ROUTES.with(|all| {
+        all.borrow()
+            .iter()
+            .enumerate()
+            .any(|(i, e)| own & (1 << i) != 0 && e.id == route.id && e.types == types)
+    });
+    RoomCall {
+        env,
+        route_id: route.id,
+        registered,
+        room: room.to_string(),
+        types: PhantomData,
+    }
 }
 
 impl<H: Serialize> RoomCall<H> {
@@ -1823,7 +2207,8 @@ impl<H: Serialize> RoomCall<H> {
             RoomSendError::TooLarge(e) => WebSocketSendError::TooLarge(e),
             RoomSendError::NotJson(e) => WebSocketSendError::NotJson(e),
         })?;
-        let name = websocket_object_name(self.route_id, &self.room).map_err(WebSocketSendError::RoomNameTooLong)?;
+        let name = websocket_object_name(self.route_id, &self.room)
+            .map_err(WebSocketSendError::RoomNameTooLong)?;
         // The state first: a stopped mode has the binding too, and calls no room for a message
         if !routes_on(&self.env) {
             return Err(WebSocketSendError::Stopped);
@@ -1831,15 +2216,24 @@ impl<H: Serialize> RoomCall<H> {
         let rooms = rooms(&self.env).ok_or(WebSocketSendError::Stopped)?;
         let unreachable = |e: Error| WebSocketSendError::Unreachable(e.to_string());
         let mut init = RequestInit::new();
-        init.with_method(Method::Post).with_body(Some(worker::wasm_bindgen::JsValue::from_str(&text)));
-        let request = Request::new_with_init(&format!("{ROOM_ORIGIN}/send"), &init).map_err(unreachable)?;
-        let answer = rooms.get_by_name(&name).map_err(unreachable)?.fetch_with_request(request).await.map_err(unreachable)?;
+        init.with_method(Method::Post)
+            .with_body(Some(worker::wasm_bindgen::JsValue::from_str(&text)));
+        let request =
+            Request::new_with_init(&format!("{ROOM_ORIGIN}/send"), &init).map_err(unreachable)?;
+        let answer = rooms
+            .get_by_name(&name)
+            .map_err(unreachable)?
+            .fetch_with_request(request)
+            .await
+            .map_err(unreachable)?;
         match answer.status_code() {
             204 => Ok(()),
             503 => Err(WebSocketSendError::Stopped),
             501 => Err(WebSocketSendError::NoCallback),
             500 => Err(WebSocketSendError::CallbackFailed),
-            status => Err(WebSocketSendError::Unreachable(format!("the room's object answered {status}"))),
+            status => Err(WebSocketSendError::Unreachable(format!(
+                "the room's object answered {status}"
+            ))),
         }
     }
 }
@@ -1862,10 +2256,15 @@ pub enum DisconnectError {
 impl std::fmt::Display for DisconnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DisconnectError::NotRegistered => f.write_str("the WebSocket route is not registered in the manifest (App::websocket)"),
+            DisconnectError::NotRegistered => f.write_str(
+                "the WebSocket route is not registered in the manifest (App::websocket)",
+            ),
             DisconnectError::RoomNameTooLong(e) => e.fmt(f),
             DisconnectError::Operation(e) => e.fmt(f),
-            DisconnectError::Unreachable(e) => write!(f, "the record of the user's connections could not be called: {e}"),
+            DisconnectError::Unreachable(e) => write!(
+                f,
+                "the record of the user's connections could not be called: {e}"
+            ),
         }
     }
 }
@@ -1901,15 +2300,25 @@ impl<H> RoomCall<H> {
     ///
     /// While this closes a room of a route, a handshake of the same user for another room of that route can be
     /// refused once (403); a connection that is open there is not touched.
-    pub async fn disconnect_member(&self, user: &crate::User, operation: &OperationId) -> std::result::Result<Closing, DisconnectError> {
+    pub async fn disconnect_member(
+        &self,
+        user: &crate::User,
+        operation: &OperationId,
+    ) -> std::result::Result<Closing, DisconnectError> {
         if !self.registered {
             return Err(DisconnectError::NotRegistered);
         }
-        websocket_object_name(self.route_id, &self.room).map_err(DisconnectError::RoomNameTooLong)?;
-        let room = RoomRef { route: self.route_id.to_string(), room: self.room.clone() };
+        websocket_object_name(self.route_id, &self.room)
+            .map_err(DisconnectError::RoomNameTooLong)?;
+        let room = RoomRef {
+            route: self.route_id.to_string(),
+            room: self.room.clone(),
+        };
         match members::disconnect(&self.env, &user.id, operation.as_str(), room).await {
             Told::Done(closing) => Ok(closing),
-            Told::Unbound => Err(DisconnectError::Unreachable("this Worker has no binding to the record".into())),
+            Told::Unbound => Err(DisconnectError::Unreachable(
+                "this Worker has no binding to the record".into(),
+            )),
             Told::Refused(refused) => Err(DisconnectError::Operation(refused)),
             Told::Unreachable(e) => Err(DisconnectError::Unreachable(e)),
         }
@@ -1919,11 +2328,20 @@ impl<H> RoomCall<H> {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_fault(&self, fault: &str) -> Result<()> {
-        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
-        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let name = websocket_object_name(self.route_id, &self.room)
+            .map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env)
+            .ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
         let mut init = RequestInit::new();
-        init.with_method(Method::Post).with_body(Some(worker::wasm_bindgen::JsValue::from_str(fault)));
-        rooms.get_by_name(&name)?.fetch_with_request(Request::new_with_init(&format!("{ROOM_ORIGIN}/test-fault"), &init)?).await?;
+        init.with_method(Method::Post)
+            .with_body(Some(worker::wasm_bindgen::JsValue::from_str(fault)));
+        rooms
+            .get_by_name(&name)?
+            .fetch_with_request(Request::new_with_init(
+                &format!("{ROOM_ORIGIN}/test-fault"),
+                &init,
+            )?)
+            .await?;
         Ok(())
     }
 
@@ -1932,9 +2350,17 @@ impl<H> RoomCall<H> {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_lost_notices(&self) -> Result<Vec<u64>> {
-        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
-        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
-        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-lost"), Method::Get)?).await?;
+        let name = websocket_object_name(self.route_id, &self.room)
+            .map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env)
+            .ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms
+            .get_by_name(&name)?
+            .fetch_with_request(Request::new(
+                &format!("{ROOM_ORIGIN}/test-lost"),
+                Method::Get,
+            )?)
+            .await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
 
@@ -1943,9 +2369,17 @@ impl<H> RoomCall<H> {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_checks(&self) -> Result<Vec<usize>> {
-        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
-        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
-        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-checks"), Method::Get)?).await?;
+        let name = websocket_object_name(self.route_id, &self.room)
+            .map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env)
+            .ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms
+            .get_by_name(&name)?
+            .fetch_with_request(Request::new(
+                &format!("{ROOM_ORIGIN}/test-checks"),
+                Method::Get,
+            )?)
+            .await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
 
@@ -1954,9 +2388,17 @@ impl<H> RoomCall<H> {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_deserializations(&self) -> Result<usize> {
-        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
-        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
-        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-deserializations"), Method::Get)?).await?;
+        let name = websocket_object_name(self.route_id, &self.room)
+            .map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env)
+            .ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms
+            .get_by_name(&name)?
+            .fetch_with_request(Request::new(
+                &format!("{ROOM_ORIGIN}/test-deserializations"),
+                Method::Get,
+            )?)
+            .await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
 
@@ -1965,9 +2407,17 @@ impl<H> RoomCall<H> {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_key_lookups(&self) -> Result<usize> {
-        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
-        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
-        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-key-lookups"), Method::Get)?).await?;
+        let name = websocket_object_name(self.route_id, &self.room)
+            .map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env)
+            .ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms
+            .get_by_name(&name)?
+            .fetch_with_request(Request::new(
+                &format!("{ROOM_ORIGIN}/test-key-lookups"),
+                Method::Get,
+            )?)
+            .await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
 }
@@ -1989,7 +2439,11 @@ pub struct WebSocketRoomObject {
     /// What this room reads from the manifest: the declared member types, and the route of this room (`None`: the
     /// manifest has no such route)
     #[allow(clippy::type_complexity)]
-    route: OnceCell<(Rc<[Member]>, Option<Rc<runtime::Sessions>>, Option<Rc<WebSocketEntry>>)>,
+    route: OnceCell<(
+        Rc<[Member]>,
+        Option<Rc<runtime::Sessions>>,
+        Option<Rc<WebSocketEntry>>,
+    )>,
     /// When a check of the members' sessions last could not read a marker (`check_members`)
     check_failed: Rc<Cell<u64>>,
     /// The notices confirmed since this object started. A connection that is being accepted while a notice arrives
@@ -2020,13 +2474,26 @@ fn refused_status(refused: Refused) -> u16 {
 }
 
 fn refusal(status: u16) -> Result<Response> {
-    Response::error(if status == 401 { "Unauthorized" } else { "Forbidden" }, status)
+    Response::error(
+        if status == 401 {
+            "Unauthorized"
+        } else {
+            "Forbidden"
+        },
+        status,
+    )
 }
 
 impl WebSocketRoomObject {
     pub fn new(state: State, env: Env, app: fn() -> Rc<App>) -> Self {
         WebSocketRoomObject {
-            state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()), entering: RefCell::default(),
+            state: Rc::new(state),
+            env,
+            app,
+            route: OnceCell::new(),
+            check_failed: Rc::default(),
+            recent: RefCell::new(Vec::new()),
+            entering: RefCell::default(),
             session_keys: Rc::default(),
             attachments: Rc::new(AttachmentCache::new()),
             #[cfg(feature = "test-faults")]
@@ -2047,7 +2514,11 @@ impl WebSocketRoomObject {
     /// What the room keeps of the notices it has confirmed.
     async fn stored_refusals(&self) -> Result<Vec<Refusal>> {
         match self.state.storage().get::<String>(REFUSALS_KEY).await? {
-            Some(text) => serde_json::from_str(&text).map_err(|e| Error::RustError(format!("the room's list of refused connections cannot be read: {e}"))),
+            Some(text) => serde_json::from_str(&text).map_err(|e| {
+                Error::RustError(format!(
+                    "the room's list of refused connections cannot be read: {e}"
+                ))
+            }),
             None => Ok(Vec::new()),
         }
     }
@@ -2055,7 +2526,11 @@ impl WebSocketRoomObject {
     /// Sets the room's alarm for `at_ms`, unless it is set for an earlier time already.
     async fn alarm_by(&self, at_ms: u64) -> Result<()> {
         let storage = self.state.storage();
-        if storage.get_alarm().await?.is_none_or(|set| set as u64 > at_ms) {
+        if storage
+            .get_alarm()
+            .await?
+            .is_none_or(|set| set as u64 > at_ms)
+        {
             storage.set_alarm(members::alarm_at(at_ms)).await?;
         }
         Ok(())
@@ -2070,23 +2545,45 @@ impl WebSocketRoomObject {
     /// registration up, and then the room looks at what it was told itself and at the two times. `Ok`: the number
     /// the record gave the use (0 from a record that gives none). `Err`: the answer that refuses the connection,
     /// with the number when the record had given one.
-    async fn refuse_member(&self, room: &RoomInner, member: &KeptMember) -> Result<std::result::Result<Entered, (Response, Entered)>> {
-        let own = RoomRef { route: room.route_id.to_string(), room: room.name.to_string() };
-        let entered = match members::use_registration(&self.env, &member.tag, member.number, own).await {
+    async fn refuse_member(
+        &self,
+        room: &RoomInner,
+        member: &KeptMember,
+    ) -> Result<std::result::Result<Entered, (Response, Entered)>> {
+        let own = RoomRef {
+            route: room.route_id.to_string(),
+            room: room.name.to_string(),
+        };
+        let entered = match members::use_registration(&self.env, &member.tag, member.number, own)
+            .await
+        {
             Told::Done(entered) => entered.unwrap_or_default(),
             Told::Refused(refused) => {
                 console_warn!("WebSocket route {:?}, room {:?}: a connection is not accepted: the record refuses it ({refused:?})", room.route_id, &*room.name);
                 return Ok(Err((refusal(refused_status(refused))?, Entered::default())));
             }
-            Told::Unbound => return Ok(Err((Response::error("Service Unavailable", 503)?, Entered::default()))),
+            Told::Unbound => {
+                return Ok(Err((
+                    Response::error("Service Unavailable", 503)?,
+                    Entered::default(),
+                )))
+            }
             Told::Unreachable(e) => {
                 console_error!("WebSocket route {:?}, room {:?}: a connection is not accepted: the record could not be asked ({e})", room.route_id, &*room.name);
-                return Ok(Err((Response::error("Service Unavailable", 503)?, Entered::default())));
+                return Ok(Err((
+                    Response::error("Service Unavailable", 503)?,
+                    Entered::default(),
+                )));
             }
         };
         let refused = |status: u16| refusal(status).map(|response| Err((response, entered)));
         #[cfg(feature = "test-faults")]
-        if let Some(ms) = self.test_fault().await.strip_prefix("slow-accept:").and_then(|ms| ms.parse::<u64>().ok()) {
+        if let Some(ms) = self
+            .test_fault()
+            .await
+            .strip_prefix("slow-accept:")
+            .and_then(|ms| ms.parse::<u64>().ok())
+        {
             worker::Delay::from(std::time::Duration::from_millis(ms)).await;
         }
         // An earlier alarm can run while we wait for the record. Arm this one after that
@@ -2101,9 +2598,15 @@ impl WebSocketRoomObject {
         let stored = self.stored_refusals().await?;
         let now = runtime::now_ms();
         let recent = self.recent.borrow();
-        if let Some(told) = stored.iter().chain(recent.iter()).find(|told| told.until_ms >= now && told.covers(&member.tag, &member.session, member.number)) {
+        if let Some(told) = stored.iter().chain(recent.iter()).find(|told| {
+            told.until_ms >= now && told.covers(&member.tag, &member.session, member.number)
+        }) {
             console_warn!("WebSocket route {:?}, room {:?}: a connection is not accepted: the room was told to refuse it ({:?})", room.route_id, &*room.name, told.reason);
-            return refused(if told.reason == Reason::SessionEnded { 401 } else { 403 });
+            return refused(if told.reason == Reason::SessionEnded {
+                401
+            } else {
+                403
+            });
         }
         if now > member.deadline_ms {
             console_warn!("WebSocket route {:?}, room {:?}: a connection is not accepted: its registration's 30 seconds are over", room.route_id, &*room.name);
@@ -2123,19 +2626,28 @@ impl WebSocketRoomObject {
     /// The highest number of a use that a connection of the session which closed meanwhile carried, for a connection
     /// being accepted now: it carries it on, and it is not looked at again.
     fn take_entering_number(&self, key: &(String, String)) -> Entered {
-        self.entering.borrow_mut().get_mut(key).map_or(Entered::default(), |entering| std::mem::take(&mut entering.1))
+        self.entering
+            .borrow_mut()
+            .get_mut(key)
+            .map_or(Entered::default(), |entering| {
+                std::mem::take(&mut entering.1)
+            })
     }
 
     /// The acceptance of a connection ended (accepted or refused). Answers the number that a connection which closed
     /// meanwhile carried, when no other is being accepted to carry it on; 0 otherwise.
     fn end_entering(&self, key: &(String, String)) -> Entered {
         let mut entering = self.entering.borrow_mut();
-        let Some(entry) = entering.get_mut(key) else { return Entered::default() };
+        let Some(entry) = entering.get_mut(key) else {
+            return Entered::default();
+        };
         entry.0 = entry.0.saturating_sub(1);
         if entry.0 > 0 {
             return Entered::default();
         }
-        entering.remove(key).map_or(Entered::default(), |entry| entry.1)
+        entering
+            .remove(key)
+            .map_or(Entered::default(), |entry| entry.1)
     }
 
     /// A member's connection is gone from the room (closed, failed, or refused after the record gave its use a
@@ -2143,12 +2655,27 @@ impl WebSocketRoomObject {
     /// still in the room, that one carries the number on; when one is being accepted, the number waits for it.
     /// Otherwise the room is to tell the record that the session left (`Some`, sent by [`Departure::tell`]). Nothing
     /// in here waits: what it looked at cannot change before it is done.
-    fn departure(&self, room: &RoomInner, tag: &str, session: &str, seen: Entered) -> Option<Departure> {
+    fn departure(
+        &self,
+        room: &RoomInner,
+        tag: &str,
+        session: &str,
+        seen: Entered,
+    ) -> Option<Departure> {
         let mut remaining = Vec::new();
         let mut highest = seen;
-        for ws in self.state.get_websockets_with_tag(&format!("{TAG_USER}{tag}")) {
-            let Some(kept) = self.kept_of(&ws) else { continue };
-            if let Some(member) = kept.member.as_ref().filter(|member| member.session == session) {
+        for ws in self
+            .state
+            .get_websockets_with_tag(&format!("{TAG_USER}{tag}"))
+        {
+            let Some(kept) = self.kept_of(&ws) else {
+                continue;
+            };
+            if let Some(member) = kept
+                .member
+                .as_ref()
+                .filter(|member| member.session == session)
+            {
                 highest = later(highest, member.seen());
                 remaining.push((ws, kept));
             }
@@ -2156,7 +2683,9 @@ impl WebSocketRoomObject {
         if !remaining.is_empty() {
             for (ws, mut kept) in remaining {
                 // A connection the end of its session closed tells nothing, and is not given a number to tell
-                let open = |member: &&mut KeptMember| member.seen() != highest && !(member.ended && member.entered == 0);
+                let open = |member: &&mut KeptMember| {
+                    member.seen() != highest && !(member.ended && member.entered == 0)
+                };
                 if let Some(member) = Rc::make_mut(&mut kept).member.as_mut().filter(open) {
                     (member.entered, member.lifetime) = (highest.number, highest.lifetime);
                     // A write that fails leaves that connection a lower number to tell, and the record keeps the room
@@ -2169,11 +2698,23 @@ impl WebSocketRoomObject {
             }
             return None;
         }
-        if let Some(entering) = self.entering.borrow_mut().get_mut(&(tag.to_string(), session.to_string())) {
+        if let Some(entering) = self
+            .entering
+            .borrow_mut()
+            .get_mut(&(tag.to_string(), session.to_string()))
+        {
             entering.1 = later(entering.1, seen);
             return None;
         }
-        (seen.number > 0).then(|| Departure { room: RoomRef { route: room.route_id.to_string(), room: room.name.to_string() }, tag: tag.to_string(), session: session.to_string(), upto: seen })
+        (seen.number > 0).then(|| Departure {
+            room: RoomRef {
+                route: room.route_id.to_string(),
+                room: room.name.to_string(),
+            },
+            tag: tag.to_string(),
+            session: session.to_string(),
+            upto: seen,
+        })
     }
 
     /// A notice of a user's record: close the connections it covers, and refuse one of them that arrives late. The
@@ -2183,22 +2724,44 @@ impl WebSocketRoomObject {
         let Some((route_id, room)) = websocket_object_name_parts(&name) else {
             return Response::error("Not Found", 404);
         };
-        let Ok(RoomNotice { user, notice }) = serde_json::from_str::<RoomNotice>(&req.text().await?) else {
+        let Ok(RoomNotice { user, notice }) =
+            serde_json::from_str::<RoomNotice>(&req.text().await?)
+        else {
             return Response::error("Bad Request", 400);
         };
         if notice.room.route != route_id || notice.room.room != room {
             return Response::error("Bad Request", 400);
         }
         #[cfg(feature = "test-faults")]
-        if matches!(self.test_fault().await.as_str(), "lose-notices" | "lose-notices-and-check-every-send") {
+        if matches!(
+            self.test_fault().await.as_str(),
+            "lose-notices" | "lose-notices-and-check-every-send"
+        ) {
             let storage = self.state.storage();
-            let mut lost: Vec<u64> = storage.get::<String>("hermet:test-lost").await.ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+            let mut lost: Vec<u64> = storage
+                .get::<String>("hermet:test-lost")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
             lost.push(runtime::now_ms());
-            storage.put("hermet:test-lost", serde_json::to_string(&lost).unwrap_or_default()).await?;
+            storage
+                .put(
+                    "hermet:test-lost",
+                    serde_json::to_string(&lost).unwrap_or_default(),
+                )
+                .await?;
             return Response::error("test fault: the notice is lost", 500);
         }
         let now = runtime::now_ms();
-        let told = Refusal { user, sessions: notice.sessions, number: notice.number, until_ms: notice.refuse_until_ms, reason: notice.reason };
+        let told = Refusal {
+            user,
+            sessions: notice.sessions,
+            number: notice.number,
+            until_ms: notice.refuse_until_ms,
+            reason: notice.reason,
+        };
         {
             let mut recent = self.recent.borrow_mut();
             recent.retain(|told| told.until_ms >= now);
@@ -2207,7 +2770,13 @@ impl WebSocketRoomObject {
         let mut stored = self.stored_refusals().await?;
         stored.retain(|told| told.until_ms >= now);
         stored.push(told.clone());
-        self.state.storage().put(REFUSALS_KEY, serde_json::to_string(&stored).map_err(|e| Error::RustError(e.to_string()))?).await?;
+        self.state
+            .storage()
+            .put(
+                REFUSALS_KEY,
+                serde_json::to_string(&stored).map_err(|e| Error::RustError(e.to_string()))?,
+            )
+            .await?;
         // The alarm drops the entry once the registrations it covers are past their time
         self.alarm_by(told.until_ms + 1).await?;
         let (code, reason) = match told.reason {
@@ -2215,9 +2784,18 @@ impl WebSocketRoomObject {
             Reason::Removed => (WEBSOCKET_CLOSE_REMOVED, "removed from the room"),
         };
         let mut result = Ok(());
-        for ws in self.state.get_websockets_with_tag(&format!("{TAG_USER}{}", told.user)) {
-            let Some(kept) = self.kept_of(&ws) else { continue };
-            if kept.member.as_ref().is_some_and(|member| told.covers(&member.tag, &member.session, member.number)) {
+        for ws in self
+            .state
+            .get_websockets_with_tag(&format!("{TAG_USER}{}", told.user))
+        {
+            let Some(kept) = self.kept_of(&ws) else {
+                continue;
+            };
+            if kept
+                .member
+                .as_ref()
+                .is_some_and(|member| told.covers(&member.tag, &member.session, member.number))
+            {
                 // Attempt every covered connection even when one of them needs a retry.
                 if let Err(e) = close_member(&self.attachments, &ws, kept, code, reason) {
                     result = Err(e);
@@ -2241,10 +2819,17 @@ impl WebSocketRoomObject {
         let mut next: Option<u64> = None;
         let mut by = |at_ms: u64| next = Some(next.map_or(at_ms, |set| set.min(at_ms)));
         for ws in self.state.get_websockets_with_tag(TAG_MEMBER) {
-            match self.kept_of(&ws).and_then(|kept| kept.member.as_ref().map(|member| member.expires_at(ttl_secs))) {
+            match self.kept_of(&ws).and_then(|kept| {
+                kept.member
+                    .as_ref()
+                    .map(|member| member.expires_at(ttl_secs))
+            }) {
                 Some(expires_ms) if expires_ms > now => by(expires_ms),
                 _ => {
-                    let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has expired"));
+                    let _ = ws.close(
+                        Some(WEBSOCKET_CLOSE_SESSION_ENDED),
+                        Some("the session has expired"),
+                    );
                 }
             }
         }
@@ -2255,7 +2840,14 @@ impl WebSocketRoomObject {
             if stored.is_empty() {
                 self.state.storage().delete(REFUSALS_KEY).await?;
             } else {
-                self.state.storage().put(REFUSALS_KEY, serde_json::to_string(&stored).map_err(|e| Error::RustError(e.to_string()))?).await?;
+                self.state
+                    .storage()
+                    .put(
+                        REFUSALS_KEY,
+                        serde_json::to_string(&stored)
+                            .map_err(|e| Error::RustError(e.to_string()))?,
+                    )
+                    .await?;
                 stored.iter().for_each(|told| by(told.until_ms + 1));
             }
         }
@@ -2273,8 +2865,14 @@ impl WebSocketRoomObject {
         let (route_id, room) = websocket_object_name_parts(&name)?;
         let (members, sessions, route) = self.route.get_or_init(|| {
             let app = (self.app)();
-            let route = routes_of(app.core.websockets).into_iter().find(|e| e.id == route_id);
-            (app.declared_members().into(), app.core.sessions.clone(), route)
+            let route = routes_of(app.core.websockets)
+                .into_iter()
+                .find(|e| e.id == route_id);
+            (
+                app.declared_members().into(),
+                app.core.sessions.clone(),
+                route,
+            )
         });
         match (routes_on(&self.env), route) {
             (true, Some(entry)) => Some((
@@ -2326,10 +2924,15 @@ impl WebSocketRoomObject {
             // Model an attachment written before the room stored key numbers.
             if let Some(id) = fault.strip_prefix("legacy-attachment:") {
                 for ws in self.state.get_websockets() {
-                    let Some(mut kept) = self.kept_of(&ws).filter(|kept| kept.id == id) else { continue };
-                    let Some(member) = Rc::make_mut(&mut kept).member.as_mut() else { continue };
+                    let Some(mut kept) = self.kept_of(&ws).filter(|kept| kept.id == id) else {
+                        continue;
+                    };
+                    let Some(member) = Rc::make_mut(&mut kept).member.as_mut() else {
+                        continue;
+                    };
                     member.key_number = None;
-                    let text = serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
+                    let text = serde_json::to_string(kept.as_ref())
+                        .map_err(|e| Error::RustError(e.to_string()))?;
                     ws.serialize_attachment(text)?;
                     self.attachments.put(&ws, kept);
                     return Response::empty();
@@ -2341,7 +2944,12 @@ impl WebSocketRoomObject {
                 for ws in self.state.get_websockets() {
                     if self.kept_of(&ws).is_some_and(|kept| kept.id == id) {
                         self.fail_next_clear.set(failed_clear.is_some());
-                        let result = self.websocket_error(ws.clone(), Error::RustError("test connection error".into())).await;
+                        let result = self
+                            .websocket_error(
+                                ws.clone(),
+                                Error::RustError("test connection error".into()),
+                            )
+                            .await;
                         if failed_clear.is_some() {
                             if result.is_ok() || self.kept_of(&ws).is_none() {
                                 return Response::error("Expected an unclaimed departure", 500);
@@ -2365,7 +2973,15 @@ impl WebSocketRoomObject {
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-checks") {
-            return Response::ok(self.state.storage().get::<String>("hermet:test-checks").await.ok().flatten().unwrap_or_else(|| "[]".to_string()));
+            return Response::ok(
+                self.state
+                    .storage()
+                    .get::<String>("hermet:test-checks")
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "[]".to_string()),
+            );
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-deserializations") {
@@ -2377,7 +2993,15 @@ impl WebSocketRoomObject {
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-lost") {
-            return Response::ok(self.state.storage().get::<String>("hermet:test-lost").await.ok().flatten().unwrap_or_else(|| "[]".to_string()));
+            return Response::ok(
+                self.state
+                    .storage()
+                    .get::<String>("hermet:test-lost")
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "[]".to_string()),
+            );
         }
         let Some((room, route)) = self.room() else {
             return Response::error("Service Unavailable", 503);
@@ -2390,15 +3014,28 @@ impl WebSocketRoomObject {
                     return Response::error("Bad Request", 400);
                 }
                 // Distinguish a malformed payload in this protocol from a pre-header room's 400.
-                let Some(kept) = decode_connection(req.headers().get(CONNECTION_HEADER)?.as_deref(), &url) else {
+                let Some(kept) =
+                    decode_connection(req.headers().get(CONNECTION_HEADER)?.as_deref(), &url)
+                else {
                     return Response::error("Invalid connection metadata", 422);
                 };
                 let Ok(mut read) = serde_json::from_str::<Kept>(&kept) else {
                     return Response::error("Invalid connection metadata", 422);
                 };
                 if let Some(code) = room.refused(&read) {
-                    let status = refusal_status(code, &read, || runtime::newest_cookie_key(&room.env).ok().map(|(number, _)| number));
-                    return Response::error(if status == 503 { "Service Unavailable" } else { "Access changed" }, status);
+                    let status = refusal_status(code, &read, || {
+                        runtime::newest_cookie_key(&room.env)
+                            .ok()
+                            .map(|(number, _)| number)
+                    });
+                    return Response::error(
+                        if status == 503 {
+                            "Service Unavailable"
+                        } else {
+                            "Access changed"
+                        },
+                        status,
+                    );
                 }
                 let full = || route.limits().full(|| self.state.get_websockets().len());
                 if full() {
@@ -2419,11 +3056,18 @@ impl WebSocketRoomObject {
                             // Another connection may have filled the room during the record check.
                             // Use the usual departure path to release this admission.
                             if full() {
-                                return Ok(Err((Response::error("Too Many Requests", 429)?, entered)));
+                                return Ok(Err((
+                                    Response::error("Too Many Requests", 429)?,
+                                    entered,
+                                )));
                             }
-                            self.state.accept_websocket_with_tags(&pair.server, &[TAG_MEMBER, &format!("{TAG_USER}{}", member.tag)]);
+                            self.state.accept_websocket_with_tags(
+                                &pair.server,
+                                &[TAG_MEMBER, &format!("{TAG_USER}{}", member.tag)],
+                            );
                             let entered = later(entered, self.take_entering_number(&key));
-                            pair.server.serialize_attachment(with_entered(&kept, entered))?;
+                            pair.server
+                                .serialize_attachment(with_entered(&kept, entered))?;
                             Ok::<_, Error>(Ok(entered))
                         }
                         .await;
@@ -2431,13 +3075,20 @@ impl WebSocketRoomObject {
                         match accepted {
                             Ok(Ok(entered)) => Some(entered),
                             Ok(Err((refused, entered))) => {
-                                if let Some(departure) = self.departure(&room, &member.tag, &member.session, later(entered, waiting)) {
+                                if let Some(departure) = self.departure(
+                                    &room,
+                                    &member.tag,
+                                    &member.session,
+                                    later(entered, waiting),
+                                ) {
                                     departure.tell(&self.env).await;
                                 }
                                 return Ok(refused);
                             }
                             Err(e) => {
-                                if let Some(departure) = self.departure(&room, &member.tag, &member.session, waiting) {
+                                if let Some(departure) =
+                                    self.departure(&room, &member.tag, &member.session, waiting)
+                                {
                                     departure.tell(&self.env).await;
                                 }
                                 return Err(e);
@@ -2445,7 +3096,8 @@ impl WebSocketRoomObject {
                         }
                     }
                     None => {
-                        self.state.accept_websocket_with_tags(&pair.server, &[TAG_GUEST]);
+                        self.state
+                            .accept_websocket_with_tags(&pair.server, &[TAG_GUEST]);
                         pair.server.serialize_attachment(kept)?;
                         None
                     }
@@ -2459,7 +3111,9 @@ impl WebSocketRoomObject {
                 self.attachments.put(&pair.server, kept.clone());
                 if let Err(e) = route.opened(room.clone(), pair.server.clone(), kept).await {
                     console_error!("WebSocket route {:?}, room {:?}: the callback for an opened connection failed: {e}", room.route_id, &*room.name);
-                    let _ = pair.server.close(Some(1011), Some("the room could not open the connection"));
+                    let _ = pair
+                        .server
+                        .close(Some(1011), Some("the room could not open the connection"));
                 }
                 Response::from_websocket(pair.client)
             }
@@ -2483,7 +3137,11 @@ impl WebSocketRoomObject {
         }
     }
 
-    pub async fn websocket_message(&self, ws: WebSocket, message: WebSocketIncomingMessage) -> Result<()> {
+    pub async fn websocket_message(
+        &self,
+        ws: WebSocket,
+        message: WebSocketIncomingMessage,
+    ) -> Result<()> {
         let Some((room, route)) = self.room() else {
             return Ok(());
         };
@@ -2511,7 +3169,10 @@ impl WebSocketRoomObject {
         };
         // A member whose session has expired is a member no longer: the message reaches no callback
         if kept.expired(runtime::now_ms(), room.ttl_secs()) {
-            let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has expired"));
+            let _ = ws.close(
+                Some(WEBSOCKET_CLOSE_SESSION_ENDED),
+                Some("the session has expired"),
+            );
             return Ok(());
         }
         // Update synchronously before any session read or callback can yield.
@@ -2521,7 +3182,8 @@ impl WebSocketRoomObject {
                 let _ = ws.close(Some(1008), Some("message limit reached"));
                 return Ok(());
             }
-            let text = serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
+            let text = serde_json::to_string(kept.as_ref())
+                .map_err(|e| Error::RustError(e.to_string()))?;
             ws.serialize_attachment(text)?;
             self.attachments.put(&ws, kept.clone());
         }
@@ -2551,7 +3213,11 @@ impl WebSocketRoomObject {
         match route.message(room.clone(), ws.clone(), kept, text) {
             Ok(called) => {
                 if let Err(e) = called.await {
-                    console_error!("WebSocket route {:?}, room {:?}: the callback for a message failed: {e}", room.route_id, &*room.name);
+                    console_error!(
+                        "WebSocket route {:?}, room {:?}: the callback for a message failed: {e}",
+                        room.route_id,
+                        &*room.name
+                    );
                 }
             }
             Err(why) => close(why),
@@ -2559,10 +3225,20 @@ impl WebSocketRoomObject {
         Ok(())
     }
 
-    pub async fn websocket_close(&self, ws: WebSocket, code: usize, reason: String, _was_clean: bool) -> Result<()> {
+    pub async fn websocket_close(
+        &self,
+        ws: WebSocket,
+        code: usize,
+        reason: String,
+        _was_clean: bool,
+    ) -> Result<()> {
         let kept = self.take_closed(&ws);
         // 1005 (no status) and 1006 cannot be sent in a Close frame
-        let code = if (1000..=4999).contains(&code) && code != 1005 && code != 1006 { code as u16 } else { 1000 };
+        let code = if (1000..=4999).contains(&code) && code != 1005 && code != 1006 {
+            code as u16
+        } else {
+            1000
+        };
         let _ = ws.close(Some(code), Some(reason));
         self.closed(kept?).await
     }
@@ -2571,8 +3247,13 @@ impl WebSocketRoomObject {
     /// site's callback runs, and then the record is told. A use the record carries out between the decision and the
     /// telling is numbered above what the room tells, and keeps the room in the record's list (`Record::leave`).
     async fn closed(&self, kept: Option<Rc<Kept>>) -> Result<()> {
-        let departure = match (self.room(), kept.as_deref().and_then(|kept| kept.member.as_ref())) {
-            (Some((room, _)), Some(member)) if now_before(member, room.ttl_secs()) => self.departure(&room, &member.tag, &member.session, member.seen()),
+        let departure = match (
+            self.room(),
+            kept.as_deref().and_then(|kept| kept.member.as_ref()),
+        ) {
+            (Some((room, _)), Some(member)) if now_before(member, room.ttl_secs()) => {
+                self.departure(&room, &member.tag, &member.session, member.seen())
+            }
             _ => None,
         };
         let result = self.notify_closed(kept).await;
@@ -2586,7 +3267,9 @@ impl WebSocketRoomObject {
     // wait so a following close cannot report the same departure a second time.
     // If clearing fails, propagate the error. A later close can still claim the departure.
     fn take_closed(&self, ws: &WebSocket) -> Result<Option<Rc<Kept>>> {
-        let Some(kept) = self.kept_of(ws) else { return Ok(None) };
+        let Some(kept) = self.kept_of(ws) else {
+            return Ok(None);
+        };
         #[cfg(feature = "test-faults")]
         if self.fail_next_clear.replace(false) {
             return Err(Error::RustError("test attachment clear failure".into()));
@@ -2603,13 +3286,20 @@ impl WebSocketRoomObject {
         // Cleanup belongs to the connection that opened. take_closed already claimed its
         // departure exactly once, and ClosedConnection has no reply method.
         if let Err(e) = route.closed(room.clone(), kept).await {
-            console_error!("WebSocket route {:?}, room {:?}: the callback for a closed connection failed: {e}", room.route_id, &*room.name);
+            console_error!(
+                "WebSocket route {:?}, room {:?}: the callback for a closed connection failed: {e}",
+                room.route_id,
+                &*room.name
+            );
         }
         Ok(())
     }
 
     pub async fn websocket_error(&self, ws: WebSocket, error: Error) -> Result<()> {
-        console_warn!("WebSocket room {:?}: a connection failed: {error}", self.state.id().name().unwrap_or_default());
+        console_warn!(
+            "WebSocket room {:?}: a connection failed: {error}",
+            self.state.id().name().unwrap_or_default()
+        );
         self.closed(self.take_closed(&ws)?).await
     }
 }
@@ -2670,25 +3360,45 @@ macro_rules! websocket_classes {
 
             impl ::worker::DurableObject for HermetWebSocketRoom {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
-                    Self($crate::WebSocketRoomObject::new(state, env, hermet_websocket_app::app))
+                    Self($crate::WebSocketRoomObject::new(
+                        state,
+                        env,
+                        hermet_websocket_app::app,
+                    ))
                 }
-                async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
+                async fn fetch(
+                    &self,
+                    req: ::worker::Request,
+                ) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
                 }
-                async fn websocket_message(&self, ws: ::worker::WebSocket, message: ::worker::WebSocketIncomingMessage) -> ::worker::Result<()> {
+                async fn websocket_message(
+                    &self,
+                    ws: ::worker::WebSocket,
+                    message: ::worker::WebSocketIncomingMessage,
+                ) -> ::worker::Result<()> {
                     self.0.websocket_message(ws, message).await
                 }
-                async fn websocket_close(&self, ws: ::worker::WebSocket, code: usize, reason: String, was_clean: bool) -> ::worker::Result<()> {
+                async fn websocket_close(
+                    &self,
+                    ws: ::worker::WebSocket,
+                    code: usize,
+                    reason: String,
+                    was_clean: bool,
+                ) -> ::worker::Result<()> {
                     self.0.websocket_close(ws, code, reason, was_clean).await
                 }
-                async fn websocket_error(&self, ws: ::worker::WebSocket, error: ::worker::Error) -> ::worker::Result<()> {
+                async fn websocket_error(
+                    &self,
+                    ws: ::worker::WebSocket,
+                    error: ::worker::Error,
+                ) -> ::worker::Result<()> {
                     self.0.websocket_error(ws, error).await
                 }
                 async fn alarm(&self) -> ::worker::Result<::worker::Response> {
                     self.0.alarm().await
                 }
             }
-
         }
 
         // The record: with the rooms, and alone in a mode that has `Worker::revocation_record` and no WebSocket
@@ -2705,9 +3415,16 @@ macro_rules! websocket_classes {
             impl ::worker::DurableObject for HermetWebSocketRegistry {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
                     // The record is given the manifest for the name of the session store, which it writes
-                    Self($crate::WebSocketRegistryObject::new(state, env, hermet_websocket_app::app))
+                    Self($crate::WebSocketRegistryObject::new(
+                        state,
+                        env,
+                        hermet_websocket_app::app,
+                    ))
                 }
-                async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
+                async fn fetch(
+                    &self,
+                    req: ::worker::Request,
+                ) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
                 }
                 async fn alarm(&self) -> ::worker::Result<::worker::Response> {
@@ -2728,7 +3445,10 @@ mod tests {
         let url = url::Url::parse(&format!("{ROOM_ORIGIN}/connect")).unwrap();
         let header = encode_connection(json);
         assert!(header.is_ascii() && !header.contains(' '));
-        assert_eq!(decode_connection(Some(&header), &url).as_deref(), Some(json));
+        assert_eq!(
+            decode_connection(Some(&header), &url).as_deref(),
+            Some(json)
+        );
         assert!(decode_connection(None, &url).is_none());
         let legacy = url::Url::parse_with_params(url.as_str(), [("kept", json)]).unwrap();
         assert_eq!(decode_connection(None, &legacy).as_deref(), Some(json));
@@ -2740,27 +3460,55 @@ mod tests {
     fn an_older_room_postpones_the_handshake_for_a_newer_key() {
         let mut kept = test_member("c", "s", "t", 1, 100, 2);
         kept.member.as_mut().unwrap().key_number = Some(2);
-        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(1)), 503);
-        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || None), 503);
-        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(3)), 401);
-        assert_eq!(refusal_status(WEBSOCKET_CLOSE_REMOVED, &kept, || panic!()), 403);
+        assert_eq!(
+            refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(1)),
+            503
+        );
+        assert_eq!(
+            refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || None),
+            503
+        );
+        assert_eq!(
+            refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || Some(3)),
+            401
+        );
+        assert_eq!(
+            refusal_status(WEBSOCKET_CLOSE_REMOVED, &kept, || panic!()),
+            403
+        );
         kept.member.as_mut().unwrap().key_number = None;
-        assert_eq!(refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || panic!()), 401);
+        assert_eq!(
+            refusal_status(WEBSOCKET_CLOSE_SESSION_ENDED, &kept, || panic!()),
+            401
+        );
     }
 
     #[test]
     fn existing_connections_follow_the_current_route_and_key_set() {
         let paid = Member::new("paid");
         let staff = Member::new("staff");
-        let guest = Kept { messages: None, id: "g".into(), params: Vec::new(), member: None };
+        let guest = Kept {
+            messages: None,
+            id: "g".into(),
+            params: Vec::new(),
+            member: None,
+        };
         let mut kept = test_member("c", "s", "t", 1, 100, 2);
-        let check = |who: &Kept, only: Option<&[Member]>| refused_connection(who, &[paid, staff], only, |n| n == 1);
+        let check = |who: &Kept, only: Option<&[Member]>| {
+            refused_connection(who, &[paid, staff], only, |n| n == 1)
+        };
         assert_eq!(check(&guest, None), None);
         assert_eq!(check(&guest, Some(&[paid])), Some(WEBSOCKET_CLOSE_REMOVED));
         assert_eq!(check(&kept, Some(&[paid])), None);
         assert_eq!(check(&kept, Some(&[staff])), Some(WEBSOCKET_CLOSE_REMOVED));
-        assert_eq!(refused_connection(&kept, &[staff], None, |_| true), Some(WEBSOCKET_CLOSE_REMOVED));
-        assert_eq!(refused_connection(&kept, &[paid], None, |_| false), Some(WEBSOCKET_CLOSE_SESSION_ENDED));
+        assert_eq!(
+            refused_connection(&kept, &[staff], None, |_| true),
+            Some(WEBSOCKET_CLOSE_REMOVED)
+        );
+        assert_eq!(
+            refused_connection(&kept, &[paid], None, |_| false),
+            Some(WEBSOCKET_CLOSE_SESSION_ENDED)
+        );
         kept.member.as_mut().unwrap().key_number = None;
         assert_eq!(check(&kept, None), Some(WEBSOCKET_CLOSE_SESSION_ENDED));
     }
@@ -2771,9 +3519,28 @@ mod tests {
             messages: None,
             id: "c".into(),
             params: Vec::new(),
-            member: Some(KeptMember { key_number: None, user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms, checked_ms, ended: false, number: 1, deadline_ms: 0, entered: 0, lifetime: 0 }),
+            member: Some(KeptMember {
+                key_number: None,
+                user: "u".into(),
+                tag: "t".into(),
+                member: "paid".into(),
+                session: "s".into(),
+                created_ms: 5,
+                expires_ms,
+                checked_ms,
+                ended: false,
+                number: 1,
+                deadline_ms: 0,
+                entered: 0,
+                lifetime: 0,
+            }),
         };
-        let guest = Kept { messages: None, id: "g".into(), params: Vec::new(), member: None };
+        let guest = Kept {
+            messages: None,
+            id: "g".into(),
+            params: Vec::new(),
+            member: None,
+        };
         let now = 1_000_000;
         let since = room_check::checked_since(now);
         // A guest's connection has no session to confirm
@@ -2803,14 +3570,18 @@ mod tests {
     #[test]
     fn room_capacity_and_message_windows() {
         assert!(!RoomLimits::default().full(|| panic!("unlimited")));
-        let limits = RoomLimits { connections: Some(2), messages: None };
+        let limits = RoomLimits {
+            connections: Some(2),
+            messages: None,
+        };
         assert!(!limits.full(|| 1));
         assert!(limits.full(|| 2));
         assert!(limits.full(|| 3));
         let mut socket: Kept = serde_json::from_str(r#"{"id":"one","params":[]}"#).unwrap();
         let mut other = socket.clone();
         assert!(socket.take_message(2, crate::Per::Minute, 58));
-        let mut resumed: Kept = serde_json::from_str(&serde_json::to_string(&socket).unwrap()).unwrap();
+        let mut resumed: Kept =
+            serde_json::from_str(&serde_json::to_string(&socket).unwrap()).unwrap();
         assert!(resumed.take_message(2, crate::Per::Minute, 59));
         assert!(!resumed.take_message(2, crate::Per::Minute, 59));
         assert!(other.take_message(2, crate::Per::Minute, 59));
@@ -2824,7 +3595,21 @@ mod tests {
             messages: None,
             id: "c".into(),
             params: vec![("room".into(), "a".into())],
-            member: Some(KeptMember { key_number: None, user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8, entered: 0, lifetime: 0 }),
+            member: Some(KeptMember {
+                key_number: None,
+                user: "u".into(),
+                tag: "t".into(),
+                member: "paid".into(),
+                session: "s".into(),
+                created_ms: 5,
+                expires_ms: 9,
+                checked_ms: 7,
+                ended: false,
+                number: 1,
+                deadline_ms: 8,
+                entered: 0,
+                lifetime: 0,
+            }),
         };
         // The Gate sends this to the room at the handshake, and the room attaches it to the socket, where it stays
         // across a change of code: its form is fixed like the messages' (the rule is at `Ask` in members.rs)
@@ -2833,23 +3618,48 @@ mod tests {
         let read: Kept = serde_json::from_str(text).unwrap();
         assert_eq!(serde_json::to_string(&read).unwrap(), text);
         let member = read.member.unwrap();
-        assert_eq!((member.created_ms, member.expires_ms, member.checked_ms), (5, 9, 7));
+        assert_eq!(
+            (member.created_ms, member.expires_ms, member.checked_ms),
+            (5, 9, 7)
+        );
         // A connection without a session, and one the room's own check has ended
-        let guest = Kept { messages: None, id: "c".into(), params: Vec::new(), member: None };
-        assert_eq!(serde_json::to_string(&guest).unwrap(), r#"{"id":"c","params":[]}"#);
-        assert!(serde_json::from_str::<Kept>(r#"{"id":"c","params":[]}"#).unwrap().member.is_none());
+        let guest = Kept {
+            messages: None,
+            id: "c".into(),
+            params: Vec::new(),
+            member: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&guest).unwrap(),
+            r#"{"id":"c","params":[]}"#
+        );
+        assert!(serde_json::from_str::<Kept>(r#"{"id":"c","params":[]}"#)
+            .unwrap()
+            .member
+            .is_none());
         // The attachment saved before a notice or marker check starts a close.
         let mut numbered = kept.clone();
-        (numbered.member.as_mut().unwrap().entered, numbered.member.as_mut().unwrap().lifetime) = (12, 5);
+        (
+            numbered.member.as_mut().unwrap().entered,
+            numbered.member.as_mut().unwrap().lifetime,
+        ) = (12, 5);
         let numbered = Rc::new(numbered);
         // A user taken out of the room keeps the number of the use; the end of the session drops it
-        assert!(ended_attachment(numbered.clone(), false).unwrap().contains(r#""entered":12,"lifetime":5"#));
+        assert!(ended_attachment(numbered.clone(), false)
+            .unwrap()
+            .contains(r#""entered":12,"lifetime":5"#));
         let dropped = ended_attachment(numbered, true).unwrap();
         assert!(!dropped.contains("entered") && !dropped.contains("lifetime"));
         let ended = ended_attachment(Rc::new(kept), true).unwrap();
         let text = r#"{"id":"c","params":[["room","a"]],"member":{"user":"u","tag":"t","member":"paid","session":"s","created_ms":5,"expires_ms":9,"checked_ms":7,"ended":true,"number":1,"deadline_ms":8}}"#;
         assert_eq!(ended, text);
-        assert!(serde_json::from_str::<Kept>(text).unwrap().member.unwrap().ended);
+        assert!(
+            serde_json::from_str::<Kept>(text)
+                .unwrap()
+                .member
+                .unwrap()
+                .ended
+        );
         // An attachment without the creation time predates the room's checks. It cannot
         // establish when the current TTL ends, so its permission has expired.
         let old = r#"{"id":"c","params":[],"member":{"user":"u","tag":"t","member":"paid","session":"s","expires_ms":9,"number":1,"deadline_ms":8}}"#;
@@ -2858,20 +3668,39 @@ mod tests {
         assert_eq!(member.expires_at(3600), 0);
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
+    static GENERATED: crate::Generated = crate::Generated {
+        head: "",
+        csp: "default-src 'none'",
+        form_redirects: &[],
+        fixed_files: &[],
+        public_origin: None,
+        page_scripts: &[],
+        files: &[],
+        html_key: "",
+        websocket_classes: None,
+        page_styles: &[],
+        lazy_head: None,
+    };
 
     /// A route is registered with the macro: the value for `App::websocket`, and what the build reads.
     #[test]
     fn a_registration_and_what_the_build_reads() {
         const CHAT: WebSocketRoute<String, String, String> = WebSocketRoute::new("chat");
-        let at = crate::websocket_route!(CHAT, "/rooms/{room}/ws", |_ctx| async { Ok(Room::named("lobby")) });
-        assert_eq!((at.route.id(), at.pattern.source()), ("chat", "/rooms/{room}/ws".to_string()));
+        let at = crate::websocket_route!(CHAT, "/rooms/{room}/ws", |_ctx| async {
+            Ok(Room::named("lobby"))
+        });
+        assert_eq!(
+            (at.route.id(), at.pattern.source()),
+            ("chat", "/rooms/{room}/ws".to_string())
+        );
         // The entry the macro leaves in the Wasm: the length of the ID, then the ID
         const ENTRY: [u8; 5] = __websocket_route_entry("chat");
         assert_eq!(&ENTRY, b"\x04chat");
         assert_eq!(__websocket_route_entry::<65>(&"a".repeat(64))[0], 64);
         // The macro writes the section under the name the build reads it by
-        assert!(include_str!("websocket.rs").contains(&format!("#[unsafe(link_section = \"{WEBSOCKET_ROUTES_SECTION}\")]")));
+        assert!(include_str!("websocket.rs").contains(&format!(
+            "#[unsafe(link_section = \"{WEBSOCKET_ROUTES_SECTION}\")]"
+        )));
     }
 
     /// A route and something that answers GET with the route's shape: the manifest stops, whichever is registered
@@ -2892,16 +3721,49 @@ mod tests {
             App::new(&GENERATED)
         }
         // What `hermet build` compares the site's routes with (#88): the GETs that are not pages
-        assert_eq!(app().websocket(route("/live/{room}/ws")).api(crate::Api::get(crate::shared("/feed.txt"), text).cache(crate::Cache::Ttl(60))).endpoints(), "GET:/feed.txt GET:/live/{room}/ws");
+        assert_eq!(
+            app()
+                .websocket(route("/live/{room}/ws"))
+                .api(crate::Api::get(crate::shared("/feed.txt"), text).cache(crate::Cache::Ttl(60)))
+                .endpoints(),
+            "GET:/feed.txt GET:/live/{room}/ws"
+        );
         let stopped = |build: fn() -> App| {
-            let why = std::panic::catch_unwind(build).err().expect("the manifest was built");
+            let why = std::panic::catch_unwind(build)
+                .err()
+                .expect("the manifest was built");
             why.downcast_ref::<String>().cloned().unwrap()
         };
         let builds: [(fn() -> App, fn() -> App, &str, &str); 2] = [
-            (|| app().api(crate::Api::get("/live/ws", api)).websocket(route("/live/ws")), || app().websocket(route("/live/ws")).api(crate::Api::get("/live/ws", api)), "GET API", "/live/ws"),
             (
-                || app().api(crate::Api::get(crate::shared("/rooms/{name}/ws"), text).cache(crate::Cache::Ttl(60))).websocket(route("/rooms/{room}/ws")),
-                || app().websocket(route("/rooms/{room}/ws")).api(crate::Api::get(crate::shared("/rooms/{name}/ws"), text).cache(crate::Cache::Ttl(60))),
+                || {
+                    app()
+                        .api(crate::Api::get("/live/ws", api))
+                        .websocket(route("/live/ws"))
+                },
+                || {
+                    app()
+                        .websocket(route("/live/ws"))
+                        .api(crate::Api::get("/live/ws", api))
+                },
+                "GET API",
+                "/live/ws",
+            ),
+            (
+                || {
+                    app()
+                        .api(
+                            crate::Api::get(crate::shared("/rooms/{name}/ws"), text)
+                                .cache(crate::Cache::Ttl(60)),
+                        )
+                        .websocket(route("/rooms/{room}/ws"))
+                },
+                || {
+                    app().websocket(route("/rooms/{room}/ws")).api(
+                        crate::Api::get(crate::shared("/rooms/{name}/ws"), text)
+                            .cache(crate::Cache::Ttl(60)),
+                    )
+                },
                 "GET API",
                 "/rooms/{name}/ws",
             ),
@@ -2912,10 +3774,17 @@ mod tests {
             assert_eq!(stopped(route_first), format!("{kind} path {path} has the same shape as the WebSocket route {route_path}, declared earlier (one of the two would never be selected)"));
         }
         // Another shape: both are in the manifest, in either order
-        let _ = app().websocket(route("/rooms/{room}/ws")).api(crate::Api::get("/rooms/list/ws", api));
-        let _ = app().api(crate::Api::get("/rooms/list/ws", api)).websocket(route("/rooms/{room}/ws"));
+        let _ = app()
+            .websocket(route("/rooms/{room}/ws"))
+            .api(crate::Api::get("/rooms/list/ws", api));
+        let _ = app()
+            .api(crate::Api::get("/rooms/list/ws", api))
+            .websocket(route("/rooms/{room}/ws"));
         // The same ID twice in one manifest
-        assert!(stopped(|| app().websocket(route("/a/ws")).websocket(route("/b/ws"))).contains("the WebSocket route ID \"same\" is registered twice"));
+        assert!(
+            stopped(|| app().websocket(route("/a/ws")).websocket(route("/b/ws")))
+                .contains("the WebSocket route ID \"same\" is registered twice")
+        );
 
         // Two routes with one shape and IDs of their own: they match the same paths, so one would never be selected.
         // In either order
@@ -2936,7 +3805,9 @@ mod tests {
             "WebSocket route path /rooms/{room}/ws has the same shape as the WebSocket route /rooms/{name}/ws, declared earlier (one of the two would never be selected)"
         );
         // Another shape: both are routes of the manifest
-        let _ = app().websocket(chat("/rooms/{room}/ws")).websocket(notice("/rooms/{room}/notices/ws"));
+        let _ = app()
+            .websocket(chat("/rooms/{room}/ws"))
+            .websocket(notice("/rooms/{room}/notices/ws"));
     }
 
     /// A handler names a room of a route of its own manifest. A route that another manifest registered on the same
@@ -2949,8 +3820,16 @@ mod tests {
         const ONLY_IN_A: WebSocketRoute<String, String, String> = WebSocketRoute::new("only-in-a");
         const ONLY_IN_B: WebSocketRoute<String, String, String> = WebSocketRoute::new("only-in-b");
         const OTHER_TYPES: WebSocketRoute<String, u8, String> = WebSocketRoute::new("only-in-a");
-        let a = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_A, "/a/ws", |_ctx| async { Ok(Room::named("lobby")) }));
-        let b = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_B, "/b/ws", |_ctx| async { Ok(Room::named("lobby")) }));
+        let a = App::new(&GENERATED).websocket(crate::websocket_route!(
+            ONLY_IN_A,
+            "/a/ws",
+            |_ctx| async { Ok(Room::named("lobby")) }
+        ));
+        let b = App::new(&GENERATED).websocket(crate::websocket_route!(
+            ONLY_IN_B,
+            "/b/ws",
+            |_ctx| async { Ok(Room::named("lobby")) }
+        ));
         let none = App::new(&GENERATED);
         let env = || worker::wasm_bindgen::JsValue::NULL.unchecked_into::<Env>();
         let operation = OperationId::parse("01940000-0000-7000-8000-000000000000").unwrap();
@@ -2958,8 +3837,14 @@ mod tests {
 
         for own in [b.core.websockets, none.core.websockets] {
             let call = room_call_with(env(), own, ONLY_IN_A, "lobby");
-            assert!(matches!(call.send(&"hello".to_string()).now_or_never(), Some(Err(WebSocketSendError::NotRegistered))));
-            assert!(matches!(call.disconnect_member(&user, &operation).now_or_never(), Some(Err(DisconnectError::NotRegistered))));
+            assert!(matches!(
+                call.send(&"hello".to_string()).now_or_never(),
+                Some(Err(WebSocketSendError::NotRegistered))
+            ));
+            assert!(matches!(
+                call.disconnect_member(&user, &operation).now_or_never(),
+                Some(Err(DisconnectError::NotRegistered))
+            ));
         }
         // Each manifest's own route is registered for it, and A's is not B's
         assert!(room_call_with(env(), a.core.websockets, ONLY_IN_A, "lobby").registered);
@@ -2967,7 +3852,10 @@ mod tests {
         assert!(!room_call_with(env(), a.core.websockets, ONLY_IN_B, "lobby").registered);
         // A constant with the route's ID and other types is not the route
         let call = room_call_with(env(), a.core.websockets, OTHER_TYPES, "lobby");
-        assert!(matches!(call.send(&1).now_or_never(), Some(Err(WebSocketSendError::NotRegistered))));
+        assert!(matches!(
+            call.send(&1).now_or_never(),
+            Some(Err(WebSocketSendError::NotRegistered))
+        ));
     }
 
     /// The routes are on with the one word `hermet-config` writes for `WebSockets::Enabled`, and with nothing else:
@@ -2975,7 +3863,15 @@ mod tests {
     #[test]
     fn the_state_a_mode_wrote() {
         assert!(websocket_state_on(Some("enabled")));
-        for other in [None, Some("disabled-keep-data"), Some("delete-data"), Some(""), Some("Enabled"), Some("enabled "), Some("1")] {
+        for other in [
+            None,
+            Some("disabled-keep-data"),
+            Some("delete-data"),
+            Some(""),
+            Some("Enabled"),
+            Some("enabled "),
+            Some("1"),
+        ] {
             assert!(!websocket_state_on(other), "{other:?}");
         }
     }
@@ -2985,7 +3881,20 @@ mod tests {
         for ok in ["a", "rooms", "chat-2", "a_b", "z9", &"a".repeat(64)] {
             assert!(websocket_route_id_ok(ok), "{ok}");
         }
-        for bad in ["", "Rooms", "9a", "_a", "-a", "a b", "a:b", "a/b", "a.b", "部屋", "aé", &"a".repeat(65)] {
+        for bad in [
+            "",
+            "Rooms",
+            "9a",
+            "_a",
+            "-a",
+            "a b",
+            "a:b",
+            "a/b",
+            "a.b",
+            "部屋",
+            "aé",
+            &"a".repeat(65),
+        ] {
             assert!(!websocket_route_id_ok(bad), "{bad}");
         }
         // Usable where a constant is declared
@@ -2994,19 +3903,34 @@ mod tests {
 
     #[test]
     fn object_names() {
-        assert_eq!(websocket_object_name("rooms", "a:bc").unwrap(), "v1:5:rooms:4:a:bc");
+        assert_eq!(
+            websocket_object_name("rooms", "a:bc").unwrap(),
+            "v1:5:rooms:4:a:bc"
+        );
         assert_eq!(websocket_object_name("rooms", "").unwrap(), "v1:5:rooms:0:");
         // Bytes, not characters
-        assert_eq!(websocket_object_name("rooms", "部屋").unwrap(), "v1:5:rooms:6:部屋");
+        assert_eq!(
+            websocket_object_name("rooms", "部屋").unwrap(),
+            "v1:5:rooms:6:部屋"
+        );
         // Pairs that would meet without the lengths
-        assert_ne!(websocket_object_name("a", "b:1:c").unwrap(), websocket_object_name("a-b", "c").unwrap());
-        assert_ne!(websocket_object_name("a", "1:b").unwrap(), websocket_object_name("a", "b").unwrap());
+        assert_ne!(
+            websocket_object_name("a", "b:1:c").unwrap(),
+            websocket_object_name("a-b", "c").unwrap()
+        );
+        assert_ne!(
+            websocket_object_name("a", "1:b").unwrap(),
+            websocket_object_name("a", "b").unwrap()
+        );
 
         let longest = websocket_object_name(&"a".repeat(64), &"x".repeat(512)).unwrap();
         assert_eq!(longest.len(), 587);
         assert_eq!(
             websocket_object_name("rooms", &"x".repeat(513)),
-            Err(RoomNameTooLong { actual_bytes: 513, max_bytes: 512 })
+            Err(RoomNameTooLong {
+                actual_bytes: 513,
+                max_bytes: 512
+            })
         );
         // 171 characters of 3 bytes are 513 bytes
         assert!(websocket_object_name("rooms", &"あ".repeat(170)).is_ok());
@@ -3015,20 +3939,49 @@ mod tests {
 
     #[test]
     fn object_names_read_back() {
-        for (route, room) in [("rooms", "a:bc"), ("rooms", ""), ("rooms", "部屋"), ("a", "b:1:c"), ("a-b", "c"), ("a", "1:b"), ("z_9", "v1:1:a:1:b")] {
+        for (route, room) in [
+            ("rooms", "a:bc"),
+            ("rooms", ""),
+            ("rooms", "部屋"),
+            ("a", "b:1:c"),
+            ("a-b", "c"),
+            ("a", "1:b"),
+            ("z_9", "v1:1:a:1:b"),
+        ] {
             let name = websocket_object_name(route, room).unwrap();
-            assert_eq!(websocket_object_name_parts(&name), Some((route, room)), "{name}");
+            assert_eq!(
+                websocket_object_name_parts(&name),
+                Some((route, room)),
+                "{name}"
+            );
         }
         let longest = websocket_object_name(&"a".repeat(64), &"x".repeat(512)).unwrap();
         assert!(websocket_object_name_parts(&longest).is_some());
         for bad in [
-            "", "v1:", "v2:5:rooms:1:a", "v1:5:rooms", "v1:5:rooms:", "v1:5:rooms:1:", "v1:5:rooms:1:ab", "v1:05:rooms:1:a", "v1:5:rooms:01:a", "v1:5:Rooms:1:a",
-            "v1:0::1:a", "v1:4:rooms:1:a", "v1:5:rooms:2:部", "v1:-1:rooms:1:a", "v1:5:rooms:+1:a", "room",
+            "",
+            "v1:",
+            "v2:5:rooms:1:a",
+            "v1:5:rooms",
+            "v1:5:rooms:",
+            "v1:5:rooms:1:",
+            "v1:5:rooms:1:ab",
+            "v1:05:rooms:1:a",
+            "v1:5:rooms:01:a",
+            "v1:5:Rooms:1:a",
+            "v1:0::1:a",
+            "v1:4:rooms:1:a",
+            "v1:5:rooms:2:部",
+            "v1:-1:rooms:1:a",
+            "v1:5:rooms:+1:a",
+            "room",
         ] {
             assert_eq!(websocket_object_name_parts(bad), None, "{bad}");
         }
         // A room name over the largest size is no room's name
-        assert_eq!(websocket_object_name_parts(&format!("v1:5:rooms:513:{}", "x".repeat(513))), None);
+        assert_eq!(
+            websocket_object_name_parts(&format!("v1:5:rooms:513:{}", "x".repeat(513))),
+            None
+        );
     }
 
     #[test]
@@ -3044,19 +3997,43 @@ mod tests {
         assert_eq!(write_message(&"hi").unwrap(), "\"hi\"");
         // Exactly the largest size goes; one byte over does not, in characters of several bytes as well
         assert_eq!(write_message(&"a".repeat(65_534)).unwrap().len(), 65_536);
-        assert!(matches!(write_message(&"a".repeat(65_535)), Err(RoomSendError::TooLarge(MessageTooLarge { actual_bytes: 65_537, max_bytes: 65_536 }))));
-        assert_eq!(write_message(&("あ".repeat(21_844) + "aa")).unwrap().len(), 65_536);
-        assert!(matches!(write_message(&"あ".repeat(21_845)), Err(RoomSendError::TooLarge(MessageTooLarge { actual_bytes: 65_537, max_bytes: 65_536 }))));
+        assert!(matches!(
+            write_message(&"a".repeat(65_535)),
+            Err(RoomSendError::TooLarge(MessageTooLarge {
+                actual_bytes: 65_537,
+                max_bytes: 65_536
+            }))
+        ));
+        assert_eq!(
+            write_message(&("あ".repeat(21_844) + "aa")).unwrap().len(),
+            65_536
+        );
+        assert!(matches!(
+            write_message(&"あ".repeat(21_845)),
+            Err(RoomSendError::TooLarge(MessageTooLarge {
+                actual_bytes: 65_537,
+                max_bytes: 65_536
+            }))
+        ));
         // A map whose keys are not strings is not JSON
         let map: std::collections::BTreeMap<(u8, u8), u8> = [((1, 2), 3)].into();
-        assert!(matches!(write_message(&map), Err(RoomSendError::NotJson(_))));
+        assert!(matches!(
+            write_message(&map),
+            Err(RoomSendError::NotJson(_))
+        ));
     }
 
     #[test]
     fn message_sizes() {
         assert_eq!(websocket_message_size(0), Ok(()));
         assert_eq!(websocket_message_size(65_536), Ok(()));
-        assert_eq!(websocket_message_size(65_537), Err(MessageTooLarge { actual_bytes: 65_537, max_bytes: 65_536 }));
+        assert_eq!(
+            websocket_message_size(65_537),
+            Err(MessageTooLarge {
+                actual_bytes: 65_537,
+                max_bytes: 65_536
+            })
+        );
     }
 
     #[test]
@@ -3066,12 +4043,27 @@ mod tests {
             text: String,
         }
 
-        assert_eq!(read_websocket_message::<Post>(r#"{"text":"hi"}"#), Ok(Post { text: "hi".into() }));
+        assert_eq!(
+            read_websocket_message::<Post>(r#"{"text":"hi"}"#),
+            Ok(Post { text: "hi".into() })
+        );
         // A String travels as a JSON string
-        assert_eq!(read_websocket_message::<String>(r#""hi""#), Ok("hi".to_string()));
-        assert_eq!(read_websocket_message::<String>("hi"), Err(WebSocketClose::NotOfTheType));
-        assert_eq!(read_websocket_message::<Post>(r#"{"text":1}"#), Err(WebSocketClose::NotOfTheType));
-        assert_eq!(read_websocket_message::<Post>("{"), Err(WebSocketClose::NotOfTheType));
+        assert_eq!(
+            read_websocket_message::<String>(r#""hi""#),
+            Ok("hi".to_string())
+        );
+        assert_eq!(
+            read_websocket_message::<String>("hi"),
+            Err(WebSocketClose::NotOfTheType)
+        );
+        assert_eq!(
+            read_websocket_message::<Post>(r#"{"text":1}"#),
+            Err(WebSocketClose::NotOfTheType)
+        );
+        assert_eq!(
+            read_websocket_message::<Post>("{"),
+            Err(WebSocketClose::NotOfTheType)
+        );
 
         // Exactly the largest size, in ASCII and in characters of several bytes: 65,536 - 2 quotes
         let ascii = format!("\"{}\"", "a".repeat(65_534));
@@ -3082,13 +4074,22 @@ mod tests {
         assert!(read_websocket_message::<String>(&japanese).is_ok());
         // One byte over
         let over = format!("\"{}\"", "a".repeat(65_535));
-        assert_eq!(read_websocket_message::<String>(&over), Err(WebSocketClose::TooLarge));
+        assert_eq!(
+            read_websocket_message::<String>(&over),
+            Err(WebSocketClose::TooLarge)
+        );
         // The text as received is what is measured: a small value with whitespace around it is over
         let padded = format!("{}\"hi\"", " ".repeat(65_533));
         assert_eq!(padded.len(), 65_537);
-        assert_eq!(read_websocket_message::<String>(&padded), Err(WebSocketClose::TooLarge));
+        assert_eq!(
+            read_websocket_message::<String>(&padded),
+            Err(WebSocketClose::TooLarge)
+        );
         // Too large is said before not JSON
-        assert_eq!(read_websocket_message::<String>(&"x".repeat(70_000)), Err(WebSocketClose::TooLarge));
+        assert_eq!(
+            read_websocket_message::<String>(&"x".repeat(70_000)),
+            Err(WebSocketClose::TooLarge)
+        );
 
         assert_eq!(WebSocketClose::TooLarge.code(), 1009);
         assert_eq!(WebSocketClose::Binary.code(), 1003);
@@ -3111,7 +4112,10 @@ mod tests {
 
     impl MockSockets {
         fn new(kepts: Vec<Option<Kept>>) -> Self {
-            let attachments = kepts.into_iter().map(|k| k.map(|k| serde_json::to_string(&k).unwrap())).collect::<Vec<_>>();
+            let attachments = kepts
+                .into_iter()
+                .map(|k| k.map(|k| serde_json::to_string(&k).unwrap()))
+                .collect::<Vec<_>>();
             let len = attachments.len();
             Self {
                 attachments: RefCell::new(attachments),
@@ -3129,7 +4133,10 @@ mod tests {
         }
 
         fn new_cached(kepts: Vec<Option<Kept>>, valid_keys: impl IntoIterator<Item = u32>) -> Self {
-            let attachments = kepts.iter().map(|k| k.as_ref().map(|k| serde_json::to_string(k).unwrap())).collect();
+            let attachments = kepts
+                .iter()
+                .map(|k| k.as_ref().map(|k| serde_json::to_string(k).unwrap()))
+                .collect();
             let cache = kepts.into_iter().map(|k| k.map(Rc::new)).collect();
             Self {
                 attachments: RefCell::new(attachments),
@@ -3178,7 +4185,9 @@ mod tests {
         }
 
         fn stored(&self, index: usize) -> Option<Kept> {
-            self.attachments.borrow()[index].as_deref().and_then(|s| serde_json::from_str(s).ok())
+            self.attachments.borrow()[index]
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
         }
     }
 
@@ -3229,7 +4238,9 @@ mod tests {
             if self.fail_write.get() {
                 return false;
             }
-            let Ok(text) = serde_json::to_string(kept.as_ref()) else { return false };
+            let Ok(text) = serde_json::to_string(kept.as_ref()) else {
+                return false;
+            };
             self.attachments.borrow_mut()[index] = Some(text);
             if self.use_cache {
                 self.cache.borrow_mut()[index] = Some(kept.clone());
@@ -3240,7 +4251,8 @@ mod tests {
 
         fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()> {
             let updated = ended_kept(kept, true);
-            let text = serde_json::to_string(updated.as_ref()).map_err(|e| Error::RustError(e.to_string()))?;
+            let text = serde_json::to_string(updated.as_ref())
+                .map_err(|e| Error::RustError(e.to_string()))?;
             self.attachments.borrow_mut()[index] = Some(text);
             if self.use_cache {
                 self.cache.borrow_mut()[index] = Some(updated);
@@ -3251,7 +4263,14 @@ mod tests {
         }
     }
 
-    fn test_member(id: &str, session: &str, tag: &str, created_ms: u64, expires_ms: u64, checked_ms: u64) -> Kept {
+    fn test_member(
+        id: &str,
+        session: &str,
+        tag: &str,
+        created_ms: u64,
+        expires_ms: u64,
+        checked_ms: u64,
+    ) -> Kept {
         Kept {
             messages: None,
             id: id.into(),
@@ -3275,7 +4294,9 @@ mod tests {
     }
 
     fn valid_markers(keys: Vec<String>) -> std::collections::HashMap<String, room_check::Read> {
-        keys.into_iter().map(|k| (k, room_check::Read::Absent)).collect()
+        keys.into_iter()
+            .map(|k| (k, room_check::Read::Absent))
+            .collect()
     }
 
     #[test]
@@ -3288,31 +4309,102 @@ mod tests {
 
         // 1. Fast-path broadcast (send_to_all): M=3 fresh members -> 1 * M reads, no KV read
         let sockets = MockSockets::new(vec![
-            Some(test_member("c1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000)),
-            Some(test_member("c2", "s2", "t2", now - 10_000, now + 600_000, now - 2_000)),
-            Some(test_member("c3", "s3", "t3", now - 10_000, now + 600_000, now - 3_000)),
+            Some(test_member(
+                "c1",
+                "s1",
+                "t1",
+                now - 10_000,
+                now + 600_000,
+                now - 1_000,
+            )),
+            Some(test_member(
+                "c2",
+                "s2",
+                "t2",
+                now - 10_000,
+                now + 600_000,
+                now - 2_000,
+            )),
+            Some(test_member(
+                "c3",
+                "s3",
+                "t3",
+                now - 10_000,
+                now + 600_000,
+                now - 3_000,
+            )),
         ]);
         let kv_called = Cell::new(false);
-        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| {
-            kv_called.set(true);
-            async move { valid_markers(keys) }
-        })
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| {
+                kv_called.set(true);
+                async move { valid_markers(keys) }
+            },
+        )
         .now_or_never()
         .unwrap();
         assert!(!kv_called.get());
-        assert_eq!(sockets.reads(), 3, "fast-path broadcast reads each member once");
-        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now, outcome.since, ttl))));
+        assert_eq!(
+            sockets.reads(),
+            3,
+            "fast-path broadcast reads each member once"
+        );
+        assert!(outcome
+            .kepts
+            .iter()
+            .all(|k| k
+                .as_ref()
+                .is_some_and(|k| k.current(now, outcome.since, ttl))));
 
         // 2. Due broadcast (send_to_all): M=3 due members -> 2 * M reads, all confirmed and updated
         let sockets = MockSockets::new(vec![
-            Some(test_member("c1", "s1", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
-            Some(test_member("c2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS - 1)),
-            Some(test_member("c3", "s3", "t3", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS - 2)),
+            Some(test_member(
+                "c1",
+                "s1",
+                "t1",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS,
+            )),
+            Some(test_member(
+                "c2",
+                "s2",
+                "t2",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS - 1,
+            )),
+            Some(test_member(
+                "c3",
+                "s3",
+                "t3",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS - 2,
+            )),
         ]);
-        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
-        assert_eq!(sockets.reads(), 6, "due broadcast reads each due member before and after await");
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
+        assert_eq!(
+            sockets.reads(),
+            6,
+            "due broadcast reads each due member before and after await"
+        );
         assert_eq!((outcome.ended, outcome.unknown), (0, 0));
         for (i, kept) in outcome.kepts.iter().enumerate() {
             let kept = kept.as_ref().expect("confirmed member kept");
@@ -3323,49 +4415,177 @@ mod tests {
 
         // 3. Mixed broadcast (2 due, 3 fresh, unchanged mutation epoch): M + D reads (no post-await rereads of fresh sockets)
         let mixed = MockSockets::new(vec![
-            Some(test_member("d1", "s1", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
-            Some(test_member("d2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS - 1)),
-            Some(test_member("f1", "s3", "t3", now - 10_000, now + 600_000, now - 1_000)),
-            Some(test_member("f2", "s4", "t4", now - 10_000, now + 600_000, now - 2_000)),
-            Some(test_member("f3", "s5", "t5", now - 10_000, now + 600_000, now - 3_000)),
+            Some(test_member(
+                "d1",
+                "s1",
+                "t1",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS,
+            )),
+            Some(test_member(
+                "d2",
+                "s2",
+                "t2",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS - 1,
+            )),
+            Some(test_member(
+                "f1",
+                "s3",
+                "t3",
+                now - 10_000,
+                now + 600_000,
+                now - 1_000,
+            )),
+            Some(test_member(
+                "f2",
+                "s4",
+                "t4",
+                now - 10_000,
+                now + 600_000,
+                now - 2_000,
+            )),
+            Some(test_member(
+                "f3",
+                "s5",
+                "t5",
+                now - 10_000,
+                now + 600_000,
+                now - 3_000,
+            )),
         ]);
-        let outcome = check_members_with(&mixed, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
+        let outcome = check_members_with(
+            &mixed,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
         assert_eq!(mixed.reads(), 7, "mixed broadcast with unchanged epoch skips post-await rereads of fresh sockets (M + D)");
-        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now, outcome.since, ttl))));
+        assert!(outcome
+            .kepts
+            .iter()
+            .all(|k| k
+                .as_ref()
+                .is_some_and(|k| k.current(now, outcome.since, ttl))));
 
         // 4. Connection::reply pattern (1 member): 1 read on fast path, 2 on due path
-        let reply_fast = MockSockets::new(vec![Some(test_member("r1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000))]);
-        let outcome = check_members_with(&reply_fast, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
+        let reply_fast = MockSockets::new(vec![Some(test_member(
+            "r1",
+            "s1",
+            "t1",
+            now - 10_000,
+            now + 600_000,
+            now - 1_000,
+        ))]);
+        let outcome = check_members_with(
+            &reply_fast,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
         assert_eq!(reply_fast.reads(), 1);
-        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
 
-        let reply_due = MockSockets::new(vec![Some(test_member("r2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
-        let outcome = check_members_with(&reply_due, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
+        let reply_due = MockSockets::new(vec![Some(test_member(
+            "r2",
+            "s2",
+            "t2",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        ))]);
+        let outcome = check_members_with(
+            &reply_due,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
         assert_eq!(reply_due.reads(), 2);
-        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
 
         // 5. websocket_message pattern (pre-parsed): 1 total read on fast path, 2 total reads on due path
-        let msg_fast = MockSockets::new(vec![Some(test_member("m1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000))]);
+        let msg_fast = MockSockets::new(vec![Some(test_member(
+            "m1",
+            "s1",
+            "t1",
+            now - 10_000,
+            now + 600_000,
+            now - 1_000,
+        ))]);
         let initial = msg_fast.read_kept(0);
-        let outcome = check_members_with(&msg_fast, Some(vec![initial]), || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
-        assert_eq!(msg_fast.reads(), 1, "websocket_message fast path parses once total");
-        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        let outcome = check_members_with(
+            &msg_fast,
+            Some(vec![initial]),
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
+        assert_eq!(
+            msg_fast.reads(),
+            1,
+            "websocket_message fast path parses once total"
+        );
+        assert!(outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
 
-        let msg_due = MockSockets::new(vec![Some(test_member("m2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
+        let msg_due = MockSockets::new(vec![Some(test_member(
+            "m2",
+            "s2",
+            "t2",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        ))]);
         let initial = msg_due.read_kept(0);
-        let outcome = check_members_with(&msg_due, Some(vec![initial]), || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
-        assert_eq!(msg_due.reads(), 2, "websocket_message due path parses twice total");
-        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        let outcome = check_members_with(
+            &msg_due,
+            Some(vec![initial]),
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
+        assert_eq!(
+            msg_due.reads(),
+            2,
+            "websocket_message due path parses twice total"
+        );
+        assert!(outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
     }
 
     #[test]
@@ -3378,59 +4598,151 @@ mod tests {
 
         // 1. Verdict::Ended closes the socket and returns None
         let sockets = MockSockets::new(vec![
-            Some(test_member("ended", "s_ended", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
-            Some(test_member("valid", "s_valid", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
+            Some(test_member(
+                "ended",
+                "s_ended",
+                "t1",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS,
+            )),
+            Some(test_member(
+                "valid",
+                "s_valid",
+                "t2",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS,
+            )),
         ]);
-        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move {
-            let mut map = valid_markers(keys);
-            map.insert(crate::ended_ref_key("s_ended"), room_check::Read::Present("1".into()));
-            map
-        })
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move {
+                let mut map = valid_markers(keys);
+                map.insert(
+                    crate::ended_ref_key("s_ended"),
+                    room_check::Read::Present("1".into()),
+                );
+                map
+            },
+        )
         .now_or_never()
         .unwrap();
         assert_eq!((outcome.ended, outcome.unknown), (1, 0));
         assert!(outcome.kepts[0].is_none());
         assert_eq!(*sockets.closed.borrow(), vec![0]);
         assert!(sockets.stored(0).unwrap().member.unwrap().ended);
-        assert!(outcome.kepts[1].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(outcome.kepts[1]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
 
         // 2. Verdict::Unknown blocks delivery and arms CHECK_AGAIN_MS cooldown
-        let sockets = MockSockets::new(vec![Some(test_member("unk", "s_unk", "t3", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
-        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |_keys| async { Default::default() })
-            .now_or_never()
-            .unwrap();
+        let sockets = MockSockets::new(vec![Some(test_member(
+            "unk",
+            "s_unk",
+            "t3",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        ))]);
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |_keys| async { Default::default() },
+        )
+        .now_or_never()
+        .unwrap();
         assert_eq!((outcome.ended, outcome.unknown), (0, 1));
         assert_eq!(check_failed.get(), now);
-        assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(!outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
 
         // 3. During CHECK_AGAIN_MS cooldown: KV is skipped, 1 read per socket, due blocked, fresh allowed
         let cooldown_now = now + room_check::CHECK_AGAIN_MS - 1;
         let sockets = MockSockets::new(vec![
-            Some(test_member("due", "s_due", "t4", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
-            Some(test_member("fresh", "s_fresh", "t5", now - 10_000, now + 600_000, now)),
+            Some(test_member(
+                "due",
+                "s_due",
+                "t4",
+                now - 120_000,
+                now + 600_000,
+                now - room_check::CHECK_EVERY_MS,
+            )),
+            Some(test_member(
+                "fresh",
+                "s_fresh",
+                "t5",
+                now - 10_000,
+                now + 600_000,
+                now,
+            )),
         ]);
         let kv_called = Cell::new(false);
-        let outcome = check_members_with(&sockets, None, || cooldown_now, ttl, false, &check_failed, |keys| {
-            kv_called.set(true);
-            async move { valid_markers(keys) }
-        })
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || cooldown_now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| {
+                kv_called.set(true);
+                async move { valid_markers(keys) }
+            },
+        )
         .now_or_never()
         .unwrap();
         assert!(!kv_called.get());
         assert_eq!(sockets.reads(), 2);
-        assert!(!outcome.kepts[0].as_ref().unwrap().current(cooldown_now, outcome.since, ttl));
-        assert!(outcome.kepts[1].as_ref().unwrap().current(cooldown_now, outcome.since, ttl));
+        assert!(!outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(cooldown_now, outcome.since, ttl));
+        assert!(outcome.kepts[1]
+            .as_ref()
+            .unwrap()
+            .current(cooldown_now, outcome.since, ttl));
 
         // 4. serialize_attachment failure on Verdict::Valid returns unconfirmed Kept, blocks delivery, sets check_failed
         let check_failed = Cell::new(0);
-        let sockets = MockSockets::new(vec![Some(test_member("wf", "s_wf", "t6", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
+        let sockets = MockSockets::new(vec![Some(test_member(
+            "wf",
+            "s_wf",
+            "t6",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        ))]);
         sockets.fail_write.set(true);
-        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
         assert_eq!((outcome.ended, outcome.unknown), (0, 1));
         assert_eq!(check_failed.get(), now);
-        assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(!outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
 
         // 5. Post-await terminal events during read_markers (mutation epoch changes -> all sockets refreshed):
         //    - index 0 (due): close_notice sets member.ended = true during await -> not overwritten, blocked
@@ -3439,9 +4751,24 @@ mod tests {
         //    - index 3 (non-due): take_closed clears attachment to None during await -> re-read sees None, blocked
         //    - index 4 (non-due): untouched -> still allowed
         let check_failed = Cell::new(0);
-        let mut due_ended_after = test_member("d0", "s0", "t0", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
-        let due_cleared = test_member("d1", "s1", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
-        let mut fresh_ended_after = test_member("f2", "s2", "t2", now - 10_000, now + 600_000, now - 1_000);
+        let mut due_ended_after = test_member(
+            "d0",
+            "s0",
+            "t0",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        );
+        let due_cleared = test_member(
+            "d1",
+            "s1",
+            "t1",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        );
+        let mut fresh_ended_after =
+            test_member("f2", "s2", "t2", now - 10_000, now + 600_000, now - 1_000);
         let fresh_cleared = test_member("f3", "s3", "t3", now - 10_000, now + 600_000, now - 1_000);
         let fresh_ok = test_member("f4", "s4", "t4", now - 10_000, now + 600_000, now - 1_000);
         let sockets = MockSockets::new(vec![
@@ -3452,44 +4779,98 @@ mod tests {
             Some(fresh_ok),
         ]);
         let sockets_ref = &sockets;
-        let outcome = check_members_with(sockets_ref, None, || now, ttl, false, &check_failed, |keys| async move {
-            due_ended_after.member.as_mut().unwrap().ended = true;
-            sockets_ref.set_attachment(0, Some(&due_ended_after));
-            sockets_ref.set_attachment(1, None);
-            fresh_ended_after.member.as_mut().unwrap().ended = true;
-            sockets_ref.set_attachment(2, Some(&fresh_ended_after));
-            sockets_ref.set_attachment(3, None);
-            valid_markers(keys)
-        })
+        let outcome = check_members_with(
+            sockets_ref,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move {
+                due_ended_after.member.as_mut().unwrap().ended = true;
+                sockets_ref.set_attachment(0, Some(&due_ended_after));
+                sockets_ref.set_attachment(1, None);
+                fresh_ended_after.member.as_mut().unwrap().ended = true;
+                sockets_ref.set_attachment(2, Some(&fresh_ended_after));
+                sockets_ref.set_attachment(3, None);
+                valid_markers(keys)
+            },
+        )
         .now_or_never()
         .unwrap();
-        assert_eq!(sockets.reads(), 10, "mutated mixed broadcast refreshes all sockets after await (2 * M)");
+        assert_eq!(
+            sockets.reads(),
+            10,
+            "mutated mixed broadcast refreshes all sockets after await (2 * M)"
+        );
         assert!(sockets.closed.borrow().is_empty());
-        assert!(sockets.stored(0).unwrap().member.unwrap().ended, "post-await member.ended must not be overwritten");
-        assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(
+            sockets.stored(0).unwrap().member.unwrap().ended,
+            "post-await member.ended must not be overwritten"
+        );
+        assert!(!outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
         assert!(outcome.kepts[1].is_none());
-        assert!(!outcome.kepts[2].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(!outcome.kepts[2]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
         assert!(outcome.kepts[3].is_none());
-        assert!(outcome.kepts[4].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(outcome.kepts[4]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
 
         // 6. Post-await mutation on a single non-due socket (e.g. close_notice) still refreshes non-due sockets even
         //    when due sockets are untouched.
         let check_failed = Cell::new(0);
-        let due_ok = test_member("d0", "s0", "t0", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
-        let mut fresh_ended = test_member("f1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000);
+        let due_ok = test_member(
+            "d0",
+            "s0",
+            "t0",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        );
+        let mut fresh_ended =
+            test_member("f1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000);
         let sockets = MockSockets::new_cached(vec![Some(due_ok), Some(fresh_ended.clone())], [1]);
         let sockets_ref = &sockets;
-        let outcome = check_members_with(sockets_ref, None, || now, ttl, false, &check_failed, |keys| async move {
-            fresh_ended.member.as_mut().unwrap().ended = true;
-            sockets_ref.set_attachment(1, Some(&fresh_ended));
-            valid_markers(keys)
-        })
+        let outcome = check_members_with(
+            sockets_ref,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move {
+                fresh_ended.member.as_mut().unwrap().ended = true;
+                sockets_ref.set_attachment(1, Some(&fresh_ended));
+                valid_markers(keys)
+            },
+        )
         .now_or_never()
         .unwrap();
-        assert_eq!(sockets.deserializations(), 0, "warm cached sockets perform 0 deserializations even when refreshed");
-        assert_eq!(sockets.key_lookups(), 1, "single distinct key_number looked up once");
-        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
-        assert!(!outcome.kepts[1].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert_eq!(
+            sockets.deserializations(),
+            0,
+            "warm cached sockets perform 0 deserializations even when refreshed"
+        );
+        assert_eq!(
+            sockets.key_lookups(),
+            1,
+            "single distinct key_number looked up once"
+        );
+        assert!(outcome.kepts[0]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
+        assert!(!outcome.kepts[1]
+            .as_ref()
+            .unwrap()
+            .current(now, outcome.since, ttl));
     }
 
     #[test]
@@ -3504,12 +4885,20 @@ mod tests {
         // Valid key: looked up once, cached on repeat
         assert!(cache.has_key(2, lookup));
         assert!(cache.has_key(2, lookup));
-        assert_eq!(calls.get(), 1, "valid key_number must be cached after first lookup");
+        assert_eq!(
+            calls.get(),
+            1,
+            "valid key_number must be cached after first lookup"
+        );
 
         // Removed/malformed key: looked up once, cached as false on repeat
         assert!(!cache.has_key(1, lookup));
         assert!(!cache.has_key(1, lookup));
-        assert_eq!(calls.get(), 2, "invalid key_number must be cached after first lookup");
+        assert_eq!(
+            calls.get(),
+            2,
+            "invalid key_number must be cached after first lookup"
+        );
 
         // Refusal and handshake HTTP status semantics remain unchanged
         let paid = [Member::new("paid")];
@@ -3530,7 +4919,11 @@ mod tests {
         let code = refused_connection(&missing, &paid, Some(&paid), |n| cache.has_key(n, lookup));
         assert_eq!(code, Some(WEBSOCKET_CLOSE_SESSION_ENDED));
         assert_eq!(refusal_status(code.unwrap(), &missing, || Some(2)), 401);
-        assert_eq!(calls.get(), 3, "only 3 distinct key numbers (2, 1, 3) should have triggered lookups");
+        assert_eq!(
+            calls.get(),
+            3,
+            "only 3 distinct key numbers (2, 1, 3) should have triggered lookups"
+        );
     }
 
     #[test]
@@ -3544,42 +4937,119 @@ mod tests {
         let mut m1 = test_member("c1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000);
         let mut m2 = test_member("c2", "s2", "t2", now - 10_000, now + 600_000, now - 2_000);
         let m3 = test_member("c3", "s3", "t3", now - 10_000, now + 600_000, now - 3_000);
-        let m4 = test_member("c4", "s4", "t4", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
+        let m4 = test_member(
+            "c4",
+            "s4",
+            "t4",
+            now - 120_000,
+            now + 600_000,
+            now - room_check::CHECK_EVERY_MS,
+        );
         let m5 = test_member("c5", "s5", "t5", now - 10_000, now + 600_000, now - 4_000);
         m1.member.as_mut().unwrap().key_number = Some(1);
         m2.member.as_mut().unwrap().key_number = Some(2);
 
         // Simulate hibernation wake: cold caches before first broadcast
-        let sockets = MockSockets::new_cached(vec![Some(m1), Some(m2), Some(m3), Some(m4), Some(m5)], [1, 2]);
+        let sockets = MockSockets::new_cached(
+            vec![Some(m1), Some(m2), Some(m3), Some(m4), Some(m5)],
+            [1, 2],
+        );
         sockets.clear_caches();
 
         // Cold mixed broadcast (1 due, 4 fresh, 2 distinct key_numbers):
         // Hydrates all 5 sockets once (5 deserializations) and looks up each distinct key once (2 lookups).
-        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-            .now_or_never()
-            .unwrap();
-        assert_eq!(sockets.deserializations(), 5, "cold broadcast hydrates M sockets once");
-        assert_eq!(sockets.key_lookups(), 2, "cold broadcast looks up each distinct key_number once");
-        assert_eq!(sockets.reads(), 6, "unchanged epoch skips post-await rereads of 4 fresh sockets (5 + 1)");
-        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now, outcome.since, ttl))));
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || now,
+            ttl,
+            false,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
+        assert_eq!(
+            sockets.deserializations(),
+            5,
+            "cold broadcast hydrates M sockets once"
+        );
+        assert_eq!(
+            sockets.key_lookups(),
+            2,
+            "cold broadcast looks up each distinct key_number once"
+        );
+        assert_eq!(
+            sockets.reads(),
+            6,
+            "unchanged epoch skips post-await rereads of 4 fresh sockets (5 + 1)"
+        );
+        assert!(outcome
+            .kepts
+            .iter()
+            .all(|k| k
+                .as_ref()
+                .is_some_and(|k| k.current(now, outcome.since, ttl))));
 
         // Repeated warm fast-path broadcasts: 0 additional deserializations, 0 additional key lookups
         for _ in 0..5 {
-            let outcome = check_members_with(&sockets, None, || now + 100, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
-                .now_or_never()
-                .unwrap();
-            assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now + 100, outcome.since, ttl))));
-        }
-        assert_eq!(sockets.deserializations(), 5, "warm broadcasts must perform 0 JSON attachment parses");
-        assert_eq!(sockets.key_lookups(), 2, "warm broadcasts must perform 0 cookie_key lookups");
-
-        // Warm due-path broadcast (every = true, no concurrent mutation): still 0 additional deserializations or key lookups
-        let outcome = check_members_with(&sockets, None, || now + 200, ttl, true, &check_failed, |keys| async move { valid_markers(keys) })
+            let outcome = check_members_with(
+                &sockets,
+                None,
+                || now + 100,
+                ttl,
+                false,
+                &check_failed,
+                |keys| async move { valid_markers(keys) },
+            )
             .now_or_never()
             .unwrap();
-        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now + 200, outcome.since, ttl))));
-        assert_eq!(sockets.deserializations(), 5, "warm due broadcast must perform 0 JSON attachment parses");
-        assert_eq!(sockets.key_lookups(), 2, "warm due broadcast must perform 0 cookie_key lookups");
+            assert!(outcome
+                .kepts
+                .iter()
+                .all(|k| k
+                    .as_ref()
+                    .is_some_and(|k| k.current(now + 100, outcome.since, ttl))));
+        }
+        assert_eq!(
+            sockets.deserializations(),
+            5,
+            "warm broadcasts must perform 0 JSON attachment parses"
+        );
+        assert_eq!(
+            sockets.key_lookups(),
+            2,
+            "warm broadcasts must perform 0 cookie_key lookups"
+        );
+
+        // Warm due-path broadcast (every = true, no concurrent mutation): still 0 additional deserializations or key lookups
+        let outcome = check_members_with(
+            &sockets,
+            None,
+            || now + 200,
+            ttl,
+            true,
+            &check_failed,
+            |keys| async move { valid_markers(keys) },
+        )
+        .now_or_never()
+        .unwrap();
+        assert!(outcome
+            .kepts
+            .iter()
+            .all(|k| k
+                .as_ref()
+                .is_some_and(|k| k.current(now + 200, outcome.since, ttl))));
+        assert_eq!(
+            sockets.deserializations(),
+            5,
+            "warm due broadcast must perform 0 JSON attachment parses"
+        );
+        assert_eq!(
+            sockets.key_lookups(),
+            2,
+            "warm due broadcast must perform 0 cookie_key lookups"
+        );
     }
 
     #[test]
@@ -3589,28 +5059,47 @@ mod tests {
         use std::time::Instant;
 
         let make_payload = |target_bytes: usize| -> String {
-            let mut kept = test_member("conn-01940000-0000-7000-8000-000000000001", "s1", "t1", 1_700_000_000_000, 1_700_086_400_000, 1_700_000_000_000);
+            let mut kept = test_member(
+                "conn-01940000-0000-7000-8000-000000000001",
+                "s1",
+                "t1",
+                1_700_000_000_000,
+                1_700_086_400_000,
+                1_700_000_000_000,
+            );
             let base_len = serde_json::to_string(&kept).unwrap().len();
             let pad_len = target_bytes.saturating_sub(base_len + r#"["pad",""]"#.len() + 1);
             kept.params.push(("pad".into(), "x".repeat(pad_len)));
             let json = serde_json::to_string(&kept).unwrap();
-            assert!(json.len() <= KEPT_MAX, "payload {} exceeds KEPT_MAX {}", json.len(), KEPT_MAX);
+            assert!(
+                json.len() <= KEPT_MAX,
+                "payload {} exceeds KEPT_MAX {}",
+                json.len(),
+                KEPT_MAX
+            );
             json
         };
 
         let sample_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         assert!(hermet_syntax::session_key_value_ok(sample_secret));
 
-        let payloads = [("1 KiB", make_payload(1024)), ("12 KiB (KEPT_MAX)", make_payload(KEPT_MAX))];
+        let payloads = [
+            ("1 KiB", make_payload(1024)),
+            ("12 KiB (KEPT_MAX)", make_payload(KEPT_MAX)),
+        ];
         let iters = 200usize;
         for (label, json) in &payloads {
             let parsed_once: Rc<Kept> = Rc::new(serde_json::from_str(json).unwrap());
             for sockets in [50usize, 200usize] {
-                let cached_entries: Vec<Rc<Kept>> = (0..sockets).map(|_| parsed_once.clone()).collect();
+                let cached_entries: Vec<Rc<Kept>> =
+                    (0..sockets).map(|_| parsed_once.clone()).collect();
                 let key_cache = SessionKeyCache::default();
                 assert!(key_cache.has_key(1, |_| true));
 
-                for (mode, passes_before, warm_reads_after) in [("fast-path send_to_all", 1usize, sockets), ("mixed-due send_to_all (1 due)", 2usize, sockets + 1)] {
+                for (mode, passes_before, warm_reads_after) in [
+                    ("fast-path send_to_all", 1usize, sockets),
+                    ("mixed-due send_to_all (1 due)", 2usize, sockets + 1),
+                ] {
                     // Warm up
                     for _ in 0..10 {
                         let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
@@ -3620,20 +5109,23 @@ mod tests {
                     let start_before = Instant::now();
                     for _ in 0..iters {
                         for _ in 0..(sockets * passes_before) {
-                            let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
+                            let parsed: Kept =
+                                serde_json::from_str(black_box(json.as_str())).unwrap();
                             let name = hermet_syntax::session_key_name(black_box(1));
                             let ok = hermet_syntax::session_key_value_ok(black_box(sample_secret));
                             black_box((parsed, name, ok));
                         }
                     }
-                    let before_us = start_before.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
+                    let before_us =
+                        start_before.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
 
                     // After: warm in-memory Rc<Kept> cache hit + cached SessionKeyCache::has_key (0 JSON parses, 0 FFI lookups)
                     let start_after = Instant::now();
                     for _ in 0..iters {
                         for i in 0..warm_reads_after {
                             let kept = cached_entries[i % sockets].clone();
-                            let ok = key_cache.has_key(black_box(1), |_| unreachable!("key cached"));
+                            let ok =
+                                key_cache.has_key(black_box(1), |_| unreachable!("key cached"));
                             black_box((kept, ok));
                         }
                     }

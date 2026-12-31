@@ -25,6 +25,14 @@ pub async fn load(ctx: context::BundledPage) -> Result<Option<Doc>> {
         "b" => "Document B",
         _ => return Ok(None),
     };
-    let note = Markup::of(&NoteView { label: "Show the note", text: "This text was shown by JS that loaded when the button was first reached." });
-    Ok(Some(Doc { title, edition: "edition one", mark: hermet::static_url!("img/mark.png"), note }))
+    let note = Markup::of(&NoteView {
+        label: "Show the note",
+        text: "This text was shown by JS that loaded when the button was first reached.",
+    });
+    Ok(Some(Doc {
+        title,
+        edition: "edition one",
+        mark: hermet::static_url!("img/mark.png"),
+        note,
+    }))
 }

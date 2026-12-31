@@ -34,7 +34,15 @@ fn role_link(session: &Session) -> Markup {
 pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
     Ok(match ctx.session() {
         // The user ID is random; the name to show comes from session::display_name (the editor always shows a fixed label)
-        Some(s) => Markup::of(&LoggedIn { role_link: role_link(s), name: crate::session::display_name(s).to_string() }),
-        None => Markup::of(&Guest { login: ctx.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("a same-site path")) }),
+        Some(s) => Markup::of(&LoggedIn {
+            role_link: role_link(s),
+            name: crate::session::display_name(s).to_string(),
+        }),
+        None => Markup::of(&Guest {
+            login: ctx
+                .login_url()
+                .cloned()
+                .unwrap_or_else(|| Url::local("/login").expect("a same-site path")),
+        }),
     })
 }

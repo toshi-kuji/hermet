@@ -51,7 +51,8 @@ fn values(html: &str) -> Vec<Value<'_>> {
                 break;
             }
             let attr_start = i;
-            while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+            while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/')
+            {
                 i += 1;
             }
             let attr = &html[attr_start..i];
@@ -73,7 +74,9 @@ fn values(html: &str) -> Vec<Value<'_>> {
             let (start, end) = match b.get(i) {
                 Some(&quote) if quote == b'"' || quote == b'\'' => {
                     let start = i + 1;
-                    let Some(len) = html[start..].find(quote as char) else { return found };
+                    let Some(len) = html[start..].find(quote as char) else {
+                        return found;
+                    };
                     i = start + len + 1;
                     (start, start + len)
                 }
@@ -85,7 +88,9 @@ fn values(html: &str) -> Vec<Value<'_>> {
                     (start, i)
                 }
             };
-            if attr.eq_ignore_ascii_case("id") || (attr.eq_ignore_ascii_case("href") && tag.eq_ignore_ascii_case("a")) {
+            if attr.eq_ignore_ascii_case("id")
+                || (attr.eq_ignore_ascii_case("href") && tag.eq_ignore_ascii_case("a"))
+            {
                 found.push(Value { attr, start, end });
             }
         }
@@ -118,7 +123,11 @@ fn percent_decoded(s: &str) -> Option<String> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
             out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).expect("two hex digits"));
             i += 3;
         } else {
@@ -159,10 +168,17 @@ fn other_spellings(path: &str) -> Vec<String> {
         // /b/ for a page at /b
         pages.push(page.to_string());
     } else {
-        if let Some(folder) = path.strip_suffix("index.html").or_else(|| path.strip_suffix("index")).filter(|folder| folder.ends_with('/')) {
+        if let Some(folder) = path
+            .strip_suffix("index.html")
+            .or_else(|| path.strip_suffix("index"))
+            .filter(|folder| folder.ends_with('/'))
+        {
             // /b/index.html and /b/index for a page at /b/, or else at /b
             pages.extend([folder.to_string(), folder[..folder.len() - 1].to_string()]);
-        } else if let Some(page) = path.strip_suffix(".html").filter(|page| !page.ends_with('/')) {
+        } else if let Some(page) = path
+            .strip_suffix(".html")
+            .filter(|page| !page.ends_with('/'))
+        {
             // /b.html for a page at /b, or else at /b/. Not /b/.html, whose last segment is `.html` alone: that is the
             // file b/.html, which Static Assets does not send to /b/
             pages.extend([page.to_string(), format!("{page}/")]);
@@ -188,7 +204,11 @@ pub(crate) fn page_named(path: &str, known: &dyn Fn(&str) -> bool) -> Option<Str
 /// [`rewrite_content_anchors`] adds). Call it for every page first: a link from one page to a heading of another is
 /// rewritten only when that page has the `id`.
 pub fn collect_content_ids(html: &str) -> BTreeSet<String> {
-    values(html).into_iter().filter(|v| v.attr.eq_ignore_ascii_case("id")).map(|v| html[v.start..v.end].to_string()).collect()
+    values(html)
+        .into_iter()
+        .filter(|v| v.attr.eq_ignore_ascii_case("id"))
+        .map(|v| html[v.start..v.end].to_string())
+        .collect()
 }
 
 /// `html` with the `c-` prefix on every `id`, and on every link to one of those `id`s. Everything else is as it was.
@@ -221,12 +241,19 @@ pub fn collect_content_ids(html: &str) -> BTreeSet<String> {
 /// `ids_by_page` holds what [`collect_content_ids`] returned for each page. The links of this page to itself, written
 /// without a path (`#x`) or with this page's (`/guide/a/#x`, or another spelling of it as above), are read against
 /// `html` itself, so a site of one page can pass an empty map.
-pub fn rewrite_content_anchors(html: &str, page_path: &str, ids_by_page: &BTreeMap<String, BTreeSet<String>>) -> Result<String, String> {
+pub fn rewrite_content_anchors(
+    html: &str,
+    page_path: &str,
+    ids_by_page: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<String, String> {
     let found = values(html);
     let mut own: BTreeMap<String, &str> = BTreeMap::new();
     for v in found.iter().filter(|v| v.attr.eq_ignore_ascii_case("id")) {
         let written = &html[v.start..v.end];
-        if let Some(other) = own.insert(content_id(written), written).filter(|other| *other != written) {
+        if let Some(other) = own
+            .insert(content_id(written), written)
+            .filter(|other| *other != written)
+        {
             return Err(format!(
                 "{page_path}: the ids \"{other}\" and \"{written}\" are both \"{}\" once the c- prefix is added (an id in trusted HTML starts with c-). Rename one of them",
                 content_id(written)
@@ -237,9 +264,15 @@ pub fn rewrite_content_anchors(html: &str, page_path: &str, ids_by_page: &BTreeM
     // The id a fragment names on a page that has `ids`, with its prefix: only one that is an id as trusted HTML
     // takes it is written into a link (the check refuses the others where they are, on the element)
     let target = |has: &dyn Fn(&str) -> bool, fragment: &str| -> Option<String> {
-        let name = percent_decoded(fragment).filter(|name| has(name)).or_else(|| has(fragment).then(|| fragment.to_string()))?;
+        let name = percent_decoded(fragment)
+            .filter(|name| has(name))
+            .or_else(|| has(fragment).then(|| fragment.to_string()))?;
         let id = content_id(&name);
-        id.strip_prefix("c-").is_some_and(|rest| crate::fragment_name_ok(rest) && !id.contains('%') && !id.contains(":~:")).then_some(id)
+        id.strip_prefix("c-")
+            .is_some_and(|rest| {
+                crate::fragment_name_ok(rest) && !id.contains('%') && !id.contains(":~:")
+            })
+            .then_some(id)
     };
 
     let mut out = String::with_capacity(html.len() + 2 * found.len());
@@ -284,20 +317,34 @@ mod tests {
     use crate::check_trusted_html;
 
     fn pages(list: &[(&str, &str)]) -> BTreeMap<String, BTreeSet<String>> {
-        list.iter().map(|(path, html)| (path.to_string(), collect_content_ids(html))).collect()
+        list.iter()
+            .map(|(path, html)| (path.to_string(), collect_content_ids(html)))
+            .collect()
     }
 
     #[test]
     fn ids_are_collected_as_written() {
         let html = "<h1 id=\"top\">T</h1><h2 id='c-kept'>K</h2><h2 ID=bare class=x>B</h2><p data-id=\"no\">p</p><!-- <h2 id=\"hidden\"> --><script>'<h2 id=\"js\">'</script><h2 id=\"節\">節</h2>";
-        assert_eq!(collect_content_ids(html), ["top", "c-kept", "bare", "節"].map(String::from).into());
-        assert_eq!(collect_content_ids("no tags, a < b, <p>text</p>"), BTreeSet::new());
+        assert_eq!(
+            collect_content_ids(html),
+            ["top", "c-kept", "bare", "節"].map(String::from).into()
+        );
+        assert_eq!(
+            collect_content_ids("no tags, a < b, <p>text</p>"),
+            BTreeSet::new()
+        );
         // The text of <script> and <style> ends at the element's own end tag, not at one that starts the same way
         let raw = "<script>a = '</scripture><h2 id=\"js\">';</script><style>p::after { content: '</stylesheet><h2 id=\"css\">' }</STYLE><h2 id=\"after\">A</h2><a href=\"#js\">j</a>";
         assert_eq!(collect_content_ids(raw), ["after".to_string()].into());
-        assert_eq!(rewrite_content_anchors(raw, "/", &BTreeMap::new()).unwrap(), raw.replace("id=\"after\"", "id=\"c-after\""));
+        assert_eq!(
+            rewrite_content_anchors(raw, "/", &BTreeMap::new()).unwrap(),
+            raw.replace("id=\"after\"", "id=\"c-after\"")
+        );
         // What cannot be read to its end gives what was read before it
-        assert_eq!(collect_content_ids("<h1 id=\"a\">A</h1><h2 id=\"open"), ["a".to_string()].into());
+        assert_eq!(
+            collect_content_ids("<h1 id=\"a\">A</h1><h2 id=\"open"),
+            ["a".to_string()].into()
+        );
     }
 
     #[test]
@@ -325,23 +372,54 @@ mod tests {
             )
         );
         // Running it on its own result changes nothing
-        let again = pages(&[("/a/", &fitted), ("/b/", &rewrite_content_anchors(b, "/b/", &ids).unwrap())]);
-        assert_eq!(rewrite_content_anchors(&fitted, "/a/", &again).unwrap(), fitted);
+        let again = pages(&[
+            ("/a/", &fitted),
+            ("/b/", &rewrite_content_anchors(b, "/b/", &ids).unwrap()),
+        ]);
+        assert_eq!(
+            rewrite_content_anchors(&fitted, "/a/", &again).unwrap(),
+            fitted
+        );
         // A heading with an emoji: the id on the element, and the link to it from another page
-        assert_eq!(rewrite_content_anchors(b, "/b/", &ids).unwrap(), "<h2 id=\"c-x\">X</h2><h2 id=\"c-節\">節</h2><h2 id=\"c-q☎️\">q</h2>");
-        let link = rewrite_content_anchors("<p><a href=\"/b/#q%E2%98%8E%EF%B8%8F\">q</a></p>", "/c/", &ids).unwrap();
+        assert_eq!(
+            rewrite_content_anchors(b, "/b/", &ids).unwrap(),
+            "<h2 id=\"c-x\">X</h2><h2 id=\"c-節\">節</h2><h2 id=\"c-q☎️\">q</h2>"
+        );
+        let link = rewrite_content_anchors(
+            "<p><a href=\"/b/#q%E2%98%8E%EF%B8%8F\">q</a></p>",
+            "/c/",
+            &ids,
+        )
+        .unwrap();
         assert_eq!(link, "<p><a href=\"/b/#c-q%E2%98%8E%EF%B8%8F\">q</a></p>");
         check_trusted_html(&link).unwrap();
         // One page alone needs no list: a link to itself is read against the page, without a path and with its own
-        assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"#x\">x</a>", "/", &BTreeMap::new()).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"#c-x\">x</a>");
+        assert_eq!(
+            rewrite_content_anchors(
+                "<h2 id=\"x\">X</h2><a href=\"#x\">x</a>",
+                "/",
+                &BTreeMap::new()
+            )
+            .unwrap(),
+            "<h2 id=\"c-x\">X</h2><a href=\"#c-x\">x</a>"
+        );
         let one = "<h2 id=\"setup\">S</h2><h2 id=\"節\">節</h2><a href=\"/a/#setup\">s</a> <a href=\"/a/?v=1#%E7%AF%80\">n</a> <a href=\"/a/#gone\">g</a> <a href=\"/b/#setup\">b</a>";
         assert_eq!(
             rewrite_content_anchors(one, "/a/", &BTreeMap::new()).unwrap(),
             "<h2 id=\"c-setup\">S</h2><h2 id=\"c-節\">節</h2><a href=\"/a/#c-setup\">s</a> <a href=\"/a/?v=1#c-%E7%AF%80\">n</a> <a href=\"/a/#gone\">g</a> <a href=\"/b/#setup\">b</a>"
         );
         // The page's own HTML decides, also when the map holds something else for it
-        let stale: BTreeMap<String, BTreeSet<String>> = [("/a/".to_string(), ["other".to_string()].into())].into();
-        assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"/a/#x\">x</a> <a href=\"/a/#other\">o</a>", "/a/", &stale).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"/a/#c-x\">x</a> <a href=\"/a/#other\">o</a>");
+        let stale: BTreeMap<String, BTreeSet<String>> =
+            [("/a/".to_string(), ["other".to_string()].into())].into();
+        assert_eq!(
+            rewrite_content_anchors(
+                "<h2 id=\"x\">X</h2><a href=\"/a/#x\">x</a> <a href=\"/a/#other\">o</a>",
+                "/a/",
+                &stale
+            )
+            .unwrap(),
+            "<h2 id=\"c-x\">X</h2><a href=\"/a/#c-x\">x</a> <a href=\"/a/#other\">o</a>"
+        );
     }
 
     /// The links of `hrefs` on a page at `/from/`, each rewritten or left: the hrefs as they come out
@@ -349,8 +427,13 @@ mod tests {
         hrefs
             .iter()
             .map(|href| {
-                let out = rewrite_content_anchors(&format!("<a href=\"{href}\">l</a>"), "/from/", ids).unwrap();
-                out.strip_prefix("<a href=\"").and_then(|rest| rest.strip_suffix("\">l</a>")).unwrap().to_string()
+                let out =
+                    rewrite_content_anchors(&format!("<a href=\"{href}\">l</a>"), "/from/", ids)
+                        .unwrap();
+                out.strip_prefix("<a href=\"")
+                    .and_then(|rest| rest.strip_suffix("\">l</a>"))
+                    .unwrap()
+                    .to_string()
             })
             .collect()
     }
@@ -360,25 +443,95 @@ mod tests {
         // A page at /b/ (the file b/index.html): Static Assets sends these four addresses to it
         let ids = pages(&[("/b/", "<h2 id=\"x\">X</h2>")]);
         assert_eq!(
-            hrefs_after(&["/b/#x", "/b#x", "/b/index.html#x", "/b/index#x", "/b.html#x", "/b?v=1#x", "/b#gone"], &ids),
-            ["/b/#c-x", "/b#c-x", "/b/index.html#c-x", "/b/index#c-x", "/b.html#c-x", "/b?v=1#c-x", "/b#gone"]
+            hrefs_after(
+                &[
+                    "/b/#x",
+                    "/b#x",
+                    "/b/index.html#x",
+                    "/b/index#x",
+                    "/b.html#x",
+                    "/b?v=1#x",
+                    "/b#gone"
+                ],
+                &ids
+            ),
+            [
+                "/b/#c-x",
+                "/b#c-x",
+                "/b/index.html#c-x",
+                "/b/index#c-x",
+                "/b.html#c-x",
+                "/b?v=1#c-x",
+                "/b#gone"
+            ]
         );
         // A page at /b (the file b.html)
         let ids = pages(&[("/b", "<h2 id=\"x\">X</h2>")]);
         assert_eq!(
-            hrefs_after(&["/b#x", "/b/#x", "/b.html#x", "/b/index.html#x", "/b/index#x", "/b/?v=1#x", "/b/#gone"], &ids),
-            ["/b#c-x", "/b/#c-x", "/b.html#c-x", "/b/index.html#c-x", "/b/index#c-x", "/b/?v=1#c-x", "/b/#gone"]
+            hrefs_after(
+                &[
+                    "/b#x",
+                    "/b/#x",
+                    "/b.html#x",
+                    "/b/index.html#x",
+                    "/b/index#x",
+                    "/b/?v=1#x",
+                    "/b/#gone"
+                ],
+                &ids
+            ),
+            [
+                "/b#c-x",
+                "/b/#c-x",
+                "/b.html#c-x",
+                "/b/index.html#c-x",
+                "/b/index#c-x",
+                "/b/?v=1#c-x",
+                "/b/#gone"
+            ]
         );
         // The home page
         let ids = pages(&[("/", "<h2 id=\"x\">X</h2>")]);
-        assert_eq!(hrefs_after(&["/#x", "/index.html#x", "/index#x"], &ids), ["/#c-x", "/index.html#c-x", "/index#c-x"]);
+        assert_eq!(
+            hrefs_after(&["/#x", "/index.html#x", "/index#x"], &ids),
+            ["/#c-x", "/index.html#c-x", "/index#c-x"]
+        );
         // What Static Assets does not send to the page stays as written: another page, a longer path, a repeated /,
         // another spelling with %, and the path of a page that is not in the map
-        let ids = pages(&[("/b/", "<h2 id=\"x\">X</h2>"), ("/deep/index/", "<h2 id=\"y\">Y</h2>")]);
-        let left = ["/c#x", "/b/c#x", "/b//#x", "//b#x", "/%62/#x", "/b/index.htm#x", "/b.htm#x", "/bindex.html#x", "/about#x", "/#x", "/index.html#x"];
+        let ids = pages(&[
+            ("/b/", "<h2 id=\"x\">X</h2>"),
+            ("/deep/index/", "<h2 id=\"y\">Y</h2>"),
+        ]);
+        let left = [
+            "/c#x",
+            "/b/c#x",
+            "/b//#x",
+            "//b#x",
+            "/%62/#x",
+            "/b/index.htm#x",
+            "/b.htm#x",
+            "/bindex.html#x",
+            "/about#x",
+            "/#x",
+            "/index.html#x",
+        ];
         assert_eq!(hrefs_after(&left, &ids), left);
         // /deep/index is not a page here and /deep/ is not either: it is the folder /deep/index/
-        assert_eq!(hrefs_after(&["/deep/index#y", "/deep/index/index.html#y", "/deep/index.html#y"], &ids), ["/deep/index#c-y", "/deep/index/index.html#c-y", "/deep/index.html#y"]);
+        assert_eq!(
+            hrefs_after(
+                &[
+                    "/deep/index#y",
+                    "/deep/index/index.html#y",
+                    "/deep/index.html#y"
+                ],
+                &ids
+            ),
+            [
+                "/deep/index#c-y",
+                "/deep/index/index.html#c-y",
+                "/deep/index.html#y"
+            ]
+        );
     }
 
     #[test]
@@ -386,22 +539,69 @@ mod tests {
         // /b/.html is the file b/.html. Static Assets does not send it to /b/ (b/index.html), nor /.html to the home
         // page, so those links stay as written; /b.html is still the page at /b/
         let ids = pages(&[("/", "<h2 id=\"x\">X</h2>"), ("/b/", "<h2 id=\"x\">X</h2>")]);
-        assert_eq!(hrefs_after(&["/b/.html#x", "/.html#x", "/b.html#x"], &ids), ["/b/.html#x", "/.html#x", "/b.html#c-x"]);
+        assert_eq!(
+            hrefs_after(&["/b/.html#x", "/.html#x", "/b.html#x"], &ids),
+            ["/b/.html#x", "/.html#x", "/b.html#c-x"]
+        );
         // The same for a link to the page itself
-        assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"/b/.html#x\">1</a>", "/b/", &BTreeMap::new()).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"/b/.html#x\">1</a>");
+        assert_eq!(
+            rewrite_content_anchors(
+                "<h2 id=\"x\">X</h2><a href=\"/b/.html#x\">1</a>",
+                "/b/",
+                &BTreeMap::new()
+            )
+            .unwrap(),
+            "<h2 id=\"c-x\">X</h2><a href=\"/b/.html#x\">1</a>"
+        );
         // A folder that is named .html is a page like any other: /b/.html is sent to /b/.html/ (b/.html/index.html)
         let ids = pages(&[("/b/.html/", "<h2 id=\"x\">X</h2>")]);
-        assert_eq!(hrefs_after(&["/b/.html#x", "/b/.html/#x", "/b/.html/index.html#x"], &ids), ["/b/.html#c-x", "/b/.html/#c-x", "/b/.html/index.html#c-x"]);
+        assert_eq!(
+            hrefs_after(
+                &["/b/.html#x", "/b/.html/#x", "/b/.html/index.html#x"],
+                &ids
+            ),
+            ["/b/.html#c-x", "/b/.html/#c-x", "/b/.html/index.html#c-x"]
+        );
     }
 
     #[test]
     fn two_pages_at_b_and_b_slash_are_kept_apart() {
         // b.html and b/index.html in one site: each path is its own page, and the other spellings go where Static
         // Assets sends them (/b.html to /b, /b/index.html to /b/)
-        let ids = pages(&[("/b", "<h2 id=\"flat\">F</h2><h2 id=\"both\">B</h2>"), ("/b/", "<h2 id=\"folder\">D</h2><h2 id=\"both\">B</h2>")]);
+        let ids = pages(&[
+            ("/b", "<h2 id=\"flat\">F</h2><h2 id=\"both\">B</h2>"),
+            ("/b/", "<h2 id=\"folder\">D</h2><h2 id=\"both\">B</h2>"),
+        ]);
         assert_eq!(
-            hrefs_after(&["/b#flat", "/b#folder", "/b/#folder", "/b/#flat", "/b.html#flat", "/b.html#folder", "/b/index.html#folder", "/b/index.html#flat", "/b/index#folder", "/b#both", "/b/#both"], &ids),
-            ["/b#c-flat", "/b#folder", "/b/#c-folder", "/b/#flat", "/b.html#c-flat", "/b.html#folder", "/b/index.html#c-folder", "/b/index.html#flat", "/b/index#c-folder", "/b#c-both", "/b/#c-both"]
+            hrefs_after(
+                &[
+                    "/b#flat",
+                    "/b#folder",
+                    "/b/#folder",
+                    "/b/#flat",
+                    "/b.html#flat",
+                    "/b.html#folder",
+                    "/b/index.html#folder",
+                    "/b/index.html#flat",
+                    "/b/index#folder",
+                    "/b#both",
+                    "/b/#both"
+                ],
+                &ids
+            ),
+            [
+                "/b#c-flat",
+                "/b#folder",
+                "/b/#c-folder",
+                "/b/#flat",
+                "/b.html#c-flat",
+                "/b.html#folder",
+                "/b/index.html#c-folder",
+                "/b/index.html#flat",
+                "/b/index#c-folder",
+                "/b#c-both",
+                "/b/#c-both"
+            ]
         );
     }
 
@@ -415,14 +615,23 @@ mod tests {
         // to it (/b.html)
         let mut ids = pages(&[("/b/", converted)]);
         ids.insert("/b".to_string(), BTreeSet::new());
-        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#x", "/b.html#x", "/b/#c-x", "/b/index.html#c-x"]);
+        assert_eq!(
+            hrefs_after(&hrefs, &ids),
+            ["/b#x", "/b.html#x", "/b/#c-x", "/b/index.html#c-x"]
+        );
         // Not listed, /b is read as the page at /b/, and the link that worked gets the prefix: what the entry is for
         let ids = pages(&[("/b/", converted)]);
-        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#c-x", "/b.html#c-x", "/b/#c-x", "/b/index.html#c-x"]);
+        assert_eq!(
+            hrefs_after(&hrefs, &ids),
+            ["/b#c-x", "/b.html#c-x", "/b/#c-x", "/b/index.html#c-x"]
+        );
         // The other way round: /b/ from a template, /b from converted content
         let mut ids = pages(&[("/b", converted)]);
         ids.insert("/b/".to_string(), BTreeSet::new());
-        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#c-x", "/b.html#c-x", "/b/#x", "/b/index.html#x"]);
+        assert_eq!(
+            hrefs_after(&hrefs, &ids),
+            ["/b#c-x", "/b.html#c-x", "/b/#x", "/b/index.html#x"]
+        );
     }
 
     #[test]
@@ -452,25 +661,54 @@ mod tests {
     #[test]
     fn two_ids_that_become_one_are_an_error() {
         let ids = BTreeMap::new();
-        let why = rewrite_content_anchors("<h2 id=\"x\">X</h2><h2 id=\"c-x\">X2</h2>", "/guide/a/", &ids).unwrap_err();
-        assert!(why.starts_with("/guide/a/: the ids \"x\" and \"c-x\" are both \"c-x\""), "{why}");
-        let why = rewrite_content_anchors("<h2 id=\"c-x\">X2</h2><p>t</p><h2 id=\"x\">X</h2>", "/guide/a/", &ids).unwrap_err();
-        assert!(why.starts_with("/guide/a/: the ids \"c-x\" and \"x\" are both \"c-x\""), "{why}");
+        let why = rewrite_content_anchors(
+            "<h2 id=\"x\">X</h2><h2 id=\"c-x\">X2</h2>",
+            "/guide/a/",
+            &ids,
+        )
+        .unwrap_err();
+        assert!(
+            why.starts_with("/guide/a/: the ids \"x\" and \"c-x\" are both \"c-x\""),
+            "{why}"
+        );
+        let why = rewrite_content_anchors(
+            "<h2 id=\"c-x\">X2</h2><p>t</p><h2 id=\"x\">X</h2>",
+            "/guide/a/",
+            &ids,
+        )
+        .unwrap_err();
+        assert!(
+            why.starts_with("/guide/a/: the ids \"c-x\" and \"x\" are both \"c-x\""),
+            "{why}"
+        );
         // The same id written twice is the converter's to say: nothing here makes it one
-        assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><h2 id=\"x\">X</h2>", "/", &ids).unwrap(), "<h2 id=\"c-x\">X</h2><h2 id=\"c-x\">X</h2>");
+        assert_eq!(
+            rewrite_content_anchors("<h2 id=\"x\">X</h2><h2 id=\"x\">X</h2>", "/", &ids).unwrap(),
+            "<h2 id=\"c-x\">X</h2><h2 id=\"c-x\">X</h2>"
+        );
     }
 
     #[test]
     fn a_link_is_not_made_into_what_the_check_would_misread() {
         // The fragment decodes to characters an id cannot have: the link stays as written (nothing is written into
         // the attribute that could end it), and the check refuses the id where it is
-        let ids = pages(&[("/b/", "<h2 id='a\"b'>q</h2><h2 id=\"a b\">s</h2><h2 id=\"50%\">p</h2>")]);
+        let ids = pages(&[(
+            "/b/",
+            "<h2 id='a\"b'>q</h2><h2 id=\"a b\">s</h2><h2 id=\"50%\">p</h2>",
+        )]);
         for href in ["/b/#a%22b", "/b/#a%20b", "/b/#50%25", "/b/#%FF"] {
             let html = format!("<p><a href=\"{href}\">x</a></p>");
-            assert_eq!(rewrite_content_anchors(&html, "/a/", &ids).unwrap(), html, "{href}");
+            assert_eq!(
+                rewrite_content_anchors(&html, "/a/", &ids).unwrap(),
+                html,
+                "{href}"
+            );
         }
         let own = "<h2 id=\"a b\">s</h2><a href=\"#a%20b\">x</a>";
-        assert_eq!(rewrite_content_anchors(own, "/a/", &ids).unwrap(), "<h2 id=\"c-a b\">s</h2><a href=\"#a%20b\">x</a>");
+        assert_eq!(
+            rewrite_content_anchors(own, "/a/", &ids).unwrap(),
+            "<h2 id=\"c-a b\">s</h2><a href=\"#a%20b\">x</a>"
+        );
         assert!(check_trusted_html("<h2 id=\"c-a b\">s</h2>").is_err());
     }
 }

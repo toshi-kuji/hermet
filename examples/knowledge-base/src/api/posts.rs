@@ -28,12 +28,27 @@ pub async fn csv(ctx: context::LoggedInApiGet) -> Result<Option<File>, Reject> {
         .await?
         .results()?;
     // A published post links to its article; the others have no address yet
-    let urls: Vec<Option<String>> =
-        posts.iter().map(|p| p.slug.as_ref().filter(|_| p.status == "published").map(|s| format!("/articles/{s}"))).collect();
+    let urls: Vec<Option<String>> = posts
+        .iter()
+        .map(|p| {
+            p.slug
+                .as_ref()
+                .filter(|_| p.status == "published")
+                .map(|s| format!("/articles/{s}"))
+        })
+        .collect();
     let rows: Vec<csv::Row> = posts
         .iter()
         .zip(&urls)
-        .map(|(p, url)| csv::Row { id: p.id, title: &p.title, status: &p.status, url: url.as_deref(), updated_at: &p.updated_at })
+        .map(|(p, url)| csv::Row {
+            id: p.id,
+            title: &p.title,
+            status: &p.status,
+            url: url.as_deref(),
+            updated_at: &p.updated_at,
+        })
         .collect();
-    Ok(Some(File::bytes(FileKind::Csv, csv::file(&rows).into_bytes()).download_as("my-posts.csv")))
+    Ok(Some(
+        File::bytes(FileKind::Csv, csv::file(&rows).into_bytes()).download_as("my-posts.csv"),
+    ))
 }

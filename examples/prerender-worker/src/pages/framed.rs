@@ -10,5 +10,8 @@ pub struct Framed {
 hermet::template!(Framed, "pages/framed.html");
 
 pub async fn load() -> Result<Option<Framed>> {
-    Ok(Some(Framed { body: "HERMET_PRERENDER_WORKER_FRAMED: a page in the layout, rendered natively at build time." }))
+    Ok(Some(Framed {
+        body:
+            "HERMET_PRERENDER_WORKER_FRAMED: a page in the layout, rendered natively at build time.",
+    }))
 }

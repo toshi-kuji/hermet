@@ -15,7 +15,8 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(
-        Worker::new("hermet-shared-kv-checks").compatibility_date("2026-11-13")
+        Worker::new("hermet-shared-kv-checks")
+            .compatibility_date("2026-11-13")
             .env(NOTICES, bindings::kv().id("shared-kv-checks-notices"))
             .env(SESSIONS, bindings::kv().id("shared-kv-checks-sessions"))
             .env(OTHER, bindings::kv().id("shared-kv-checks-other"))

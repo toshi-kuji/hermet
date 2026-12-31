@@ -39,14 +39,20 @@ impl AccessApp {
         assert!(!t.is_empty(), "the team name is empty");
         let mut i = 0;
         while i < t.len() {
-            assert!(t[i].is_ascii_lowercase() || t[i].is_ascii_digit() || t[i] == b'-', "the team name is the part before .cloudflareaccess.com");
+            assert!(
+                t[i].is_ascii_lowercase() || t[i].is_ascii_digit() || t[i] == b'-',
+                "the team name is the part before .cloudflareaccess.com"
+            );
             i += 1;
         }
         let a = aud.as_bytes();
         assert!(a.len() == 64, "the AUD tag is 64 hexadecimal digits");
         let mut i = 0;
         while i < a.len() {
-            assert!(a[i].is_ascii_digit() || (a[i] >= b'a' && a[i] <= b'f'), "the AUD tag is 64 hexadecimal digits");
+            assert!(
+                a[i].is_ascii_digit() || (a[i] >= b'a' && a[i] <= b'f'),
+                "the AUD tag is 64 hexadecimal digits"
+            );
             i += 1;
         }
         AccessApp { team, aud }
@@ -109,7 +115,11 @@ const SKEW: u64 = 60;
 /// Splits the token and reads the `kid`. Only RS256 is accepted, whatever the token says.
 pub(crate) fn header(token: &str) -> Result<(String, [&str; 3]), NoIdentity> {
     let mut parts = token.split('.');
-    let (Some(h), Some(p), Some(s), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return Err(NoIdentity::Malformed) };
+    let (Some(h), Some(p), Some(s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(NoIdentity::Malformed);
+    };
     let head = object(h)?;
     if head.get("alg").and_then(|v| v.as_str()) != Some("RS256") || head.get("crit").is_some() {
         return Err(NoIdentity::Algorithm);
@@ -121,11 +131,18 @@ pub(crate) fn header(token: &str) -> Result<(String, [&str; 3]), NoIdentity> {
 }
 
 fn object(part: &str) -> Result<serde_json::Map<String, serde_json::Value>, NoIdentity> {
-    base64url(part).and_then(|b| serde_json::from_slice(&b).ok()).ok_or(NoIdentity::Malformed)
+    base64url(part)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or(NoIdentity::Malformed)
 }
 
 /// What a token whose signature is good says of who asks.
-pub(crate) fn claims(payload: &str, issuer: &str, aud: &str, now: u64) -> Result<AccessIdentity, NoIdentity> {
+pub(crate) fn claims(
+    payload: &str,
+    issuer: &str,
+    aud: &str,
+    now: u64,
+) -> Result<AccessIdentity, NoIdentity> {
     let c = object(payload)?;
     let text = |k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or_default();
     if text("iss") != issuer {
@@ -140,7 +157,9 @@ pub(crate) fn claims(payload: &str, issuer: &str, aud: &str, now: u64) -> Result
         return Err(NoIdentity::Audience);
     }
     let at = |k: &str| c.get(k).and_then(|v| v.as_u64());
-    let Some(exp) = at("exp") else { return Err(NoIdentity::Time) };
+    let Some(exp) = at("exp") else {
+        return Err(NoIdentity::Time);
+    };
     let not_yet = |k: &str| c.contains_key(k) && !at(k).is_some_and(|t| t <= now + SKEW);
     if exp <= now || not_yet("nbf") || not_yet("iat") {
         return Err(NoIdentity::Time);
@@ -148,14 +167,21 @@ pub(crate) fn claims(payload: &str, issuer: &str, aud: &str, now: u64) -> Result
     if text("type") != "app" {
         return Err(NoIdentity::Kind);
     }
-    if c.contains_key("common_name") || c.contains_key("service_token_id") || c.get("service_token_status").is_some_and(|v| v != &serde_json::Value::Bool(false)) {
+    if c.contains_key("common_name")
+        || c.contains_key("service_token_id")
+        || c.get("service_token_status")
+            .is_some_and(|v| v != &serde_json::Value::Bool(false))
+    {
         return Err(NoIdentity::Service);
     }
     let (subject, email) = (text("sub"), text("email"));
     if subject.trim().is_empty() || email.trim().is_empty() {
         return Err(NoIdentity::NotAPerson);
     }
-    Ok(AccessIdentity { subject: subject.into(), email: email.into() })
+    Ok(AccessIdentity {
+        subject: subject.into(),
+        email: email.into(),
+    })
 }
 
 /// base64url without padding, and nothing else.
@@ -206,16 +232,26 @@ enum Lookup<T> {
 
 impl<T: Clone> Keys<T> {
     fn lookup(&mut self, kid: &str, now: u64) -> Lookup<T> {
-        if self.read.is_some_and(|at| now.saturating_sub(at) < FRESH_SECS) {
+        if self
+            .read
+            .is_some_and(|at| now.saturating_sub(at) < FRESH_SECS)
+        {
             if let Some((_, key)) = self.keys.iter().find(|(id, _)| id == kid) {
                 return Lookup::Answer(Ok(key.clone()));
             }
         }
-        if self.attempt.is_some_and(|at| now.saturating_sub(at) < COOLDOWN_SECS) {
+        if self
+            .attempt
+            .is_some_and(|at| now.saturating_sub(at) < COOLDOWN_SECS)
+        {
             if self.loading {
                 return Lookup::Wait;
             }
-            return Lookup::Answer(Err(if self.read == self.attempt { NoIdentity::Signature } else { NoIdentity::Keys }));
+            return Lookup::Answer(Err(if self.read == self.attempt {
+                NoIdentity::Signature
+            } else {
+                NoIdentity::Keys
+            }));
         }
         self.attempt = Some(now);
         self.loading = true;
@@ -266,27 +302,51 @@ mod check {
         JsFuture::from(f.apply(&subtle, args)?.dyn_into::<Promise>()?).await
     }
 
-    async fn import_keys(issuer: &str, body: &serde_json::Value) -> Result<Vec<(String, JsValue)>, JsValue> {
+    async fn import_keys(
+        issuer: &str,
+        body: &serde_json::Value,
+    ) -> Result<Vec<(String, JsValue)>, JsValue> {
         let (subtle, import_key) = subtle_method("importKey")?;
-        let alg = obj(&[("name", "RSASSA-PKCS1-v1_5".into()), ("hash", "SHA-256".into())]);
+        let alg = obj(&[
+            ("name", "RSASSA-PKCS1-v1_5".into()),
+            ("hash", "SHA-256".into()),
+        ]);
         let format: JsValue = "jwk".into();
         let usages = Array::of1(&"verify".into());
         let mut pending = Vec::new();
-        for k in body.get("keys").and_then(|k| k.as_array()).into_iter().flatten() {
+        for k in body
+            .get("keys")
+            .and_then(|k| k.as_array())
+            .into_iter()
+            .flatten()
+        {
             let f = |n: &str| k.get(n).and_then(|v| v.as_str()).unwrap_or_default();
             if f("kty") != "RSA" || f("kid").is_empty() || !matches!(f("alg"), "RS256" | "") {
                 continue;
             }
             let kid = f("kid").to_string();
-            let jwk = obj(&[("kty", "RSA".into()), ("alg", "RS256".into()), ("n", f("n").into()), ("e", f("e").into())]);
+            let jwk = obj(&[
+                ("kty", "RSA".into()),
+                ("alg", "RS256".into()),
+                ("n", f("n").into()),
+                ("e", f("e").into()),
+            ]);
             let args = Array::of5(&format, &jwk, &alg, &false.into(), &usages);
             // One key that cannot be read does not take the others with it: a token of that key alone is refused
-            match import_key.apply(&subtle, &args).and_then(|p| p.dyn_into::<Promise>()) {
+            match import_key
+                .apply(&subtle, &args)
+                .and_then(|p| p.dyn_into::<Promise>())
+            {
                 Ok(promise) => pending.push((kid, JsFuture::from(promise))),
                 Err(e) => worker::console_error!("the key {kid} of {issuer} cannot be read: {e:?}"),
             }
         }
-        let results = futures_util::future::join_all(pending.into_iter().map(|(kid, fut)| async move { (kid, fut.await) })).await;
+        let results = futures_util::future::join_all(
+            pending
+                .into_iter()
+                .map(|(kid, fut)| async move { (kid, fut.await) }),
+        )
+        .await;
         let mut out = Vec::with_capacity(results.len());
         for (kid, res) in results {
             match res {
@@ -302,8 +362,16 @@ mod check {
         init.with_redirect(worker::RequestRedirect::Manual);
         let req = worker::Request::new_with_init(&format!("{issuer}/cdn-cgi/access/certs"), &init)?;
         let signal = Reflect::get(&worker::js_sys::global(), &"AbortSignal".into())?;
-        let timeout = Reflect::get(&signal, &"timeout".into())?.dyn_into::<Function>()?.call1(&signal, &TIMEOUT_MS.into())?;
-        let mut res = worker::Fetch::Request(req).send_with_signal(&timeout.unchecked_into::<worker::web_sys::AbortSignal>().into()).await?;
+        let timeout = Reflect::get(&signal, &"timeout".into())?
+            .dyn_into::<Function>()?
+            .call1(&signal, &TIMEOUT_MS.into())?;
+        let mut res = worker::Fetch::Request(req)
+            .send_with_signal(
+                &timeout
+                    .unchecked_into::<worker::web_sys::AbortSignal>()
+                    .into(),
+            )
+            .await?;
         if res.status_code() != 200 {
             return Err("the keys answered another status than 200".into());
         }
@@ -313,11 +381,18 @@ mod check {
 
     // Workers cannot share a pending I/O promise across requests. Concurrent callers
     // use their own bounded timers and read the completed list from the isolate.
-    async fn key(issuer: &str, kid: &str, now: u64, ctx: &worker::Context) -> Result<JsValue, NoIdentity> {
+    async fn key(
+        issuer: &str,
+        kid: &str,
+        now: u64,
+        ctx: &worker::Context,
+    ) -> Result<JsValue, NoIdentity> {
         let mut waited = 0;
         let mut delay = 10;
         loop {
-            match KEYS.with_borrow_mut(|all| all.entry(issuer.to_owned()).or_default().lookup(kid, now)) {
+            match KEYS
+                .with_borrow_mut(|all| all.entry(issuer.to_owned()).or_default().lookup(kid, now))
+            {
                 Lookup::Answer(answer) => return answer,
                 Lookup::Wait => {
                     if waited >= TIMEOUT_MS {
@@ -334,11 +409,17 @@ mod check {
                     use futures_util::FutureExt;
                     let issuer = issuer.to_owned();
                     let refresh = async move {
-                        let keys = fetch_keys(&issuer).await.map_err(|e| {
-                            worker::console_error!("the keys of {issuer} cannot be read: {e:?}");
-                        }).ok();
+                        let keys = fetch_keys(&issuer)
+                            .await
+                            .map_err(|e| {
+                                worker::console_error!(
+                                    "the keys of {issuer} cannot be read: {e:?}"
+                                );
+                            })
+                            .ok();
                         KEYS.with_borrow_mut(|all| all.get_mut(&issuer).unwrap().finish(now, keys));
-                    }.shared();
+                    }
+                    .shared();
                     ctx.wait_until(refresh.clone());
                     refresh.await;
                 }
@@ -346,7 +427,12 @@ mod check {
         }
     }
 
-    pub(crate) async fn verify(app: AccessApp, token: &str, now: u64, ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
+    pub(crate) async fn verify(
+        app: AccessApp,
+        token: &str,
+        now: u64,
+        ctx: &worker::Context,
+    ) -> Result<AccessIdentity, NoIdentity> {
         let (kid, [h, p, s]) = header(token)?;
         let issuer = app.issuer();
         // What it says is read first: a token of another application costs no request for keys. Nothing of it is used
@@ -354,7 +440,12 @@ mod check {
         let who = claims(p, &issuer, app.aud, now)?;
         let signature = base64url(s).ok_or(NoIdentity::Malformed)?;
         let key = key(&issuer, &kid, now, ctx).await?;
-        let args = Array::of4(&"RSASSA-PKCS1-v1_5".into(), &key, &Uint8Array::from(&signature[..]), &Uint8Array::from(format!("{h}.{p}").as_bytes()));
+        let args = Array::of4(
+            &"RSASSA-PKCS1-v1_5".into(),
+            &key,
+            &Uint8Array::from(&signature[..]),
+            &Uint8Array::from(format!("{h}.{p}").as_bytes()),
+        );
         match subtle("verify", &args).await {
             Ok(v) if v.as_bool() == Some(true) => Ok(who),
             _ => Err(NoIdentity::Signature),
@@ -364,13 +455,23 @@ mod check {
 
 /// The person of the request, from the value of its `Cf-Access-Jwt-Assertion`, or why there is none.
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn identify(app: AccessApp, assertion: Option<&str>, now: u64, ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
+pub(crate) async fn identify(
+    app: AccessApp,
+    assertion: Option<&str>,
+    now: u64,
+    ctx: &worker::Context,
+) -> Result<AccessIdentity, NoIdentity> {
     check::verify(app, assertion.ok_or(NoIdentity::Missing)?, now, ctx).await
 }
 
 /// There is no Web Crypto outside a Worker: no one is let in.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn identify(_app: AccessApp, _assertion: Option<&str>, _now: u64, _ctx: &worker::Context) -> Result<AccessIdentity, NoIdentity> {
+pub(crate) async fn identify(
+    _app: AccessApp,
+    _assertion: Option<&str>,
+    _now: u64,
+    _ctx: &worker::Context,
+) -> Result<AccessIdentity, NoIdentity> {
     Err(NoIdentity::Missing)
 }
 
@@ -419,7 +520,9 @@ mod tests {
         bytes
             .chunks(3)
             .flat_map(|c| {
-                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                let n = (c[0] as u32) << 16
+                    | (*c.get(1).unwrap_or(&0) as u32) << 8
+                    | *c.get(2).unwrap_or(&0) as u32;
                 (0..=c.len()).map(move |i| ABC[(n >> (18 - 6 * i) & 63) as usize] as char)
             })
             .collect()
@@ -435,26 +538,49 @@ mod tests {
         for (name, value) in changes.as_object().unwrap() {
             match value {
                 Value::Null => claims_.as_object_mut().unwrap().remove(name),
-                _ => claims_.as_object_mut().unwrap().insert(name.clone(), value.clone()),
+                _ => claims_
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(name.clone(), value.clone()),
             };
         }
-        claims(&encode(claims_.to_string().as_bytes()), &STAFF.issuer(), STAFF.aud, NOW)
+        claims(
+            &encode(claims_.to_string().as_bytes()),
+            &STAFF.issuer(),
+            STAFF.aud,
+            NOW,
+        )
     }
 
     #[test]
     fn a_person_is_known_by_subject_and_email() {
         let who = with(json!({})).unwrap();
-        assert_eq!((who.subject(), who.email()), ("7335d417", "clerk@example.com"));
+        assert_eq!(
+            (who.subject(), who.email()),
+            ("7335d417", "clerk@example.com")
+        );
         assert!(with(json!({ "aud": AUD })).is_ok(), "one audience, as text");
-        assert!(with(json!({ "aud": ["0".repeat(64), AUD] })).is_ok(), "among others");
-        assert!(with(json!({ "nbf": NOW + SKEW, "iat": NOW + SKEW })).is_ok(), "the two clocks may differ a little");
-        assert!(with(json!({ "service_token_status": false })).is_ok(), "what Access writes for a person");
+        assert!(
+            with(json!({ "aud": ["0".repeat(64), AUD] })).is_ok(),
+            "among others"
+        );
+        assert!(
+            with(json!({ "nbf": NOW + SKEW, "iat": NOW + SKEW })).is_ok(),
+            "the two clocks may differ a little"
+        );
+        assert!(
+            with(json!({ "service_token_status": false })).is_ok(),
+            "what Access writes for a person"
+        );
     }
 
     #[test]
     fn everything_else_is_refused() {
         for (changes, why) in [
-            (json!({ "iss": "https://elsewhere.cloudflareaccess.com" }), NoIdentity::Issuer),
+            (
+                json!({ "iss": "https://elsewhere.cloudflareaccess.com" }),
+                NoIdentity::Issuer,
+            ),
             (json!({ "iss": null }), NoIdentity::Issuer),
             (json!({ "aud": ["0".repeat(64)] }), NoIdentity::Audience),
             (json!({ "aud": null }), NoIdentity::Audience),
@@ -467,43 +593,93 @@ mod tests {
             (json!({ "iat": "now" }), NoIdentity::Time),
             (json!({ "type": "org" }), NoIdentity::Kind),
             (json!({ "type": null }), NoIdentity::Kind),
-            (json!({ "common_name": "ci.access", "sub": "" }), NoIdentity::Service),
+            (
+                json!({ "common_name": "ci.access", "sub": "" }),
+                NoIdentity::Service,
+            ),
             (json!({ "common_name": "ci.access" }), NoIdentity::Service),
             (json!({ "service_token_id": "1" }), NoIdentity::Service),
             (json!({ "service_token_status": true }), NoIdentity::Service),
             (json!({ "sub": "" }), NoIdentity::NotAPerson),
             (json!({ "sub": " " }), NoIdentity::NotAPerson),
             (json!({ "email": null }), NoIdentity::NotAPerson),
-            (json!({ "email": ["clerk@example.com"] }), NoIdentity::NotAPerson),
+            (
+                json!({ "email": ["clerk@example.com"] }),
+                NoIdentity::NotAPerson,
+            ),
         ] {
             assert_eq!(with(changes.clone()), Err(why), "{changes}");
         }
         for payload in ["", "e30", "bnVsbA", "W10", "!!", "a"] {
-            assert!(claims(payload, &STAFF.issuer(), STAFF.aud, NOW).is_err(), "{payload}");
+            assert!(
+                claims(payload, &STAFF.issuer(), STAFF.aud, NOW).is_err(),
+                "{payload}"
+            );
         }
     }
 
     #[test]
     fn only_rs256_and_three_parts() {
         let token = |head: Value| format!("{}.p.s", encode(head.to_string().as_bytes()));
-        assert_eq!(header(&token(json!({ "alg": "RS256", "kid": "a" }))), Ok(("a".to_string(), [encode(json!({ "alg": "RS256", "kid": "a" }).to_string().as_bytes()).as_str(), "p", "s"])));
+        assert_eq!(
+            header(&token(json!({ "alg": "RS256", "kid": "a" }))),
+            Ok((
+                "a".to_string(),
+                [
+                    encode(json!({ "alg": "RS256", "kid": "a" }).to_string().as_bytes()).as_str(),
+                    "p",
+                    "s"
+                ]
+            ))
+        );
         for alg in ["none", "HS256", "RS512", "rs256", "ES256"] {
-            assert_eq!(header(&token(json!({ "alg": alg, "kid": "a" }))), Err(NoIdentity::Algorithm), "{alg}");
+            assert_eq!(
+                header(&token(json!({ "alg": alg, "kid": "a" }))),
+                Err(NoIdentity::Algorithm),
+                "{alg}"
+            );
         }
-        assert_eq!(header(&token(json!({ "kid": "a" }))), Err(NoIdentity::Algorithm));
-        assert_eq!(header(&token(json!({ "alg": "RS256", "kid": "a", "crit": ["b64"] }))), Err(NoIdentity::Algorithm));
-        assert_eq!(header(&token(json!({ "alg": "RS256" }))), Err(NoIdentity::Malformed));
-        assert_eq!(header(&token(json!({ "alg": "RS256", "kid": "" }))), Err(NoIdentity::Malformed));
+        assert_eq!(
+            header(&token(json!({ "kid": "a" }))),
+            Err(NoIdentity::Algorithm)
+        );
+        assert_eq!(
+            header(&token(
+                json!({ "alg": "RS256", "kid": "a", "crit": ["b64"] })
+            )),
+            Err(NoIdentity::Algorithm)
+        );
+        assert_eq!(
+            header(&token(json!({ "alg": "RS256" }))),
+            Err(NoIdentity::Malformed)
+        );
+        assert_eq!(
+            header(&token(json!({ "alg": "RS256", "kid": "" }))),
+            Err(NoIdentity::Malformed)
+        );
         let good = token(json!({ "alg": "RS256", "kid": "a" }));
         // Two headers of the same name arrive joined with a comma
-        for text in ["", "abc", "a.b", &format!("{good}.x"), &format!("{good}, {good}")] {
+        for text in [
+            "",
+            "abc",
+            "a.b",
+            &format!("{good}.x"),
+            &format!("{good}, {good}"),
+        ] {
             assert_eq!(header(text), Err(NoIdentity::Malformed), "{text}");
         }
     }
 
     #[test]
     fn base64url_reads_its_own_letters_only() {
-        for bytes in [&b""[..], b"a", b"ab", b"abc", &[0xff, 0xfe, 0xfd, 0xfc, 0], &(0..=255).collect::<Vec<u8>>()] {
+        for bytes in [
+            &b""[..],
+            b"a",
+            b"ab",
+            b"abc",
+            &[0xff, 0xfe, 0xfd, 0xfc, 0],
+            &(0..=255).collect::<Vec<u8>>(),
+        ] {
             assert_eq!(base64url(&encode(bytes)).as_deref(), Some(bytes));
         }
         for text in ["a", "YQ==", "a+b/", "YQ\n", "あ"] {

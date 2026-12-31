@@ -42,7 +42,10 @@ pub fn session_id_from(bytes: &[u8; 16]) -> String {
 
 /// Whether an ID from a cookie has the form Hermet creates (22 base64url characters). If not, KV is not read.
 pub fn valid_session_id(id: &str) -> bool {
-    id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    id.len() == 22
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 /// The version of how sessions are protected (plan 7.3). Written into stored sessions; the Gate does not accept anything older than the current version.
@@ -143,7 +146,12 @@ impl SessionCookie<'_> {
             Some(expires) => session_cookie_mac(key, self.key, self.tag, self.id, expires),
             None => session_cookie_mac_before(key, self.key, self.tag, self.id),
         };
-        made.len() == self.mac.len() && made.bytes().zip(self.mac.bytes()).fold(0u8, |differs, (a, b)| differs | (a ^ b)) == 0
+        made.len() == self.mac.len()
+            && made
+                .bytes()
+                .zip(self.mac.bytes())
+                .fold(0u8, |differs, (a, b)| differs | (a ^ b))
+                == 0
     }
 
     /// Whether the expiry the cookie carries has come (at `now_secs`, Unix seconds): the session cannot be used, and
@@ -159,28 +167,53 @@ impl SessionCookie<'_> {
 /// ID and the session's expiry (Unix seconds) under a session key, as 22 base64url characters. `key` is the secret's
 /// value ([`hermet_syntax::session_key_value`]). The text it is made over starts with another name than the form of
 /// before has, so that a MAC of one form is never one of the other.
-pub fn session_cookie_mac(key: &str, key_number: u32, tag: &str, id: &str, expires_secs: u64) -> String {
-    let mac = hermet_syntax::hmac_sha256(key.as_bytes(), format!("hermet-session-cookie-2:{key_number}:{tag}.{id}.{expires_secs}").as_bytes());
+pub fn session_cookie_mac(
+    key: &str,
+    key_number: u32,
+    tag: &str,
+    id: &str,
+    expires_secs: u64,
+) -> String {
+    let mac = hermet_syntax::hmac_sha256(
+        key.as_bytes(),
+        format!("hermet-session-cookie-2:{key_number}:{tag}.{id}.{expires_secs}").as_bytes(),
+    );
     hermet_syntax::base64url(&mac[..16])
 }
 
 /// The MAC of a cookie of the form of before (no expiry; issued from 2026-12-13 until Issue #322), read until those
 /// cookies have expired. No cookie of this form is made any more.
 fn session_cookie_mac_before(key: &str, key_number: u32, tag: &str, id: &str) -> String {
-    let mac = hermet_syntax::hmac_sha256(key.as_bytes(), format!("hermet-session-cookie:{key_number}:{tag}.{id}").as_bytes());
+    let mac = hermet_syntax::hmac_sha256(
+        key.as_bytes(),
+        format!("hermet-session-cookie:{key_number}:{tag}.{id}").as_bytes(),
+    );
     hermet_syntax::base64url(&mac[..16])
 }
 
 /// The cookie value (`user tag.session ID.key number.expiry.MAC`), made with the session key of that number.
 /// `expires_secs` is the session's expiry as stored (Unix seconds).
-pub fn session_cookie_value(tag: &str, id: &str, key_number: u32, key: &str, expires_secs: u64) -> String {
-    format!("{tag}.{id}.{key_number}.{expires_secs}.{}", session_cookie_mac(key, key_number, tag, id, expires_secs))
+pub fn session_cookie_value(
+    tag: &str,
+    id: &str,
+    key_number: u32,
+    key: &str,
+    expires_secs: u64,
+) -> String {
+    format!(
+        "{tag}.{id}.{key_number}.{expires_secs}.{}",
+        session_cookie_mac(key, key_number, tag, id, expires_secs)
+    )
 }
 
 /// The expiry of a cookie, as Hermet writes it: a positive whole number of seconds in decimal, without a leading
 /// zero, of at most 12 digits (later than any session can last for a long time to come).
 fn expiry_digits(text: &str) -> Option<u64> {
-    if text.is_empty() || text.len() > 12 || text.starts_with('0') || !text.bytes().all(|c| c.is_ascii_digit()) {
+    if text.is_empty()
+        || text.len() > 12
+        || text.starts_with('0')
+        || !text.bytes().all(|c| c.is_ascii_digit())
+    {
         return None;
     }
     text.parse().ok()
@@ -199,7 +232,13 @@ pub fn parse_session_cookie(value: &str) -> Option<SessionCookie<'_>> {
     if !valid_session_id(tag) || !valid_session_id(id) || !valid_session_id(mac) {
         return None;
     }
-    Some(SessionCookie { tag, id, key: hermet_syntax::session_key_digits(key)?, expires, mac })
+    Some(SessionCookie {
+        tag,
+        id,
+        key: hermet_syntax::session_key_digits(key)?,
+        expires,
+        mac,
+    })
 }
 
 /// Whether the marker that revoked the user (the `revoked:` value: the revocation time in Unix milliseconds) refuses this session.
@@ -207,7 +246,11 @@ pub fn parse_session_cookie(value: &str) -> Option<SessionCookie<'_>> {
 /// (a broken marker must not let a revoked user through. Fixed 2026-11-18 after a review comment).
 /// When it cannot be read, `Err(())` is returned so the caller can log it.
 pub fn revoked_by(marker: &str, created_ms: u64) -> Result<bool, ()> {
-    marker.trim().parse::<u64>().map(|at| created_ms <= at).map_err(|_| ())
+    marker
+        .trim()
+        .parse::<u64>()
+        .map(|at| created_ms <= at)
+        .map_err(|_| ())
 }
 
 /// The KV key of the marker that revoked all of a user's sessions (`revoke_user`; plan 7.3, D37).
@@ -240,7 +283,12 @@ pub fn ended_ref_key(session_ref: &str) -> String {
 
 /// Whether setting keys and values are within the rules (keys are alphanumerics and `- _ : .`, up to 64 characters; up to 2 KB total).
 pub fn session_values_ok(values: &[(String, String)]) -> bool {
-    let key_ok = |k: &str| !k.is_empty() && k.len() <= 64 && k.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c));
+    let key_ok = |k: &str| {
+        !k.is_empty()
+            && k.len() <= 64
+            && k.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+    };
     let size: usize = values.iter().map(|(k, v)| k.len() + v.len()).sum();
     size <= SESSION_VALUES_LIMIT && values.iter().all(|(k, _)| key_ok(k))
 }
@@ -260,7 +308,12 @@ pub enum SetRefused {
 ///   moment ago, and its values go in `start`.
 /// - `cookie_retired`: `end` (or a `start` whose new session was ended again) retired the cookie's ID in this request.
 /// - `id`, `logged_in`: the cookie's ID, and whether it was accepted as a session.
-pub fn set_target(started: bool, cookie_retired: bool, id: Option<&str>, logged_in: bool) -> Result<&str, SetRefused> {
+pub fn set_target(
+    started: bool,
+    cookie_retired: bool,
+    id: Option<&str>,
+    logged_in: bool,
+) -> Result<&str, SetRefused> {
     if started {
         return Err(SetRefused::AfterStart);
     }
@@ -277,12 +330,27 @@ mod tests {
         // Logged in, nothing else happened: the cookie's session
         assert_eq!(set_target(false, false, Some("id1"), true), Ok("id1"));
         // After start, for a guest and for someone logged in alike: the values belong in start
-        assert_eq!(set_target(true, false, None, false), Err(SetRefused::AfterStart));
-        assert_eq!(set_target(true, true, Some("id1"), true), Err(SetRefused::AfterStart));
+        assert_eq!(
+            set_target(true, false, None, false),
+            Err(SetRefused::AfterStart)
+        );
+        assert_eq!(
+            set_target(true, true, Some("id1"), true),
+            Err(SetRefused::AfterStart)
+        );
         // A guest; a cookie that was not accepted; a session ended in this request
-        assert_eq!(set_target(false, false, None, false), Err(SetRefused::NotLoggedIn));
-        assert_eq!(set_target(false, false, Some("id1"), false), Err(SetRefused::NotLoggedIn));
-        assert_eq!(set_target(false, true, Some("id1"), true), Err(SetRefused::NotLoggedIn));
+        assert_eq!(
+            set_target(false, false, None, false),
+            Err(SetRefused::NotLoggedIn)
+        );
+        assert_eq!(
+            set_target(false, false, Some("id1"), false),
+            Err(SetRefused::NotLoggedIn)
+        );
+        assert_eq!(
+            set_target(false, true, Some("id1"), true),
+            Err(SetRefused::NotLoggedIn)
+        );
     }
 
     use super::*;
@@ -295,9 +363,20 @@ mod tests {
         let until_ms = unseen_end_until_ms(now_ms);
         assert_eq!(until_ms, now_ms + 400 * 24 * 3600 * 1000);
         // A session created just before, under the longest TTL there is, has expired by then: at any configured TTL
-        let (created_ms, expires_secs) = (now_ms - 1, (now_ms - 1) / 1000 + SESSION_TTL_MAX_DAYS as u64 * 24 * 3600);
+        let (created_ms, expires_secs) = (
+            now_ms - 1,
+            (now_ms - 1) / 1000 + SESSION_TTL_MAX_DAYS as u64 * 24 * 3600,
+        );
         for ttl_days in [1, 30, SESSION_TTL_MAX_DAYS as u64] {
-            assert!(session_expired(expires_secs, created_ms, ttl_days * 24 * 3600, until_ms / 1000), "{ttl_days}");
+            assert!(
+                session_expired(
+                    expires_secs,
+                    created_ms,
+                    ttl_days * 24 * 3600,
+                    until_ms / 1000
+                ),
+                "{ttl_days}"
+            );
         }
         assert_eq!(unseen_end_until_ms(u64::MAX), u64::MAX);
     }
@@ -319,7 +398,17 @@ mod tests {
         assert_eq!(revoked_by("1000", 1000), Ok(true));
         assert_eq!(revoked_by(" 1000\n", 1001), Ok(false));
         // An unreadable marker is Err (the caller refuses). It must not pass through
-        for bad in ["", " ", "abc", "-1", "1.5", "1e3", "１０００", "18446744073709551616", "1000 2000"] {
+        for bad in [
+            "",
+            " ",
+            "abc",
+            "-1",
+            "1.5",
+            "1e3",
+            "１０００",
+            "18446744073709551616",
+            "1000 2000",
+        ] {
             assert_eq!(revoked_by(bad, 1), Err(()), "{bad:?}");
         }
     }
@@ -333,7 +422,14 @@ mod tests {
         assert_eq!(id.len(), 22);
         assert!(valid_session_id(&id));
         assert_ne!(session_id_from(&[1u8; 16]), session_id_from(&[2u8; 16]));
-        for bad in ["", "short", "AAAAAAAAAAAAAAAAAAAAA=", "AAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAA/A", "a b"] {
+        for bad in [
+            "",
+            "short",
+            "AAAAAAAAAAAAAAAAAAAAA=",
+            "AAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAA/A",
+            "a b",
+        ] {
             assert!(!valid_session_id(bad), "{bad}");
         }
         assert_eq!(session_key("abc"), "session:abc");
@@ -347,11 +443,31 @@ mod tests {
         let day = 24 * 3600;
         let created = 1_000_000u64;
         let expires = created + 30 * day;
-        assert!(!session_expired(expires, created * 1000, 7 * day, created + 6 * day));
-        assert!(session_expired(expires, created * 1000, 7 * day, created + 7 * day));
-        assert!(session_expired(expires, created * 1000, 7 * day, created + 8 * day));
+        assert!(!session_expired(
+            expires,
+            created * 1000,
+            7 * day,
+            created + 6 * day
+        ));
+        assert!(session_expired(
+            expires,
+            created * 1000,
+            7 * day,
+            created + 7 * day
+        ));
+        assert!(session_expired(
+            expires,
+            created * 1000,
+            7 * day,
+            created + 8 * day
+        ));
         // Lengthening the TTL does not let it live past the stored expiry
-        assert!(session_expired(created + 7 * day, created * 1000, 30 * day, created + 8 * day));
+        assert!(session_expired(
+            created + 7 * day,
+            created * 1000,
+            30 * day,
+            created + 8 * day
+        ));
         // A session with expires or created set to 0 is treated as expired (never passes as having no expiry)
         assert!(session_expired(expires, 0, 7 * day, created + day));
         assert!(session_expired(0, created * 1000, 7 * day, created + day));
@@ -388,11 +504,17 @@ mod tests {
     #[test]
     fn the_cookie_and_its_mac() {
         let (tag, id) = (user_tag("alice"), session_id_from(&[9u8; 16]));
-        let (key, other) = (hermet_syntax::session_key_value(&[1u8; 32]), hermet_syntax::session_key_value(&[2u8; 32]));
+        let (key, other) = (
+            hermet_syntax::session_key_value(&[1u8; 32]),
+            hermet_syntax::session_key_value(&[2u8; 32]),
+        );
         let expires = 1_800_000_000;
         let value = session_cookie_value(&tag, &id, 1, &key, expires);
         let cookie = parse_session_cookie(&value).expect("the form Hermet makes");
-        assert_eq!((cookie.tag, cookie.id, cookie.key, cookie.expires), (tag.as_str(), id.as_str(), 1, Some(expires)));
+        assert_eq!(
+            (cookie.tag, cookie.id, cookie.key, cookie.expires),
+            (tag.as_str(), id.as_str(), 1, Some(expires))
+        );
         let mac = session_cookie_mac(&key, 1, &tag, &id, expires);
         assert_eq!(value, format!("{tag}.{id}.1.{expires}.{mac}"));
         assert!(cookie.made_with(&key) && !cookie.made_with(&other) && !cookie.made_with(""));
@@ -416,7 +538,8 @@ mod tests {
         // The key of number 2 makes another value for the same session, and each is read with its own key
         let second = session_cookie_value(&tag, &id, 2, &other, expires);
         assert_ne!(second, value);
-        assert!(parse_session_cookie(&second).is_some_and(|c| c.key == 2 && c.made_with(&other) && !c.made_with(&key)));
+        assert!(parse_session_cookie(&second)
+            .is_some_and(|c| c.key == 2 && c.made_with(&other) && !c.made_with(&key)));
         // Forms that are not read: no MAC, a part missing or added, a number or an expiry in another form
         let a = "AAAAAAAAAAAAAAAAAAAAAA";
         for bad in [
@@ -453,15 +576,24 @@ mod tests {
     fn the_cookie_of_before() {
         let (tag, id) = (user_tag("alice"), session_id_from(&[9u8; 16]));
         let key = hermet_syntax::session_key_value(&[1u8; 32]);
-        let before = format!("{tag}.{id}.1.{}", session_cookie_mac_before(&key, 1, &tag, &id));
+        let before = format!(
+            "{tag}.{id}.1.{}",
+            session_cookie_mac_before(&key, 1, &tag, &id)
+        );
         let cookie = parse_session_cookie(&before).expect("the form of before");
         assert_eq!((cookie.key, cookie.expires), (1, None));
         assert!(cookie.made_with(&key) && !cookie.expired(u64::MAX));
         // The MAC of before with an expiry added, and the MAC of now without its expiry, are not this site's values
         let mac_before = session_cookie_mac_before(&key, 1, &tag, &id);
-        assert!(!parse_session_cookie(&format!("{tag}.{id}.1.1800000000.{mac_before}")).unwrap().made_with(&key));
+        assert!(
+            !parse_session_cookie(&format!("{tag}.{id}.1.1800000000.{mac_before}"))
+                .unwrap()
+                .made_with(&key)
+        );
         let mac_now = session_cookie_mac(&key, 1, &tag, &id, 1_800_000_000);
-        assert!(!parse_session_cookie(&format!("{tag}.{id}.1.{mac_now}")).unwrap().made_with(&key));
+        assert!(!parse_session_cookie(&format!("{tag}.{id}.1.{mac_now}"))
+            .unwrap()
+            .made_with(&key));
     }
 
     /// A cookie has expired at its expiry, as a stored session does (`session_expired`): from that second on.
@@ -473,17 +605,27 @@ mod tests {
         let value = session_cookie_value(&tag, &id, 1, &key, expires);
         let cookie = parse_session_cookie(&value).unwrap();
         for now in [expires - 86_400, expires - 1, expires, expires + 1] {
-            assert_eq!(cookie.expired(now), session_expired(expires, created_ms, 86_400, now), "{now}");
+            assert_eq!(
+                cookie.expired(now),
+                session_expired(expires, created_ms, 86_400, now),
+                "{now}"
+            );
         }
         assert!(!cookie.expired(expires - 1) && cookie.expired(expires));
     }
 
     #[test]
     fn values() {
-        assert!(session_values_ok(&[("default_rev:minpo".into(), "2026-04".into())]));
+        assert!(session_values_ok(&[(
+            "default_rev:minpo".into(),
+            "2026-04".into()
+        )]));
         assert!(session_values_ok(&[]));
         assert!(!session_values_ok(&[("a b".into(), "x".into())]));
         assert!(!session_values_ok(&[("".into(), "x".into())]));
-        assert!(!session_values_ok(&[("k".into(), "x".repeat(SESSION_VALUES_LIMIT))]));
+        assert!(!session_values_ok(&[(
+            "k".into(),
+            "x".repeat(SESSION_VALUES_LIMIT)
+        )]));
     }
 }

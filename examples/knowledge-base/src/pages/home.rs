@@ -33,5 +33,9 @@ pub async fn load(ctx: context::Page) -> Result<Option<HomeView>> {
         title: a.title,
         summary: a.summary,
     });
-    Ok(Some(HomeView { count, search: Markup::of(&SearchView), rows: Markup::each(rows) }))
+    Ok(Some(HomeView {
+        count,
+        search: Markup::of(&SearchView),
+        rows: Markup::each(rows),
+    }))
 }

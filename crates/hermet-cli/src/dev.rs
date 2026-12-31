@@ -122,11 +122,17 @@ pub(crate) fn parse_vars(text: &str) -> Result<Vec<(String, String)>, String> {
             return Err(format!("{VARS_FILE} line {}: expected NAME=value", i + 1));
         };
         let name = name.trim();
-        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if name.is_empty()
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
             return Err(format!("{VARS_FILE} line {}: {name:?} is not a name (letters, digits and _, not starting with a digit)", i + 1));
         }
         let value = value.trim();
-        let value = [('"', '"'), ('\'', '\'')].iter().find_map(|(a, b)| value.strip_prefix(*a)?.strip_suffix(*b)).unwrap_or(value);
+        let value = [('"', '"'), ('\'', '\'')]
+            .iter()
+            .find_map(|(a, b)| value.strip_prefix(*a)?.strip_suffix(*b))
+            .unwrap_or(value);
         out.retain(|(n, _)| n != name);
         out.push((name.to_string(), value.to_string()));
     }
@@ -154,17 +160,27 @@ pub(crate) fn parse_headers(text: &str) -> Result<Vec<HeaderRule>, String> {
         let at = format!("_headers line {}", i + 1);
         if !raw.starts_with([' ', '\t']) {
             if !line.starts_with('/') {
-                return Err(format!("{at}: hermet dev reads path patterns only (not a full URL): {line}"));
+                return Err(format!(
+                    "{at}: hermet dev reads path patterns only (not a full URL): {line}"
+                ));
             }
-            rules.push(HeaderRule { pattern: line.to_string(), actions: Vec::new() });
+            rules.push(HeaderRule {
+                pattern: line.to_string(),
+                actions: Vec::new(),
+            });
             continue;
         }
-        let rule = rules.last_mut().ok_or_else(|| format!("{at}: a header before any path"))?;
+        let rule = rules
+            .last_mut()
+            .ok_or_else(|| format!("{at}: a header before any path"))?;
         if let Some(name) = line.strip_prefix('!') {
             rule.actions.push((name.trim().to_string(), None));
         } else {
-            let (name, value) = line.split_once(':').ok_or_else(|| format!("{at}: expected Name: value"))?;
-            rule.actions.push((name.trim().to_string(), Some(value.trim().to_string())));
+            let (name, value) = line
+                .split_once(':')
+                .ok_or_else(|| format!("{at}: expected Name: value"))?;
+            rule.actions
+                .push((name.trim().to_string(), Some(value.trim().to_string())));
         }
     }
     Ok(rules)
@@ -175,8 +191,25 @@ pub(crate) fn headers_json(rules: &[HeaderRule]) -> String {
     let items: Vec<String> = rules
         .iter()
         .map(|rule| {
-            let actions: Vec<String> = rule.actions.iter().map(|(name, value)| format!("[{},{}]", json_string(name), value.as_deref().map(json_string).unwrap_or_else(|| "null".to_string()))).collect();
-            format!("{{\"pattern\":{},\"actions\":[{}]}}", json_string(&rule.pattern), actions.join(","))
+            let actions: Vec<String> = rule
+                .actions
+                .iter()
+                .map(|(name, value)| {
+                    format!(
+                        "[{},{}]",
+                        json_string(name),
+                        value
+                            .as_deref()
+                            .map(json_string)
+                            .unwrap_or_else(|| "null".to_string())
+                    )
+                })
+                .collect();
+            format!(
+                "{{\"pattern\":{},\"actions\":[{}]}}",
+                json_string(&rule.pattern),
+                actions.join(",")
+            )
         })
         .collect();
     format!("[{}]", items.join(","))
@@ -187,7 +220,9 @@ pub(crate) fn files_json(entries: &[assets::Entry]) -> String {
     let items: Vec<String> = entries
         .iter()
         .map(|e| {
-            let kind = assets::content_type(&e.path).map(|t| json_string(&t)).unwrap_or_else(|| "null".to_string());
+            let kind = assets::content_type(&e.path)
+                .map(|t| json_string(&t))
+                .unwrap_or_else(|| "null".to_string());
             format!("{}:{{\"type\":{kind}}}", json_string(&e.path))
         })
         .collect();
@@ -240,7 +275,9 @@ pub(crate) struct Plan {
 /// The consumers as the `CONSUMERS` binding of `queue.js`: `{ "<queue>": { consumer, maxBatchSize, maxRetries,
 /// deadLetterQueue, retryDelay } }`, with Cloudflare's defaults where the configuration gives none (10 messages, 3
 /// retries, no wait before a retry). `retryDelay` is only said in the log: a retry is delivered again at once here.
-pub(crate) fn consumers_json(consumers: &[(target::QueueConsumer, target::QueueConsumerSettings)]) -> String {
+pub(crate) fn consumers_json(
+    consumers: &[(target::QueueConsumer, target::QueueConsumerSettings)],
+) -> String {
     let items: Vec<String> = consumers
         .iter()
         .map(|(c, more)| {
@@ -270,26 +307,59 @@ pub(crate) fn module_line(name: &str) -> Result<String, String> {
         return Err(format!("unsupported module type: {name}"));
     };
     let path = format!("worker/{name}");
-    Ok(format!("    (name = {0}, {kind} = embed {0}),\n", capnp_string(&path)))
+    Ok(format!(
+        "    (name = {0}, {kind} = embed {0}),\n",
+        capnp_string(&path)
+    ))
 }
 
 /// The workerd configuration (Cap'n Proto text). Every name and value goes through [`capnp_string`].
 pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let q = capnp_string;
-    let stand_in = |file: &str| format!("modules = [(name = {0}, esModule = embed {0})], compatibilityDate = {1}", q(file), q(STAND_IN_DATE));
+    let stand_in = |file: &str| {
+        format!(
+            "modules = [(name = {0}, esModule = embed {0})], compatibilityDate = {1}",
+            q(file),
+            q(STAND_IN_DATE)
+        )
+    };
     let mut services = String::new();
     let mut site_bindings = String::new();
-    let crons = format!("[{}]", plan.crons.iter().map(|c| json_string(c)).collect::<Vec<_>>().join(","));
+    let crons = format!(
+        "[{}]",
+        plan.crons
+            .iter()
+            .map(|c| json_string(c))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     let mut admin_bindings =
         format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n    (name = \"INCOMING\", service = (name = \"site\", entrypoint = \"HermetDevEmail\")),\n", q(&plan.token), q(&crons));
-    let consumer_names = format!("[{}]", plan.consumers.iter().map(|(c, _)| json_string(&c.consumer)).collect::<Vec<_>>().join(","));
-    admin_bindings.push_str(&format!("    (name = \"CONSUMERS\", json = {}),\n", q(&consumer_names)));
+    let consumer_names = format!(
+        "[{}]",
+        plan.consumers
+            .iter()
+            .map(|(c, _)| json_string(&c.consumer))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    admin_bindings.push_str(&format!(
+        "    (name = \"CONSUMERS\", json = {}),\n",
+        q(&consumer_names)
+    ));
     // The Worker's version (Cloudflare's version metadata in production): one value for the run. The Gate names it in
     // what a response is cached under, and the cache stand-in is this run's own, so one deploy is what a run stands for
-    site_bindings.push_str(&format!("    (name = {}, json = {}),\n", q(hermet_syntax::WORKER_VERSION_BINDING), q("{\"id\":\"hermet-dev\"}")));
+    site_bindings.push_str(&format!(
+        "    (name = {}, json = {}),\n",
+        q(hermet_syntax::WORKER_VERSION_BINDING),
+        q("{\"id\":\"hermet-dev\"}")
+    ));
     // What the Shared Renderer answers the check of the manifest with: here it is asked for the applications of Cloudflare
     // Access the site names (`HermetDevAccess` in entry.js)
-    site_bindings.push_str(&format!("    (name = {}, text = \"hermet-dev\"),\n", q(hermet_syntax::MANIFEST_CHECK_BINDING)));
+    site_bindings.push_str(&format!(
+        "    (name = {}, text = \"hermet-dev\"),\n",
+        q(hermet_syntax::MANIFEST_CHECK_BINDING)
+    ));
     for (name, value) in &plan.text {
         site_bindings.push_str(&format!("    (name = {}, text = {}),\n", q(name), q(value)));
     }
@@ -304,7 +374,11 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
             stand_in("d1.js")
         ));
         site_bindings.push_str(&format!("    (name = {}, wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = {})])),\n", q(name), q(&service)));
-        admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("D1_{name}")), q(&service)));
+        admin_bindings.push_str(&format!(
+            "    (name = {}, service = {}),\n",
+            q(&format!("D1_{name}")),
+            q(&service)
+        ));
     }
     for name in &plan.kv {
         let service = format!("kv-{name}");
@@ -313,8 +387,16 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
             q(&service),
             stand_in("kv.js")
         ));
-        site_bindings.push_str(&format!("    (name = {}, kvNamespace = {}),\n", q(name), q(&service)));
-        admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("KV_{name}")), q(&service)));
+        site_bindings.push_str(&format!(
+            "    (name = {}, kvNamespace = {}),\n",
+            q(name),
+            q(&service)
+        ));
+        admin_bindings.push_str(&format!(
+            "    (name = {}, service = {}),\n",
+            q(&format!("KV_{name}")),
+            q(&service)
+        ));
     }
     for name in &plan.r2 {
         let service = format!("r2-{name}");
@@ -323,8 +405,16 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
             q(&service),
             stand_in("r2.js")
         ));
-        site_bindings.push_str(&format!("    (name = {}, r2Bucket = {}),\n", q(name), q(&service)));
-        admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("R2_{name}")), q(&service)));
+        site_bindings.push_str(&format!(
+            "    (name = {}, r2Bucket = {}),\n",
+            q(name),
+            q(&service)
+        ));
+        admin_bindings.push_str(&format!(
+            "    (name = {}, service = {}),\n",
+            q(&format!("R2_{name}")),
+            q(&service)
+        ));
     }
     // Email: the binding is the stand-in itself (a wrapped binding), which keeps each message as a file under mail/
     // EmailMessage of cloudflare:email is always there: a site's code can name it without a binding that sends (the
@@ -332,7 +422,9 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let mut extension_modules = "    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n".to_string();
     if !plan.email.is_empty() {
         services.push_str("    (name = \"mail\", disk = (path = \"mail\", writable = true)),\n");
-        extension_modules.push_str("    (name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\"),\n");
+        extension_modules.push_str(
+            "    (name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\"),\n",
+        );
     }
     // Rate Limiting: the binding is the stand-in itself too, which counts in memory
     if !plan.ratelimit.is_empty() {
@@ -357,12 +449,26 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     }
     for (name, queue) in &plan.queues {
         let props = format!("{{\"queue\":{}}}", json_string(queue));
-        site_bindings.push_str(&format!("    (name = {}, queue = (name = \"queues\", props = (json = {}))),\n", q(name), q(&props)));
+        site_bindings.push_str(&format!(
+            "    (name = {}, queue = (name = \"queues\", props = (json = {}))),\n",
+            q(name),
+            q(&props)
+        ));
     }
     // Workers AI: the binding is workerd's own, as on Cloudflare, and the requests it makes go to a Worker that answers
     // from the site's dev/ai.json. That Worker calls nothing
     if let Some((name, answers, files)) = &plan.ai {
-        let files: String = files.iter().enumerate().map(|(i, file)| format!(", (name = {}, data = embed {})", q(&format!("FILE {file}")), q(&format!("ai/{i}")))).collect();
+        let files: String = files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                format!(
+                    ", (name = {}, data = embed {})",
+                    q(&format!("FILE {file}")),
+                    q(&format!("ai/{i}"))
+                )
+            })
+            .collect();
         services.push_str(&format!("    (name = \"ai\", worker = ({},\n      bindings = [(name = \"ANSWERS\", json = {}){files}])),\n", stand_in("ai.js"), q(answers)));
         site_bindings.push_str(&format!("    (name = {}, wrapped = (moduleName = \"cloudflare-internal:ai-api\", innerBindings = [(name = \"fetcher\", service = \"ai\")])),\n", q(name)));
     }
@@ -370,11 +476,25 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     // the Worker itself holds their namespaces. Each class keeps its objects on the state disk under its own name
     let mut site_classes = String::new();
     if !plan.classes.is_empty() {
-        let namespaces: Vec<String> = plan.classes.iter().map(|(class, sql)| format!("(className = {}, uniqueKey = {}, enableSql = {sql})", q(class), q(&format!("class-{class}")))).collect();
+        let namespaces: Vec<String> = plan
+            .classes
+            .iter()
+            .map(|(class, sql)| {
+                format!(
+                    "(className = {}, uniqueKey = {}, enableSql = {sql})",
+                    q(class),
+                    q(&format!("class-{class}"))
+                )
+            })
+            .collect();
         site_classes = format!("  durableObjectNamespaces = [{}],\n  durableObjectStorage = (localDisk = \"state\"),\n", namespaces.join(", "));
     }
     for (name, class) in &plan.objects {
-        site_bindings.push_str(&format!("    (name = {}, durableObjectNamespace = {}),\n", q(name), q(class)));
+        site_bindings.push_str(&format!(
+            "    (name = {}, durableObjectNamespace = {}),\n",
+            q(name),
+            q(class)
+        ));
     }
     let extensions = format!("  extensions = [(modules = [\n{extension_modules}  ])],\n");
     for (name, rules) in &plan.email {
@@ -384,7 +504,10 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
             q(rules)
         ));
     }
-    let mut front_bindings = format!("    (name = \"SITE\", service = \"site\"),\n    (name = \"TOKEN\", text = {}),\n", q(&plan.token));
+    let mut front_bindings = format!(
+        "    (name = \"SITE\", service = \"site\"),\n    (name = \"TOKEN\", text = {}),\n",
+        q(&plan.token)
+    );
     match &plan.public {
         Some((folder, files, headers)) => {
             // allowDotfiles: the disk service otherwise answers 404 under a folder whose name starts with . (/.well-known/security.txt
@@ -392,10 +515,22 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
             services.push_str(&format!("    (name = \"public\", disk = (path = {}, writable = false, allowDotfiles = true)),\n", q(folder)));
             front_bindings.push_str(&format!("    (name = \"PUBLIC\", service = \"public\"),\n    (name = \"FILES\", json = {}),\n    (name = \"HEADERS\", json = {}),\n", q(files), q(headers)));
         }
-        None => front_bindings.push_str("    (name = \"FILES\", json = \"{}\"),\n    (name = \"HEADERS\", json = \"[]\"),\n"),
+        None => front_bindings.push_str(
+            "    (name = \"FILES\", json = \"{}\"),\n    (name = \"HEADERS\", json = \"[]\"),\n",
+        ),
     }
-    front_bindings.push_str(&format!("    (name = \"REDIRECTS\", text = {}),\n", q(&plan.redirects)));
-    let hosts = format!("[{}]", plan.hosts.iter().map(|h| json_string(h)).collect::<Vec<_>>().join(","));
+    front_bindings.push_str(&format!(
+        "    (name = \"REDIRECTS\", text = {}),\n",
+        q(&plan.redirects)
+    ));
+    let hosts = format!(
+        "[{}]",
+        plan.hosts
+            .iter()
+            .map(|h| json_string(h))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     front_bindings.push_str(&format!("    (name = \"HOSTS\", json = {}),\n", q(&hosts)));
     front_bindings.push_str("    (name = \"SITE_ACCESS\", service = (name = \"site\", entrypoint = \"HermetDevAccess\")),\n");
     // Cloudflare Access: the front adds the token, and what the site's Worker sends out goes through the same stand-in,
@@ -403,7 +538,9 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let mut site_outbound = "";
     if let Some(email) = &plan.access_email {
         services.push_str(&format!("    (name = \"access\", worker = ({},\n      bindings = [(name = \"EMAIL\", text = {})])),\n", stand_in("access.js"), q(email)));
-        front_bindings.push_str("    (name = \"ACCESS\", service = (name = \"access\", entrypoint = \"Sign\")),\n");
+        front_bindings.push_str(
+            "    (name = \"ACCESS\", service = (name = \"access\", entrypoint = \"Sign\")),\n",
+        );
         site_outbound = "  globalOutbound = \"access\",\n";
     }
 
@@ -430,7 +567,16 @@ const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDat
 
 /// `entry.js` for a built Worker whose main module is `main_module`.
 fn entry_js(main_module: &str) -> String {
-    ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}")).replace("__MANIFEST_CHECK_PATH__", hermet_syntax::MANIFEST_CHECK_PATH).replace("__MANIFEST_CHECK_ACCESS_HEADER__", hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER)
+    ENTRY_JS
+        .replace("__MAIN__", &format!("./worker/{main_module}"))
+        .replace(
+            "__MANIFEST_CHECK_PATH__",
+            hermet_syntax::MANIFEST_CHECK_PATH,
+        )
+        .replace(
+            "__MANIFEST_CHECK_ACCESS_HEADER__",
+            hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER,
+        )
 }
 
 /// A new token for each launch, including each watch restart.
@@ -442,25 +588,58 @@ fn token() -> std::io::Result<String> {
 
 /// The names bound in the resolved configuration under `kind` (`d1_databases`, `kv_namespaces`, `r2_buckets`).
 fn bound(me: &target::Resolved, kind: &str) -> Vec<String> {
-    me.table.get(kind).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|i| i.as_table()?.get("binding")?.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    me.table
+        .get(kind)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| i.as_table()?.get("binding")?.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The bindings that send email in the resolved configuration (`send_email`, where the name is under `name`): the name,
 /// and the binding as written, as JSON text.
 fn email_bound(me: &target::Resolved) -> Vec<(String, String)> {
     let list = me.table.get("send_email").and_then(|v| v.as_array());
-    list.map(|a| a.iter().filter_map(|i| Some((i.as_table()?.get("name")?.as_str()?.to_string(), target::to_json(i)))).collect()).unwrap_or_default()
+    list.map(|a| {
+        a.iter()
+            .filter_map(|i| {
+                Some((
+                    i.as_table()?.get("name")?.as_str()?.to_string(),
+                    target::to_json(i),
+                ))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The Rate Limiting bindings in the resolved configuration (`ratelimits`, where the name is under `name`): the name,
 /// and the binding as written, as JSON text.
 fn ratelimit_bound(me: &target::Resolved) -> Vec<(String, String)> {
     let list = me.table.get("ratelimits").and_then(|v| v.as_array());
-    list.map(|a| a.iter().filter_map(|i| Some((i.as_table()?.get("name")?.as_str()?.to_string(), target::to_json(i)))).collect()).unwrap_or_default()
+    list.map(|a| {
+        a.iter()
+            .filter_map(|i| {
+                Some((
+                    i.as_table()?.get("name")?.as_str()?.to_string(),
+                    target::to_json(i),
+                ))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The names `entry.js` exports itself, beside everything the site's Worker exports.
-const DEV_EXPORTS: [&str; 4] = ["HermetDevAccess", "HermetDevCron", "HermetDevQueue", "HermetDevEmail"];
+const DEV_EXPORTS: [&str; 4] = [
+    "HermetDevAccess",
+    "HermetDevCron",
+    "HermetDevQueue",
+    "HermetDevEmail",
+];
 
 /// What `hermet dev` says about the site's WebSocket routes, from the state the mode writes (`Worker::websockets`).
 /// `None` for a mode that says nothing of them.
@@ -475,7 +654,10 @@ fn websockets_line(state: Option<target::WebSockets>) -> Option<&'static str> {
 
 /// What `hermet dev` says about the record of each user's revocations (`Worker::revocation_record`), in a mode
 /// whose WebSocket routes do not have the record already. `None` where there is nothing to say.
-fn revocation_record_line(websockets: Option<target::WebSockets>, record: Option<target::RevocationRecord>) -> Option<&'static str> {
+fn revocation_record_line(
+    websockets: Option<target::WebSockets>,
+    record: Option<target::RevocationRecord>,
+) -> Option<&'static str> {
     use target::RevocationRecord;
     if websockets.is_some_and(target::WebSockets::exports_classes) {
         return None;
@@ -488,27 +670,65 @@ fn revocation_record_line(websockets: Option<target::WebSockets>, record: Option
 
 /// What `hermet dev` cannot serve in this configuration (asked before anything is built), if anything.
 /// `local_names`: the names of `.dev.vars`.
-pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
+pub(crate) fn unsupported(
+    me: &target::Resolved,
+    mode: &str,
+    local_names: &[&str],
+) -> Result<Option<String>, String> {
     // Public-file settings beyond the folder itself change which URLs the files answer; the front does not follow them
     if let Some(assets) = me.table.get("assets").and_then(|v| v.as_table()) {
         // Named as the site writes them: the binding is an env entry, the others are options of Worker::assets
-        let extra: Vec<&str> = assets.keys().map(String::as_str).filter(|k| *k != "directory").map(|k| if k == "binding" { "the assets binding, bindings::assets()" } else { k }).collect();
+        let extra: Vec<&str> = assets
+            .keys()
+            .map(String::as_str)
+            .filter(|k| *k != "directory")
+            .map(|k| {
+                if k == "binding" {
+                    "the assets binding, bindings::assets()"
+                } else {
+                    k
+                }
+            })
+            .collect();
         if !extra.is_empty() {
-            return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
+            return Ok(Some(format!(
+                "mode {mode} sets public-file options ({}) that hermet dev does not follow yet",
+                extra.join(", ")
+            )));
         }
     }
     // A local secret named like a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding would give the Worker two bindings of one name
-    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).chain(me.queue_producers().into_iter().map(|(name, _)| name)).chain(me.durable_object_bindings().into_iter().map(|(name, _)| name)).chain(me.ai_binding()).collect();
+    let storage: Vec<String> = bound(me, "d1_databases")
+        .into_iter()
+        .chain(bound(me, "kv_namespaces"))
+        .chain(bound(me, "r2_buckets"))
+        .chain(email_bound(me).into_iter().map(|(name, _)| name))
+        .chain(ratelimit_bound(me).into_iter().map(|(name, _)| name))
+        .chain(me.queue_producers().into_iter().map(|(name, _)| name))
+        .chain(
+            me.durable_object_bindings()
+                .into_iter()
+                .map(|(name, _)| name),
+        )
+        .chain(me.ai_binding())
+        .collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
         return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding of mode {mode}; give the local value another name")));
     }
     // The local Worker's entry module exports entry points of its own beside the site's exports; a class of the
     // same name would be hidden behind them
-    if let Some(class) = me.durable_object_classes().into_iter().find(|c| DEV_EXPORTS.contains(&c.name.as_str())) {
+    if let Some(class) = me
+        .durable_object_classes()
+        .into_iter()
+        .find(|c| DEV_EXPORTS.contains(&c.name.as_str()))
+    {
         return Ok(Some(format!("mode {mode} declares the Durable Object class {}, a name hermet dev uses for an entry point of its own ({}); give the class another name", class.name, DEV_EXPORTS.join(", "))));
     }
     // The session keys are Hermet's own: hermet dev keeps a local one, and a value typed in would take its place
-    if let Some(name) = local_names.iter().find(|n| n.starts_with(hermet_syntax::SESSION_KEY_PREFIX)) {
+    if let Some(name) = local_names
+        .iter()
+        .find(|n| n.starts_with(hermet_syntax::SESSION_KEY_PREFIX))
+    {
         return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of one of Hermet's session keys; hermet dev makes a local one of its own ({}), so take the line out", Path::new("state").join(SESSION_KEY_FILE).display())));
     }
     // The binding Hermet adds to every Worker (its version): a local value of that name would take its place
@@ -531,15 +751,23 @@ const INCOMING_EMAIL_MAX: usize = 25 * 1024 * 1024;
 
 /// The envelope of `hermet dev email <file> --from <address> --to <address>`: who sends the message and which address
 /// it came to. An empty sender is one that servers use, for a notice that a message could not be delivered.
-fn envelope<'a>(words: &[&str], from: Option<&'a str>, to: Option<&'a str>) -> Result<(&'a str, &'a str), String> {
+fn envelope<'a>(
+    words: &[&str],
+    from: Option<&'a str>,
+    to: Option<&'a str>,
+) -> Result<(&'a str, &'a str), String> {
     let ([_], Some(from), Some(to)) = (words, from, to) else {
         return Err("usage: hermet dev email <file> --from <address> --to <address> [--mode <name>] [--dir <site folder>]".to_string());
     };
     if !(from.is_empty() || one_address(from)) {
-        return Err(format!("dev email: --from {from}: give one email address (visitor@example.com)"));
+        return Err(format!(
+            "dev email: --from {from}: give one email address (visitor@example.com)"
+        ));
     }
     if !one_address(to) {
-        return Err(format!("dev email: --to {to}: give one email address (inbox@example.com)"));
+        return Err(format!(
+            "dev email: --to {to}: give one email address (inbox@example.com)"
+        ));
     }
     Ok((from, to))
 }
@@ -558,20 +786,39 @@ impl Admin {
     }
 
     /// `post` that gives up after `wait`: for the requests that carry no file (is it up, the ready signal).
-    fn post_within(&self, path: &str, body: String, wait: Duration) -> Result<(u16, String), String> {
-        let response = self.request(reqwest::Method::POST, path, wait).header("content-type", "application/json").body(body).send().map_err(|e| crate::api::chain(&e))?;
+    fn post_within(
+        &self,
+        path: &str,
+        body: String,
+        wait: Duration,
+    ) -> Result<(u16, String), String> {
+        let response = self
+            .request(reqwest::Method::POST, path, wait)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .map_err(|e| crate::api::chain(&e))?;
         let status = response.status().as_u16();
         Ok((status, response.text().map_err(|e| crate::api::chain(&e))?))
     }
 
     /// Runs one statement on the local database of `binding`; its rows.
     fn query(&self, binding: &str, sql: &str) -> Result<Vec<Json>, String> {
-        let (status, text) = self.post(&format!("/d1/{binding}/query"), format!("[{{\"sql\":{}}}]", json_string(sql)))?;
-        let json = Json::parse(&text).ok_or_else(|| format!("the local database answered {status}: {text}"))?;
+        let (status, text) = self.post(
+            &format!("/d1/{binding}/query"),
+            format!("[{{\"sql\":{}}}]", json_string(sql)),
+        )?;
+        let json = Json::parse(&text)
+            .ok_or_else(|| format!("the local database answered {status}: {text}"))?;
         if let Some(error) = json.get("error").and_then(Json::str) {
             return Err(error.to_string());
         }
-        Ok(json.list().first().and_then(|r| r.get("results")).map(|r| r.list().to_vec()).unwrap_or_default())
+        Ok(json
+            .list()
+            .first()
+            .and_then(|r| r.get("results"))
+            .map(|r| r.list().to_vec())
+            .unwrap_or_default())
     }
 
     /// Applies one migration file and its record, together or not at all.
@@ -579,14 +826,21 @@ impl Admin {
         let body = format!(
             "{{\"sql\":{},\"record\":{{\"sql\":{},\"params\":[{},{}]}}}}",
             json_string(&m.sql),
-            json_string(&format!("INSERT INTO {} (name, sha256) VALUES (?1, ?2)", d1::HISTORY)),
+            json_string(&format!(
+                "INSERT INTO {} (name, sha256) VALUES (?1, ?2)",
+                d1::HISTORY
+            )),
             json_string(&m.name),
             json_string(&m.sha256)
         );
         let (status, text) = self.post(&format!("/d1/{binding}/apply"), body)?;
         match Json::parse(&text) {
             Some(json) if json.get("success") == Some(&Json::Bool(true)) => Ok(()),
-            Some(json) => Err(json.get("error").and_then(Json::str).unwrap_or(&text).to_string()),
+            Some(json) => Err(json
+                .get("error")
+                .and_then(Json::str)
+                .unwrap_or(&text)
+                .to_string()),
             None => Err(format!("the local database answered {status}: {text}")),
         }
     }
@@ -597,13 +851,26 @@ fn migrate(admin: &Admin, binding: &str, folder: &Path) -> Result<(usize, usize)
     let files = d1::read_folder(folder)?;
     admin.query(binding, d1::CREATE_HISTORY)?;
     let recorded: Vec<(String, String)> = admin
-        .query(binding, &format!("SELECT name, sha256 FROM {} ORDER BY name", d1::HISTORY))?
+        .query(
+            binding,
+            &format!("SELECT name, sha256 FROM {} ORDER BY name", d1::HISTORY),
+        )?
         .iter()
-        .filter_map(|r| Some((r.get("name")?.str()?.to_string(), r.get("sha256")?.str()?.to_string())))
+        .filter_map(|r| {
+            Some((
+                r.get("name")?.str()?.to_string(),
+                r.get("sha256")?.str()?.to_string(),
+            ))
+        })
         .collect();
     let plan = d1::plan(files, &recorded)?;
     for m in &plan.pending {
-        admin.apply(binding, m).map_err(|why| format!("{} was refused ({why}); it and the files after it were not applied", m.name))?;
+        admin.apply(binding, m).map_err(|why| {
+            format!(
+                "{} was refused ({why}); it and the files after it were not applied",
+                m.name
+            )
+        })?;
     }
     Ok((plan.pending.len(), plan.applied.len()))
 }
@@ -611,7 +878,12 @@ fn migrate(admin: &Admin, binding: &str, folder: &Path) -> Result<(usize, usize)
 /// Starts workerd in `folder`. On Linux it is told to stop when this process ends (so that stopping `hermet dev` in any
 /// way does not leave a server holding the port).
 /// `admin` is its admin socket. Its output goes to `log`, when there is one.
-fn start(bin: &Path, folder: &Path, admin: TcpListener, log: Option<&Path>) -> Result<Child, String> {
+fn start(
+    bin: &Path,
+    folder: &Path,
+    admin: TcpListener,
+    log: Option<&Path>,
+) -> Result<Child, String> {
     let mut command = credentials::command(bin);
     command.args(["serve", "config.capnp"]).current_dir(folder);
     if let Some(log) = log {
@@ -624,7 +896,8 @@ fn start(bin: &Path, folder: &Path, admin: TcpListener, log: Option<&Path>) -> R
         command.stdout(out).stderr(err);
     }
     stop_with_parent(&mut command);
-    let child = workerd::spawn_with_socket(&mut command, "admin", admin).map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
+    let child = workerd::spawn_with_socket(&mut command, "admin", admin)
+        .map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
     #[cfg(unix)]
     stop_with_this_process(child.id());
     Ok(child)
@@ -692,7 +965,10 @@ fn stopping() -> bool {
 fn stop_with_this_process(child: u32) {
     use std::sync::atomic::Ordering;
     extern "C" {
-        fn signal(signum: std::os::raw::c_int, handler: extern "C" fn(std::os::raw::c_int)) -> usize;
+        fn signal(
+            signum: std::os::raw::c_int,
+            handler: extern "C" fn(std::os::raw::c_int),
+        ) -> usize;
         fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
     }
     const SIGHUP: std::os::raw::c_int = 1;
@@ -756,9 +1032,17 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_symlink() {
         // The target may also be used outside Hermet. Never change its permissions.
-        let target = fs::metadata(path).map_err(|e| Error::new(e.kind(), format!("cannot follow {} to its directory: {e}", path.display())))?;
+        let target = fs::metadata(path).map_err(|e| {
+            Error::new(
+                e.kind(),
+                format!("cannot follow {} to its directory: {e}", path.display()),
+            )
+        })?;
         if !target.is_dir() {
-            return Err(Error::new(ErrorKind::InvalidInput, format!("{} must link to a directory", path.display())));
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} must link to a directory", path.display()),
+            ));
         }
         if target.mode() & 0o077 != 0 {
             return Err(Error::new(ErrorKind::PermissionDenied, format!(
@@ -769,13 +1053,19 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     if !meta.is_dir() {
-        return Err(Error::new(ErrorKind::InvalidInput, format!("expected a directory at {}", path.display())));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("expected a directory at {}", path.display()),
+        ));
     }
     // Repair an older directory through its handle only if it is still the one we checked.
     let dir = fs::File::open(path)?;
     let opened = dir.metadata()?;
     if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
-        return Err(Error::other(format!("directory changed while opening {}", path.display())));
+        return Err(Error::other(format!(
+            "directory changed while opening {}",
+            path.display()
+        )));
     }
     dir.set_permissions(fs::Permissions::from_mode(0o700))
 }
@@ -789,7 +1079,11 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 /// there is none or the file does not hold a key.
 fn local_session_key(state: &Path) -> Result<String, String> {
     let file = state.join(SESSION_KEY_FILE);
-    if let Some(key) = fs::read_to_string(&file).ok().map(|text| text.trim().to_string()).filter(|text| hermet_syntax::session_key_value_ok(text)) {
+    if let Some(key) = fs::read_to_string(&file)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| hermet_syntax::session_key_value_ok(text))
+    {
         return Ok(key);
     }
     let key = crate::deploy::new_session_key()?;
@@ -799,7 +1093,15 @@ fn local_session_key(state: &Path) -> Result<String, String> {
 
 /// A KV key as one path segment: everything but unreserved characters as `%XX` of its UTF-8 bytes.
 pub(crate) fn path_segment(key: &str) -> String {
-    key.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    key.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 /// `hermet dev d1 <BINDING> "<SQL>" | --file <file>`, `hermet dev kv <BINDING> get|put|delete|list …`, `hermet dev r2 <BINDING>
@@ -810,7 +1112,29 @@ pub(crate) fn path_segment(key: &str) -> String {
 fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     let usage = "usage: hermet dev d1 <BINDING> \"<SQL>\" | --file <file> [--mode <name>] [--dir <site folder>]\n       hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | put <key> --path <file> [--ttl <seconds>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]\n       hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]\n       hermet dev email <file> --from <address> --to <address> [--mode <name>] [--dir <site folder>]";
     // Options, then the words. After a lone `--` every argument is a word, so SQL or a value may start with `--`
-    let (mut ttl, mut prefix, mut cron, mut from_file, mut sql_file, mut content_type, mut sender, mut recipient, mut options, mut words) = (None, None, None, None, None, None, None, None, Vec::new(), Vec::new());
+    let (
+        mut ttl,
+        mut prefix,
+        mut cron,
+        mut from_file,
+        mut sql_file,
+        mut content_type,
+        mut sender,
+        mut recipient,
+        mut options,
+        mut words,
+    ) = (
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        Vec::new(),
+    );
     let mut it = Args::new(args);
     while let Some(arg) = it.next() {
         match arg {
@@ -847,18 +1171,29 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
         return Err("usage: hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]".to_string());
     }
     if kind == "queue" {
-        let queue_usage = "usage: hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]";
+        let queue_usage =
+            "usage: hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]";
         let [_, message] = words[..] else {
             return Err(queue_usage.to_string());
         };
         if Json::parse(message).is_none() {
-            return Err(format!("dev queue: the message is not JSON: {message}\n{queue_usage}"));
+            return Err(format!(
+                "dev queue: the message is not JSON: {message}\n{queue_usage}"
+            ));
         }
     }
     // The message is a file, and both addresses of the envelope are given: neither is read from the message's headers,
     // which can say something else
-    let envelope = if kind == "email" { Some(envelope(&words, sender.as_deref(), recipient.as_deref())?) } else { None };
-    let binding = if matches!(kind, "cron" | "email") { "" } else { *words.first().ok_or(usage)? };
+    let envelope = if kind == "email" {
+        Some(envelope(&words, sender.as_deref(), recipient.as_deref())?)
+    } else {
+        None
+    };
+    let binding = if matches!(kind, "cron" | "email") {
+        ""
+    } else {
+        *words.first().ok_or(usage)?
+    };
     // An option that the words do not take is refused, not passed over
     if ttl.is_some() && !(kind == "kv" && words.get(1) == Some(&"put")) {
         return Err(format!("dev {kind}: --ttl goes with kv put only"));
@@ -870,7 +1205,9 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
         return Err("dev r2: --content-type goes with r2 put only".to_string());
     }
     if prefix.is_some() && !((kind == "kv" || kind == "r2") && words.get(1) == Some(&"list")) {
-        return Err(format!("dev {kind}: --prefix goes with kv list and r2 list only"));
+        return Err(format!(
+            "dev {kind}: --prefix goes with kv list and r2 list only"
+        ));
     }
     // A key that is empty, . or .. cannot be a KV key (Cloudflare refuses them too), and as a path it would name the list
     if kind == "kv" {
@@ -880,54 +1217,139 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
             }
         }
     }
-    if !matches!(kind, "cron" | "email") && (binding.is_empty() || !binding.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+    if !matches!(kind, "cron" | "email")
+        && (binding.is_empty()
+            || !binding
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
         return Err(format!("dev {kind}: {binding:?} is not a binding name"));
     }
     // What to send
     let (method, path, body) = match (kind, words.get(1..).unwrap_or_default()) {
-        ("cron", _) => ("POST", "/cron".to_string(), Some(cron.clone().unwrap_or_default())),
+        ("cron", _) => (
+            "POST",
+            "/cron".to_string(),
+            Some(cron.clone().unwrap_or_default()),
+        ),
         ("email", _) => {
             let (from, to) = envelope.unwrap_or_default();
             from_file = words.first().map(PathBuf::from);
-            ("POST", format!("/email?from={}&to={}", path_segment(from), path_segment(to)), Some(String::new()))
+            (
+                "POST",
+                format!("/email?from={}&to={}", path_segment(from), path_segment(to)),
+                Some(String::new()),
+            )
         }
         // The message is JSON already (checked above): it goes in as it was typed
-        ("queue", [message]) => ("POST", "/queue".to_string(), Some(format!("{{\"consumer\":{},\"body\":{message}}}", json_string(binding)))),
+        ("queue", [message]) => (
+            "POST",
+            "/queue".to_string(),
+            Some(format!(
+                "{{\"consumer\":{},\"body\":{message}}}",
+                json_string(binding)
+            )),
+        ),
         // One statement as a word, or a file of statements (--file): one of the two
-        ("d1", [sql]) if sql_file.is_none() => ("POST", format!("/d1/{binding}/query"), Some(format!("[{{\"sql\":{}}}]", json_string(sql)))),
-        ("d1", []) if sql_file.is_some() => ("POST", format!("/d1/{binding}/file"), Some(String::new())),
+        ("d1", [sql]) if sql_file.is_none() => (
+            "POST",
+            format!("/d1/{binding}/query"),
+            Some(format!("[{{\"sql\":{}}}]", json_string(sql))),
+        ),
+        ("d1", []) if sql_file.is_some() => {
+            ("POST", format!("/d1/{binding}/file"), Some(String::new()))
+        }
         // An R2 key goes in the query, so that / . and .. in it are only characters
-        ("r2", ["get", key]) if !key.is_empty() => ("GET", format!("/r2/{binding}/object?key={}", path_segment(key)), None),
-        ("r2", ["put", key]) if !key.is_empty() && from_file.is_some() => ("PUT", format!("/r2/{binding}/object?key={}", path_segment(key)), Some(String::new())),
-        ("r2", ["delete", key]) if !key.is_empty() => ("DELETE", format!("/r2/{binding}/object?key={}", path_segment(key)), None),
-        ("r2", ["list"]) => ("GET", format!("/r2/{binding}/list{}", prefix.as_deref().map(|p| format!("?prefix={}", path_segment(p))).unwrap_or_default()), None),
+        ("r2", ["get", key]) if !key.is_empty() => (
+            "GET",
+            format!("/r2/{binding}/object?key={}", path_segment(key)),
+            None,
+        ),
+        ("r2", ["put", key]) if !key.is_empty() && from_file.is_some() => (
+            "PUT",
+            format!("/r2/{binding}/object?key={}", path_segment(key)),
+            Some(String::new()),
+        ),
+        ("r2", ["delete", key]) if !key.is_empty() => (
+            "DELETE",
+            format!("/r2/{binding}/object?key={}", path_segment(key)),
+            None,
+        ),
+        ("r2", ["list"]) => (
+            "GET",
+            format!(
+                "/r2/{binding}/list{}",
+                prefix
+                    .as_deref()
+                    .map(|p| format!("?prefix={}", path_segment(p)))
+                    .unwrap_or_default()
+            ),
+            None,
+        ),
         ("kv", ["get", key]) => ("GET", format!("/kv/{binding}/{}", path_segment(key)), None),
         // The value is the word after the key, or the bytes of --path: one of the two
         ("kv", ["put", key, rest @ ..]) if rest.len() + usize::from(from_file.is_some()) == 1 => {
             let query = match &ttl {
-                Some(t) if t.bytes().all(|b| b.is_ascii_digit()) && !t.is_empty() => format!("?expiration_ttl={t}"),
+                Some(t) if t.bytes().all(|b| b.is_ascii_digit()) && !t.is_empty() => {
+                    format!("?expiration_ttl={t}")
+                }
                 Some(t) => return Err(format!("dev kv: --ttl {t} is not a number of seconds")),
                 None => String::new(),
             };
-            ("PUT", format!("/kv/{binding}/{}{query}", path_segment(key)), Some(rest.first().map(|v| v.to_string()).unwrap_or_default()))
+            (
+                "PUT",
+                format!("/kv/{binding}/{}{query}", path_segment(key)),
+                Some(rest.first().map(|v| v.to_string()).unwrap_or_default()),
+            )
         }
-        ("kv", ["delete", key]) => ("DELETE", format!("/kv/{binding}/{}", path_segment(key)), None),
-        ("kv", ["list"]) => ("GET", format!("/kv/{binding}/{}", prefix.as_deref().map(|p| format!("?prefix={}", path_segment(p))).unwrap_or_default()), None),
+        ("kv", ["delete", key]) => (
+            "DELETE",
+            format!("/kv/{binding}/{}", path_segment(key)),
+            None,
+        ),
+        ("kv", ["list"]) => (
+            "GET",
+            format!(
+                "/kv/{binding}/{}",
+                prefix
+                    .as_deref()
+                    .map(|p| format!("?prefix={}", path_segment(p)))
+                    .unwrap_or_default()
+            ),
+            None,
+        ),
         _ => return Err(usage.to_string()),
     };
     // kv put <key> --path <file>: the file's bytes are the value (for a value that is not text). Read once every
     // argument has been checked
     let file_value = match from_file.as_ref().or(sql_file.as_ref()) {
-        Some(path) => Some(fs::read(path).map_err(|e| format!("dev {kind}: cannot read {} ({e})", path.display()))?),
+        Some(path) => Some(
+            fs::read(path)
+                .map_err(|e| format!("dev {kind}: cannot read {} ({e})", path.display()))?,
+        ),
         None => None,
     };
     // Cloudflare refuses such a message before the Worker sees it
-    if kind == "email" && file_value.as_ref().is_some_and(|bytes| bytes.len() > INCOMING_EMAIL_MAX) {
+    if kind == "email"
+        && file_value
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > INCOMING_EMAIL_MAX)
+    {
         return Err("dev email: the message is larger than 25 MiB, the most Cloudflare's Email Routing takes".to_string());
     }
     // Where the running hermet dev is
     let file = dir.join(".hermet").join("dev").join(&mode).join(ADMIN_FILE);
-    let not_running = || format!("no hermet dev is running for mode {mode} in {} (start it with hermet dev{})", dir.display(), if mode == "default" { String::new() } else { format!(" --mode {mode}") });
+    let not_running = || {
+        format!(
+            "no hermet dev is running for mode {mode} in {} (start it with hermet dev{})",
+            dir.display(),
+            if mode == "default" {
+                String::new()
+            } else {
+                format!(" --mode {mode}")
+            }
+        )
+    };
     let Ok(text) = fs::read_to_string(&file) else {
         println!("Failed: {}", not_running());
         return Ok(ExitCode::from(1));
@@ -935,8 +1357,16 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     let admin = Admin::read(&text)?;
     // Ten minutes for what carries a file (an SQL file, an object, a value from a file): it can be large. Fifteen for
     // the scheduled job, which answers when it has ended. One minute for the rest (a statement, a key, a list)
-    let carries_file = sql_file.is_some() || from_file.is_some() || (kind == "r2" && matches!(words.get(1), Some(&"get")));
-    let wait = if matches!(kind, "cron" | "queue" | "email") { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT };
+    let carries_file = sql_file.is_some()
+        || from_file.is_some()
+        || (kind == "r2" && matches!(words.get(1), Some(&"get")));
+    let wait = if matches!(kind, "cron" | "queue" | "email") {
+        CRON_WAIT
+    } else if carries_file {
+        LONG_WAIT
+    } else {
+        SHORT_WAIT
+    };
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
     let mut request = admin.request(method.clone(), &path, wait);
     if let Some(kind_of) = &content_type {
@@ -1059,21 +1489,38 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some(("exec", rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         return exec::run(rest);
     }
-    if let Some((kind @ ("d1" | "kv" | "r2" | "cron" | "queue" | "email"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+    if let Some((kind @ ("d1" | "kv" | "r2" | "cron" | "queue" | "email"), rest)) =
+        args.split_first().map(|(a, rest)| (a.as_str(), rest))
+    {
         return store(kind, rest);
     }
-    let Asked { mut site, port, fresh, no_watch, watch } = options(args, "dev")?;
+    let Asked {
+        mut site,
+        port,
+        fresh,
+        no_watch,
+        watch,
+    } = options(args, "dev")?;
     site.port = port.unwrap_or(8787);
     let watching = !(site.no_build || no_watch);
     // A --watch path that is not there is a mistake in the command, said before anything is built
     if let Some(missing) = watch.iter().find(|path| !path.exists()) {
-        return Err(format!("dev: --watch {}: no such file or folder", missing.display()));
+        return Err(format!(
+            "dev: --watch {}: no such file or folder",
+            missing.display()
+        ));
     }
-    let Some(_lock) = lock(&site) else { return Ok(ExitCode::from(1)) };
+    let Some(_lock) = lock(&site) else {
+        return Ok(ExitCode::from(1));
+    };
     let mut roots = vec![site.dir.clone()];
     roots.extend(watch);
     // Looked at before the first build: a file saved while it runs is a change to build
-    let mut seen = if watching { snapshot(&roots) } else { BTreeMap::new() };
+    let mut seen = if watching {
+        snapshot(&roots)
+    } else {
+        BTreeMap::new()
+    };
     let mut live: Option<Live> = None;
     let first = launch(&site, fresh, &mut live)?;
     if first == Launched::No {
@@ -1084,10 +1531,18 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     // Told to stop (a signal, on Linux and macOS): that is how hermet dev is meant to end, so the status is 0 whichever
     // is seen first, the signal or workerd ending because of it. Otherwise workerd's own end decides
-    let ended = |status: std::process::ExitStatus| Ok(if stopping() || status.success() { ExitCode::SUCCESS } else { ExitCode::from(1) });
+    let ended = |status: std::process::ExitStatus| {
+        Ok(if stopping() || status.success() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        })
+    };
     // Without watching: until workerd ends, or until this process is told to stop (SIGTERM, then SIGKILL after STOP_WAIT)
     if !watching {
-        let Some(mut only) = live else { return Ok(ExitCode::from(1)) };
+        let Some(mut only) = live else {
+            return Ok(ExitCode::from(1));
+        };
         return wait_until_stopped(&mut only.child, STOP_WAIT, stopping, forget_child);
     }
     // Watching: a change in the site folder (or under --watch) is built while the version from before is still served;
@@ -1099,7 +1554,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     let mut same_again = 0;
     loop {
         if let Some(running) = live.as_mut() {
-            if let Some(status) = running.child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
+            if let Some(status) = running
+                .child
+                .try_wait()
+                .map_err(|e| format!("cannot watch workerd ({e})"))?
+            {
                 return ended(status);
             }
         }
@@ -1129,7 +1588,20 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         let changed = changed_between(&seen, &now);
         println!();
-        println!("Changed: {}{}. Building", changed.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "), if changed.len() > 5 { format!(" and {} more", changed.len() - 5) } else { String::new() });
+        println!(
+            "Changed: {}{}. Building",
+            changed
+                .iter()
+                .take(5)
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            if changed.len() > 5 {
+                format!(" and {} more", changed.len() - 5)
+            } else {
+                String::new()
+            }
+        );
         seen = now;
         let outcome = match launch(&site, false, &mut live) {
             Ok(outcome) => outcome,
@@ -1142,7 +1614,14 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             continue;
         }
         if outcome == Launched::No {
-            println!("  {}. Waiting for the next change", if live.is_some() { "The version from before is still served" } else { "Nothing is served now" });
+            println!(
+                "  {}. Waiting for the next change",
+                if live.is_some() {
+                    "The version from before is still served"
+                } else {
+                    "Nothing is served now"
+                }
+            );
         }
         let after = snapshot(&roots);
         lock_written_by_build(&mut seen, &after, &build_lock(&site.dir));
@@ -1172,13 +1651,37 @@ struct Asked {
 /// Reads the options of `command` (`dev`, `dev exec`). The site's port is left at 0: the command sets it.
 fn options(args: &[String], command: &str) -> Result<Asked, String> {
     // Take out this command's own flags before deploy::common rejects them as unknown
-    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut hosts, mut access_email, mut rest) = (None, false, false, false, Vec::new(), Vec::new(), None, Vec::new());
+    let (
+        mut port,
+        mut fresh,
+        mut no_build,
+        mut no_watch,
+        mut watch,
+        mut hosts,
+        mut access_email,
+        mut rest,
+    ) = (
+        None,
+        false,
+        false,
+        false,
+        Vec::new(),
+        Vec::new(),
+        None,
+        Vec::new(),
+    );
     let mut it = Args::new(args);
     while let Some(arg) = it.next() {
         match arg {
             "--port" => {
                 let value = it.value("--port")?;
-                port = Some(value.parse().ok().filter(|p| *p != 0).ok_or_else(|| format!("--port: {value} is not a port number"))?);
+                port = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|p| *p != 0)
+                        .ok_or_else(|| format!("--port: {value} is not a port number"))?,
+                );
             }
             "--fresh" => fresh = true,
             "--no-build" => no_build = true,
@@ -1197,12 +1700,33 @@ fn options(args: &[String], command: &str) -> Result<Asked, String> {
     if let Some(extra) = extra.first() {
         return Err(format!("{command}: unexpected argument: {extra}"));
     }
-    Ok(Asked { site: Site { env, dir, port: 0, to_log: false, no_build, hosts, access_email }, port, fresh, no_watch, watch })
+    Ok(Asked {
+        site: Site {
+            env,
+            dir,
+            port: 0,
+            to_log: false,
+            no_build,
+            hosts,
+            access_email,
+        },
+        port,
+        fresh,
+        no_watch,
+        watch,
+    })
 }
 
 /// Holds the site's mode for this run. `None` when another one has it (the reason is printed).
 fn lock(site: &Site) -> Option<fs::File> {
-    admin::lock_mode(&site.dir, site.env.as_deref().unwrap_or("default")).map_err(|why| println!("Failed: {}. Nothing was started", hermet_syntax::display_text(&why))).ok()
+    admin::lock_mode(&site.dir, site.env.as_deref().unwrap_or("default"))
+        .map_err(|why| {
+            println!(
+                "Failed: {}. Nothing was started",
+                hermet_syntax::display_text(&why)
+            )
+        })
+        .ok()
 }
 
 /// What `hermet dev` was asked to serve.
@@ -1223,14 +1747,18 @@ struct Site {
 /// The address given to `--access-email`: one address, as Cloudflare Access gives it to the site.
 fn email_address(value: &str) -> Result<String, String> {
     if !one_address(value) {
-        return Err(format!("dev: --access-email {value}: give one email address (clerk@example.com)"));
+        return Err(format!(
+            "dev: --access-email {value}: give one email address (clerk@example.com)"
+        ));
     }
     Ok(value.to_string())
 }
 
 /// Whether `value` is one email address: something before one `@` and something after it, with no space and no comma.
 fn one_address(value: &str) -> bool {
-    let parts = value.split_once('@').filter(|(name, host)| !name.is_empty() && !host.is_empty() && !host.contains('@'));
+    let parts = value
+        .split_once('@')
+        .filter(|(name, host)| !name.is_empty() && !host.is_empty() && !host.contains('@'));
     parts.is_some() && !value.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',')
 }
 
@@ -1243,8 +1771,19 @@ fn access_lines(apps: &[(String, String)], email: Option<&str>) -> Option<String
     let Some(email) = email else {
         return Some("Cloudflare Access: no one is let in, so pages, forms and APIs with cloudflare_access answer 403. To open them as someone: hermet dev --access-email <address>".to_string());
     };
-    let others: std::collections::BTreeSet<&str> = apps.iter().map(|(team, _)| team.as_str()).filter(|other| other != team).collect();
-    let others = if others.is_empty() { String::new() } else { format!(". Applications of another team ({}) answer 403 here", others.into_iter().collect::<Vec<_>>().join(", ")) };
+    let others: std::collections::BTreeSet<&str> = apps
+        .iter()
+        .map(|(team, _)| team.as_str())
+        .filter(|other| other != team)
+        .collect();
+    let others = if others.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ". Applications of another team ({}) answer 403 here",
+            others.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
     Some(format!("Cloudflare Access: a stand-in lets every request in as {email}, for the applications of the team {team} (no login, and no policy is looked at){others}"))
 }
 
@@ -1254,11 +1793,27 @@ fn access_lines(apps: &[(String, String)], email: Option<&str>) -> Option<String
 /// mistake in the command, said before anything is built.
 fn allowed_host(value: &str) -> Result<String, String> {
     let name = value.to_ascii_lowercase();
-    let bracketed = name.starts_with('[') && name.ends_with(']') && name.len() > 2 && name[1..name.len() - 1].chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
-    let plain = !name.is_empty() && !name.starts_with(['.', '-']) && !name.ends_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let bracketed = name.starts_with('[')
+        && name.ends_with(']')
+        && name.len() > 2
+        && name[1..name.len() - 1]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+    let plain = !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && !name.ends_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     // The name is only a host by now; a URL made of it gives the host the way URLs write it (the URL standard's rules,
     // the same ones `URL.hostname` follows in the front)
-    let host = if bracketed || plain { reqwest::Url::parse(&format!("http://{name}/")).ok().and_then(|url| url.host_str().map(str::to_string)) } else { None };
+    let host = if bracketed || plain {
+        reqwest::Url::parse(&format!("http://{name}/"))
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))
+    } else {
+        None
+    };
     host.ok_or_else(|| format!("dev: --allow-host {value}: give a host name only, without a scheme, a port or a path (dev.example.test; an IPv6 address in brackets)"))
 }
 
@@ -1318,11 +1873,23 @@ fn stop_child(child: &mut Child, grace: Duration) {
 /// Waits for `child` without watching: if it exits on its own, returns its status; if `is_stopping` becomes true,
 /// waits up to `grace` and escalates to SIGKILL (sending SIGTERM first only if `send_term()` returns `true`, so a
 /// signal already forwarded by the signal handler is not sent twice).
-fn wait_until_stopped(child: &mut Child, grace: Duration, is_stopping: impl Fn() -> bool, send_term: impl Fn() -> bool) -> Result<ExitCode, String> {
+fn wait_until_stopped(
+    child: &mut Child,
+    grace: Duration,
+    is_stopping: impl Fn() -> bool,
+    send_term: impl Fn() -> bool,
+) -> Result<ExitCode, String> {
     loop {
-        if let Some(status) = child.try_wait().map_err(|e| format!("cannot wait for workerd ({e})"))? {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| format!("cannot wait for workerd ({e})"))?
+        {
             forget_child();
-            return Ok(if is_stopping() || status.success() { ExitCode::SUCCESS } else { ExitCode::from(1) });
+            return Ok(if is_stopping() || status.success() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            });
         }
         if is_stopping() {
             if send_term() {
@@ -1353,12 +1920,19 @@ impl Live {
 /// followed (a folder already walked, by its real path, is not walked again: links may form a ring).
 fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)> {
     type Found = BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>;
-    fn walk(dir: &Path, top: bool, walked: &mut std::collections::BTreeSet<PathBuf>, found: &mut Found) {
+    fn walk(
+        dir: &Path,
+        top: bool,
+        walked: &mut std::collections::BTreeSet<PathBuf>,
+        found: &mut Found,
+    ) {
         // The real path, so that a link back to a folder above ends here
         if !walked.insert(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
             return;
         }
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -1366,7 +1940,9 @@ fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTim
                 continue;
             }
             // What the name leads to (a link is followed)
-            let Ok(meta) = fs::metadata(entry.path()) else { continue };
+            let Ok(meta) = fs::metadata(entry.path()) else {
+                continue;
+            };
             if meta.is_dir() {
                 walk(&entry.path(), false, walked, found);
             } else if meta.is_file() {
@@ -1393,8 +1969,14 @@ fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTim
 /// Cargo: the watcher asks after every build.
 fn build_lock(dir: &Path) -> PathBuf {
     let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let workspace = |folder: &Path| fs::read_to_string(folder.join("Cargo.toml")).is_ok_and(|text| text.lines().any(|line| line.trim() == "[workspace]"));
-    let root = dir.ancestors().find(|folder| workspace(folder)).unwrap_or(&dir);
+    let workspace = |folder: &Path| {
+        fs::read_to_string(folder.join("Cargo.toml"))
+            .is_ok_and(|text| text.lines().any(|line| line.trim() == "[workspace]"))
+    };
+    let root = dir
+        .ancestors()
+        .find(|folder| workspace(folder))
+        .unwrap_or(&dir);
     root.join("Cargo.lock")
 }
 
@@ -1408,10 +1990,17 @@ fn build_lock(dir: &Path) -> PathBuf {
 /// `--watch` path) is not one this build wrote, and a change to it during the build is built next, as for any file.
 /// The site's lock file changed while nothing is being built is compared as any file too, and built (`cargo update`).
 /// Changed by hand during a build, it is not told apart from Cargo's own writing, and waits for the next change.
-fn lock_written_by_build(seen: &mut BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, lock: &Path) {
+fn lock_written_by_build(
+    seen: &mut BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>,
+    after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>,
+    lock: &Path,
+) {
     for (path, state) in after {
         // Compared by the real path: a root may be spelled another way than the site folder (`.`, a link, --watch)
-        if path.file_name().is_some_and(|name| name == "Cargo.lock") && seen.get(path) != Some(state) && fs::canonicalize(path).is_ok_and(|real| real == lock) {
+        if path.file_name().is_some_and(|name| name == "Cargo.lock")
+            && seen.get(path) != Some(state)
+            && fs::canonicalize(path).is_ok_and(|real| real == lock)
+        {
             seen.insert(path.clone(), *state);
         }
     }
@@ -1424,13 +2013,30 @@ fn watched(name: &str) -> bool {
     if name == VARS_FILE || name == ".well-known" {
         return true;
     }
-    !(name.starts_with('.') || matches!(name, "node_modules" | "4913") || name.ends_with('~') || name.ends_with(".swp") || name.ends_with(".swx") || name.ends_with(".tmp"))
+    !(name.starts_with('.')
+        || matches!(name, "node_modules" | "4913")
+        || name.ends_with('~')
+        || name.ends_with(".swp")
+        || name.ends_with(".swx")
+        || name.ends_with(".tmp"))
 }
 
 /// The files that differ between two snapshots (added, removed, or changed).
-fn changed_between(before: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>) -> Vec<PathBuf> {
-    let mut names: Vec<PathBuf> = after.iter().filter(|(path, what)| before.get(*path) != Some(what)).map(|(path, _)| path.clone()).collect();
-    names.extend(before.keys().filter(|path| !after.contains_key(*path)).cloned());
+fn changed_between(
+    before: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>,
+    after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>,
+) -> Vec<PathBuf> {
+    let mut names: Vec<PathBuf> = after
+        .iter()
+        .filter(|(path, what)| before.get(*path) != Some(what))
+        .map(|(path, _)| path.clone())
+        .collect();
+    names.extend(
+        before
+            .keys()
+            .filter(|path| !after.contains_key(*path))
+            .cloned(),
+    );
     names
 }
 
@@ -1457,7 +2063,21 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Err(e) => return Err(format!("cannot read {} ({e})", vars_file.display())),
     };
     let local_names: Vec<&str> = local.iter().map(|(n, _)| n.as_str()).collect();
-    let Some(Built { me, mode, modules, main_module, public, record }) = deploy::built_for_dev(&dir, env.as_deref(), no_build, live.as_ref().map(|run| &run.record), |me, mode| unsupported(me, mode, &local_names))? else {
+    let Some(Built {
+        me,
+        mode,
+        modules,
+        main_module,
+        public,
+        record,
+    }) = deploy::built_for_dev(
+        &dir,
+        env.as_deref(),
+        no_build,
+        live.as_ref().map(|run| &run.record),
+        |me, mode| unsupported(me, mode, &local_names),
+    )?
+    else {
         return Ok(Launched::No);
     };
     const STOPPED: &str = "Nothing was started";
@@ -1485,7 +2105,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         hasher.finish()
     };
-    if live.as_ref().is_some_and(|running| running.record == record && running.signature == signature) {
+    if live
+        .as_ref()
+        .is_some_and(|running| running.record == record && running.signature == signature)
+    {
         println!("Built: the same as what is served now (nothing a visitor or the Worker sees changed). It keeps running");
         return Ok(Launched::Same);
     }
@@ -1506,7 +2129,11 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         json.retain(|(n, _)| n != name);
         text.push((name.clone(), value.clone()));
     }
-    let (d1_names, kv_names, r2_names) = (bound(&me, "d1_databases"), bound(&me, "kv_namespaces"), bound(&me, "r2_buckets"));
+    let (d1_names, kv_names, r2_names) = (
+        bound(&me, "d1_databases"),
+        bound(&me, "kv_namespaces"),
+        bound(&me, "r2_buckets"),
+    );
     let email = email_bound(&me);
     let receives_email = deploy::receives_email(&modules)?;
     let ratelimit = ratelimit_bound(&me);
@@ -1524,13 +2151,19 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     // What can still be wrong with this build is found before the version served until now is stopped: a mistake in
     // _headers, say, leaves that one in place
     let io = |what: String| move |e: std::io::Error| format!("{what} ({e})");
-    let redirects_text = public.as_ref().and_then(|(_, _, redirects)| redirects.clone());
+    let redirects_text = public
+        .as_ref()
+        .and_then(|(_, _, redirects)| redirects.clone());
     let crons: Vec<String> = me.crons()?;
     let public = match &public {
         Some((entries, headers, _)) => {
             let rules = parse_headers(headers.as_deref().unwrap_or(""))?;
-            let absolute = crate::canonical(&dir.join(PUBLIC_DIR)).map_err(io(format!("cannot open {PUBLIC_DIR}")))?;
-            let paths: Vec<&str> = entries.iter().map(|e| e.path.trim_start_matches('/')).collect();
+            let absolute = crate::canonical(&dir.join(PUBLIC_DIR))
+                .map_err(io(format!("cannot open {PUBLIC_DIR}")))?;
+            let paths: Vec<&str> = entries
+                .iter()
+                .map(|e| e.path.trim_start_matches('/'))
+                .collect();
             Some((absolute, paths, files_json(entries), headers_json(&rules)))
         }
         None => None,
@@ -1543,14 +2176,19 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     let staged = folder.join("public.next");
     let stage = || -> Result<(), String> {
         if staged.exists() {
-            fs::remove_dir_all(&staged).map_err(io(format!("cannot remove {}", staged.display())))?;
+            fs::remove_dir_all(&staged)
+                .map_err(io(format!("cannot remove {}", staged.display())))?;
         }
-        let Some((from, paths, _, _)) = &public else { return Ok(()) };
+        let Some((from, paths, _, _)) = &public else {
+            return Ok(());
+        };
         fs::create_dir_all(&staged).map_err(io(format!("cannot create {}", staged.display())))?;
         for path in paths {
             let to = staged.join(path);
-            fs::create_dir_all(to.parent().unwrap_or(&staged)).map_err(io(format!("cannot create the folder of {}", to.display())))?;
-            fs::copy(from.join(path), &to).map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
+            fs::create_dir_all(to.parent().unwrap_or(&staged))
+                .map_err(io(format!("cannot create the folder of {}", to.display())))?;
+            fs::copy(from.join(path), &to)
+                .map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
         }
         Ok(())
     };
@@ -1574,20 +2212,30 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     admin::check_previous(&folder.join(ADMIN_FILE))?;
     // Kept open until workerd has it: a port released in between could go to another process. Opened after the check above,
     // which takes a listener on the port the previous run left for that run
-    let (admin_listener, admin_port) = admin::listen(port).map_err(|e| format!("cannot open a local port ({e})"))?;
+    let (admin_listener, admin_port) =
+        admin::listen(port).map_err(|e| format!("cannot open a local port ({e})"))?;
     if fresh && folder.exists() {
         fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
     }
-    prepare_storage(&folder, !email.is_empty()).map_err(io(format!("cannot prepare storage in {}", folder.display())))?;
+    prepare_storage(&folder, !email.is_empty()).map_err(io(format!(
+        "cannot prepare storage in {}",
+        folder.display()
+    )))?;
     let worker = folder.join("worker");
     if worker.exists() {
         fs::remove_dir_all(&worker).map_err(io(format!("cannot remove {}", worker.display())))?;
     }
     // The session key: the local one, as the Worker's first key (`.dev.vars` cannot name it; `unsupported` says so)
-    text.push((hermet_syntax::session_key_name(1), local_session_key(&folder.join("state"))?));
+    text.push((
+        hermet_syntax::session_key_name(1),
+        local_session_key(&folder.join("state"))?,
+    ));
     for (name, module) in &modules {
         let path = worker.join(name);
-        fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
+        fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!(
+            "cannot create the folder of {}",
+            path.display()
+        )))?;
         fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
     }
     // The copy of the public files takes the place of the one from before, whose workerd has stopped
@@ -1600,33 +2248,76 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     let public = match public {
         Some((_, _, files, headers)) => {
-            fs::rename(&staged, &served).map_err(io(format!("cannot move {} to {}", staged.display(), served.display())))?;
-            let served = crate::canonical(&served).map_err(io(format!("cannot open {}", served.display())))?;
+            fs::rename(&staged, &served).map_err(io(format!(
+                "cannot move {} to {}",
+                staged.display(),
+                served.display()
+            )))?;
+            let served = crate::canonical(&served)
+                .map_err(io(format!("cannot open {}", served.display())))?;
             Some((served.to_string_lossy().into_owned(), files, headers))
         }
         None => None,
     };
-    let files: [(&str, String); 13] =
-        [("access.js", ACCESS_JS.to_string()), ("queue.js", QUEUE_JS.to_string()), ("ai.js", AI_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("incoming_email.js", INCOMING_EMAIL_JS.to_string()), ("entry.js", entry_js(&main_module)), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    let files: [(&str, String); 13] = [
+        ("access.js", ACCESS_JS.to_string()),
+        ("queue.js", QUEUE_JS.to_string()),
+        ("ai.js", AI_JS.to_string()),
+        ("ratelimit.js", RATELIMIT_JS.to_string()),
+        ("email.js", EMAIL_JS.to_string()),
+        ("email_message.js", EMAIL_MESSAGE_JS.to_string()),
+        ("incoming_email.js", INCOMING_EMAIL_JS.to_string()),
+        ("entry.js", entry_js(&main_module)),
+        ("front.js", FRONT_JS.to_string()),
+        ("d1.js", D1_JS.to_string()),
+        ("kv.js", KV_JS.to_string()),
+        ("r2.js", R2_JS.to_string()),
+        ("admin.js", ADMIN_JS.to_string()),
+    ];
     for (name, content) in &files {
-        fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
+        fs::write(folder.join(name), content)
+            .map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
     // The files dev/ai.json names, copied under numbers
     let ai_files = folder.join("ai");
     if ai_files.exists() {
-        fs::remove_dir_all(&ai_files).map_err(io(format!("cannot remove {}", ai_files.display())))?;
+        fs::remove_dir_all(&ai_files)
+            .map_err(io(format!("cannot remove {}", ai_files.display())))?;
     }
-    for (i, (_, bytes)) in ai.iter().flat_map(|(_, answers)| answers).flat_map(|answers| &answers.files).enumerate() {
-        fs::create_dir_all(&ai_files).map_err(io(format!("cannot create {}", ai_files.display())))?;
-        fs::write(ai_files.join(i.to_string()), bytes).map_err(io(format!("cannot write a file under {}", ai_files.display())))?;
+    for (i, (_, bytes)) in ai
+        .iter()
+        .flat_map(|(_, answers)| answers)
+        .flat_map(|answers| &answers.files)
+        .enumerate()
+    {
+        fs::create_dir_all(&ai_files)
+            .map_err(io(format!("cannot create {}", ai_files.display())))?;
+        fs::write(ai_files.join(i.to_string()), bytes).map_err(io(format!(
+            "cannot write a file under {}",
+            ai_files.display()
+        )))?;
     }
     let token = token().map_err(io("cannot create the local admin token".to_string()))?;
     let plan = Plan {
         port,
         admin_port,
         token,
-        compatibility_date: me.table.get("compatibility_date").and_then(|v| v.as_str()).ok_or("compatibility_date is not set")?.to_string(),
-        compatibility_flags: me.table.get("compatibility_flags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        compatibility_date: me
+            .table
+            .get("compatibility_date")
+            .and_then(|v| v.as_str())
+            .ok_or("compatibility_date is not set")?
+            .to_string(),
+        compatibility_flags: me
+            .table
+            .get("compatibility_flags")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|f| f.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
         modules: modules.keys().cloned().collect(),
         text,
         json,
@@ -1636,7 +2327,11 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         email: email.clone(),
         ratelimit: ratelimit.clone(),
         ai: ai.as_ref().map(|(binding, answers)| match answers {
-            Some(answers) => (binding.clone(), answers.json.clone(), answers.files.iter().map(|(name, _)| name.clone()).collect()),
+            Some(answers) => (
+                binding.clone(),
+                answers.json.clone(),
+                answers.files.iter().map(|(name, _)| name.clone()).collect(),
+            ),
             None => (binding.clone(), "{}".to_string(), Vec::new()),
         }),
         public,
@@ -1646,11 +2341,23 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         crons: crons.clone(),
         queues: queues.clone(),
         consumers: consumers.clone(),
-        classes: classes.iter().filter_map(|c| match &c.state { target::ObjectClassState::Live { storage } => Some((c.name.clone(), storage == "sqlite")), _ => None }).collect(),
+        classes: classes
+            .iter()
+            .filter_map(|c| match &c.state {
+                target::ObjectClassState::Live { storage } => {
+                    Some((c.name.clone(), storage == "sqlite"))
+                }
+                _ => None,
+            })
+            .collect(),
         objects: objects.clone(),
     };
-    write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
-    let (startup_files, admin, admin_text) = admin::StartupFiles::prepare(&folder, admin_port, &plan.token)?;
+    write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!(
+        "cannot write {}",
+        folder.join("config.capnp").display()
+    )))?;
+    let (startup_files, admin, admin_text) =
+        admin::StartupFiles::prepare(&folder, admin_port, &plan.token)?;
     let log = site.to_log.then(|| folder.join(exec::LOG_FILE));
     let mut child = start(&bin, &folder, admin_listener, log.as_deref())?;
     let stop = |child: &mut Child, why: String| {
@@ -1658,38 +2365,60 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         forget_child();
         let _ = child.kill();
         let _ = child.wait();
-        println!("Failed: {}. The local server was stopped", hermet_syntax::display_text(&why));
+        println!(
+            "Failed: {}. The local server was stopped",
+            hermet_syntax::display_text(&why)
+        );
         Ok(Launched::No)
     };
     // Only proceed after this launch answers over its own authenticated connection.
     let began = Instant::now();
     // Each try gives up after 2 seconds: a port that takes the connection and never answers must not outlast the 30
-    while !matches!(admin.post_within("/whoami", String::new(), Duration::from_secs(2)), Ok((200, body)) if body.trim() == "hermet dev") {
-        if let Some(status) = child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
+    while !matches!(admin.post_within("/whoami", String::new(), Duration::from_secs(2)), Ok((200, body)) if body.trim() == "hermet dev")
+    {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| format!("cannot watch workerd ({e})"))?
+        {
             forget_child();
-            println!("Failed: workerd stopped while starting ({status}); its message is {}", if log.is_some() { "below" } else { "above" });
+            println!(
+                "Failed: workerd stopped while starting ({status}); its message is {}",
+                if log.is_some() { "below" } else { "above" }
+            );
             return Ok(Launched::No);
         }
         if began.elapsed() > Duration::from_secs(30) {
-            return stop(&mut child, "workerd did not answer within 30 seconds".to_string());
+            return stop(
+                &mut child,
+                "workerd did not answer within 30 seconds".to_string(),
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     // The port workerd was given when it began to listen. It answers on its other socket already
     let port = match &log {
         Some(log) if port == 0 => loop {
-            if let Some(port) = fs::read_to_string(log).ok().and_then(|text| exec::port_in(&text)) {
+            if let Some(port) = fs::read_to_string(log)
+                .ok()
+                .and_then(|text| exec::port_in(&text))
+            {
                 break port;
             }
             if began.elapsed() > Duration::from_secs(30) {
-                return stop(&mut child, "workerd did not say which port it listens on".to_string());
+                return stop(
+                    &mut child,
+                    "workerd did not say which port it listens on".to_string(),
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         },
         _ => port,
     };
     if let Err(e) = startup_files.finish() {
-        return stop(&mut child, format!("cannot remove the local TLS files ({e})"));
+        return stop(
+            &mut child,
+            format!("cannot remove the local TLS files ({e})"),
+        );
     }
     let mut lines: BTreeMap<&str, String> = BTreeMap::new();
     for binding in &d1_names {
@@ -1708,8 +2437,21 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     // What the front made of _redirects comes back with the answer
     let redirect_note: Option<Json> = match admin.post_within("/ready", String::new(), SHORT_WAIT) {
         Ok((200, text)) => Json::parse(&text),
-        Ok((status, text)) => return stop(&mut child, format!("the local server did not take the ready signal ({status} {})", text.trim())),
-        Err(why) => return stop(&mut child, format!("the local server did not take the ready signal ({why})")),
+        Ok((status, text)) => {
+            return stop(
+                &mut child,
+                format!(
+                    "the local server did not take the ready signal ({status} {})",
+                    text.trim()
+                ),
+            )
+        }
+        Err(why) => {
+            return stop(
+                &mut child,
+                format!("the local server did not take the ready signal ({why})"),
+            )
+        }
     };
     // Only now can hermet dev d1, kv, r2 and cron find this run: not while the tables were being made
     let admin_file = match AdminFile::publish(folder.join(ADMIN_FILE), admin_text) {
@@ -1730,7 +2472,15 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         println!("  R2 {binding}: local");
     }
     for (binding, _) in &email {
-        println!("  Email {binding}: not sent; each message is kept under {}", PathBuf::from(".hermet").join("dev").join(&mode).join("mail").join(binding).display());
+        println!(
+            "  Email {binding}: not sent; each message is kept under {}",
+            PathBuf::from(".hermet")
+                .join("dev")
+                .join(&mode)
+                .join("mail")
+                .join(binding)
+                .display()
+        );
     }
     for (binding, _) in &ratelimit {
         println!("  Rate Limiting {binding}: counted exactly here, in memory; Cloudflare counts approximately, and more calls than the limit can pass there");
@@ -1755,7 +2505,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
     }
     // The site's own classes. Hermet's two for WebSocket routes are said as the mode's state, below
-    for (binding, class) in objects.iter().filter(|(_, class)| !target::is_websocket_class(class)) {
+    for (binding, class) in objects
+        .iter()
+        .filter(|(_, class)| !target::is_websocket_class(class))
+    {
         println!("  Durable Object {binding}: local (the class {class}); its objects are kept with the storage below");
     }
     if let Some(line) = websockets_line(me.websockets) {
@@ -1765,7 +2518,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         println!("  {line}");
     }
     // A rename or a deletion is Cloudflare's to carry out, at a deploy. Here the objects stay under the name they were made with
-    for class in classes.iter().filter(|class| !target::is_websocket_class(&class.name)) {
+    for class in classes
+        .iter()
+        .filter(|class| !target::is_websocket_class(&class.name))
+    {
         match &class.state {
             target::ObjectClassState::RenamedTo(to) => println!("  Durable Object class {} (renamed to {to}): not carried out here. Objects made here as {} stay under that name, and {to} starts without them", class.name, class.name),
             target::ObjectClassState::Deleted => println!("  Durable Object class {} (deleted): not carried out here. Objects made here as {} stay on the disk until --fresh", class.name, class.name),
@@ -1773,25 +2529,56 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
     }
     if !local.is_empty() {
-        println!("  {VARS_FILE}: {}", local.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
+        println!(
+            "  {VARS_FILE}: {}",
+            local
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     println!("  Storage: {} (--fresh empties it). The Shared Renderer's cache and purge are local stand-ins, kept in memory", PathBuf::from(".hermet").join("dev").join(&mode).join("state").display());
     if redirects_text.is_some() {
         let found = redirect_note.as_ref().and_then(|j| j.get("redirects"));
-        let rules = found.and_then(|f| f.get("rules")).and_then(Json::number).map(|n| n as u64).unwrap_or(0);
+        let rules = found
+            .and_then(|f| f.get("rules"))
+            .and_then(Json::number)
+            .map(|n| n as u64)
+            .unwrap_or(0);
         println!("  _redirects: {rules} rule(s), applied before public files and the site");
-        for line in found.and_then(|f| f.get("invalid")).map(|i| i.list().to_vec()).unwrap_or_default() {
+        for line in found
+            .and_then(|f| f.get("invalid"))
+            .map(|i| i.list().to_vec())
+            .unwrap_or_default()
+        {
             println!("    left out: {}", line.str().unwrap_or_default());
         }
     }
     // _headers rules whose pattern cannot be made into a rule match nothing (as in Wrangler): said, not passed over
-    for line in redirect_note.as_ref().and_then(|j| j.get("headers")).and_then(|h| h.get("invalid")).map(|i| i.list().to_vec()).unwrap_or_default() {
+    for line in redirect_note
+        .as_ref()
+        .and_then(|j| j.get("headers"))
+        .and_then(|h| h.get("invalid"))
+        .map(|i| i.list().to_vec())
+        .unwrap_or_default()
+    {
         println!("  _headers: left out: {}", line.str().unwrap_or_default());
     }
     let named: Vec<(String, String)> = redirect_note
         .as_ref()
         .and_then(|j| j.get("access"))
-        .map(|list| list.list().iter().filter_map(|app| Some((app.get("team")?.str()?.to_string(), app.get("aud")?.str()?.to_string()))).collect())
+        .map(|list| {
+            list.list()
+                .iter()
+                .filter_map(|app| {
+                    Some((
+                        app.get("team")?.str()?.to_string(),
+                        app.get("aud")?.str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     if let Some(line) = access_lines(&named, site.access_email.as_deref()) {
         println!("  {line}");
@@ -1799,7 +2586,13 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if !crons.is_empty() {
         println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
     }
-    *live = Some(Live { child, port, admin_file, record, signature });
+    *live = Some(Live {
+        child,
+        port,
+        admin_file,
+        record,
+        signature,
+    });
     Ok(Launched::New)
 }
 
@@ -1809,10 +2602,33 @@ mod tests {
 
     #[test]
     fn watched_names() {
-        for name in ["src", "static", "public", ".well-known", "Cargo.toml", "cloudflare.rs", "db", ".dev.vars", "content", "home.html", "build", "target"] {
+        for name in [
+            "src",
+            "static",
+            "public",
+            ".well-known",
+            "Cargo.toml",
+            "cloudflare.rs",
+            "db",
+            ".dev.vars",
+            "content",
+            "home.html",
+            "build",
+            "target",
+        ] {
             assert!(watched(name), "{name}");
         }
-        for name in [".hermet", ".git", "node_modules", ".DS_Store", "home.html~", ".home.html.swp", "x.swp", "4913", "a.tmp"] {
+        for name in [
+            ".hermet",
+            ".git",
+            "node_modules",
+            ".DS_Store",
+            "home.html~",
+            ".home.html.swp",
+            "x.swp",
+            "4913",
+            "a.tmp",
+        ] {
             assert!(!watched(name), "{name}");
         }
     }
@@ -1826,7 +2642,10 @@ mod tests {
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("Cargo.toml"), "[package]\n\n[workspace]\n").unwrap();
         fs::write(root.join("src/lib.rs"), "").unwrap();
-        assert_eq!(build_lock(&root), fs::canonicalize(&root).unwrap().join("Cargo.lock"));
+        assert_eq!(
+            build_lock(&root),
+            fs::canonicalize(&root).unwrap().join("Cargo.lock")
+        );
         // A site without a lock file: the build writes it, and the owner saves a file meanwhile
         let mut seen = snapshot(&[root.clone()]);
         fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
@@ -1836,16 +2655,24 @@ mod tests {
         assert_eq!(changed_between(&seen, &after), [root.join("src/new.rs")]);
         // A lock file that was there, brought in step by the build (another size): not a change either
         let mut seen = after;
-        fs::write(root.join("Cargo.lock"), "version = 4\n# in step with Cargo.toml\n").unwrap();
+        fs::write(
+            root.join("Cargo.lock"),
+            "version = 4\n# in step with Cargo.toml\n",
+        )
+        .unwrap();
         let after = snapshot(&[root.clone()]);
         lock_written_by_build(&mut seen, &after, &build_lock(&root));
         assert!(changed_between(&seen, &after).is_empty());
         // While nothing is built, the lock file changes (cargo update): the watcher compares it as any file
         fs::write(root.join("Cargo.lock"), "version = 4\n# updated\n").unwrap();
-        assert_eq!(changed_between(&seen, &snapshot(&[root.clone()])), [root.join("Cargo.lock")]);
+        assert_eq!(
+            changed_between(&seen, &snapshot(&[root.clone()])),
+            [root.join("Cargo.lock")]
+        );
         // A lock file that is not the site's (another workspace under the site folder, or under a --watch path) was not
         // written by this build: changed during it, it stays a change to build
-        let other = std::env::temp_dir().join(format!("hermet-dev-lock-other-{}", std::process::id()));
+        let other =
+            std::env::temp_dir().join(format!("hermet-dev-lock-other-{}", std::process::id()));
         let _ = fs::remove_dir_all(&other);
         fs::create_dir_all(&other).unwrap();
         fs::create_dir_all(root.join("tools")).unwrap();
@@ -1856,29 +2683,74 @@ mod tests {
         fs::write(other.join("Cargo.lock"), "version = 4\n").unwrap();
         let after = snapshot(&roots);
         lock_written_by_build(&mut seen, &after, &build_lock(&root));
-        assert_eq!(changed_between(&seen, &after), [root.join("tools/Cargo.lock"), other.join("Cargo.lock")]);
+        assert_eq!(
+            changed_between(&seen, &after),
+            [root.join("tools/Cargo.lock"), other.join("Cargo.lock")]
+        );
         // A site that is a member of a workspace above it: the build's lock file is that workspace's, not one in the site
         fs::create_dir_all(root.join("sites/blog")).unwrap();
         fs::write(root.join("sites/blog/Cargo.toml"), "[package]\n").unwrap();
-        assert_eq!(build_lock(&root.join("sites/blog")), fs::canonicalize(&root).unwrap().join("Cargo.lock"));
+        assert_eq!(
+            build_lock(&root.join("sites/blog")),
+            fs::canonicalize(&root).unwrap().join("Cargo.lock")
+        );
         let _ = fs::remove_dir_all(&other);
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn snapshots() {
-        let root = std::env::temp_dir().join(format!("hermet-watch-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let root = std::env::temp_dir().join(format!(
+            "hermet-watch-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = fs::remove_dir_all(&root);
-        for dir in ["src/pages/build", "static/target", "src/node_modules", "target/debug", ".hermet/public", "build"] {
+        for dir in [
+            "src/pages/build",
+            "static/target",
+            "src/node_modules",
+            "target/debug",
+            ".hermet/public",
+            "build",
+        ] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        for file in ["src/a.rs", "src/pages/build/index.html", "static/target/logo.svg", "src/node_modules/x.js", "Cargo.toml", ".dev.vars", "target/debug/x", ".hermet/public/index.html", "build/index.js", ".gitignore"] {
+        for file in [
+            "src/a.rs",
+            "src/pages/build/index.html",
+            "static/target/logo.svg",
+            "src/node_modules/x.js",
+            "Cargo.toml",
+            ".dev.vars",
+            "target/debug/x",
+            ".hermet/public/index.html",
+            "build/index.js",
+            ".gitignore",
+        ] {
             fs::write(root.join(file), "1").unwrap();
         }
         let before = snapshot(&[root.clone()]);
-        let names: Vec<String> = before.keys().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        let names: Vec<String> = before
+            .keys()
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
         // build and target are left out directly under the root only; node_modules and dot names everywhere
-        assert_eq!(names, [".dev.vars", "Cargo.toml", "src/a.rs", "src/pages/build/index.html", "static/target/logo.svg"]);
+        assert_eq!(
+            names,
+            [
+                ".dev.vars",
+                "Cargo.toml",
+                "src/a.rs",
+                "src/pages/build/index.html",
+                "static/target/logo.svg"
+            ]
+        );
         // A link to a folder is followed, and a link back up does not go round for ever
         #[cfg(unix)]
         {
@@ -1891,7 +2763,10 @@ mod tests {
             let linked = snapshot(&[root.clone()]);
             assert!(linked.contains_key(&root.join("content/post.md")));
             fs::write(outside.join("post.md"), "22").unwrap();
-            assert_eq!(changed_between(&linked, &snapshot(&[root.clone()])), [root.join("content/post.md")]);
+            assert_eq!(
+                changed_between(&linked, &snapshot(&[root.clone()])),
+                [root.join("content/post.md")]
+            );
             fs::remove_file(root.join("content")).unwrap();
             fs::remove_file(root.join("src/up")).unwrap();
             fs::remove_dir_all(&outside).unwrap();
@@ -1902,7 +2777,10 @@ mod tests {
         fs::write(root.join("src/a.rs"), "22").unwrap();
         fs::write(root.join("src/b.rs"), "1").unwrap();
         fs::remove_file(root.join("Cargo.toml")).unwrap();
-        let mut changed: Vec<String> = changed_between(&before, &snapshot(&[root.clone()])).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let mut changed: Vec<String> = changed_between(&before, &snapshot(&[root.clone()]))
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         changed.sort();
         assert_eq!(changed, ["Cargo.toml", "a.rs", "b.rs"]);
         fs::remove_dir_all(&root).unwrap();
@@ -1912,13 +2790,23 @@ mod tests {
     fn capnp_strings() {
         assert_eq!(capnp_string("plain 1"), "\"plain 1\"");
         assert_eq!(capnp_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
-        assert_eq!(capnp_string("line\nnext\té"), "\"line\\x0anext\\x09\\xc3\\xa9\"");
+        assert_eq!(
+            capnp_string("line\nnext\té"),
+            "\"line\\x0anext\\x09\\xc3\\xa9\""
+        );
     }
 
     #[test]
     fn vars_file() {
         let got = parse_vars("# local values\nEDITOR_NAME=local-editor\n\nexport A = \"x y\"\nB='q'\nEDITOR_NAME=again=more\n").unwrap();
-        assert_eq!(got, [("A".to_string(), "x y".to_string()), ("B".to_string(), "q".to_string()), ("EDITOR_NAME".to_string(), "again=more".to_string())]);
+        assert_eq!(
+            got,
+            [
+                ("A".to_string(), "x y".to_string()),
+                ("B".to_string(), "q".to_string()),
+                ("EDITOR_NAME".to_string(), "again=more".to_string())
+            ]
+        );
         assert!(parse_vars("JUST A LINE").unwrap_err().contains("line 1"));
         assert!(parse_vars("OK=1\n1BAD=2").unwrap_err().contains("line 2"));
         assert!(parse_vars("A-B=2").is_err());
@@ -1933,7 +2821,9 @@ mod tests {
             headers_json(&rules),
             r#"[{"pattern":"/assets/*","actions":[["Cache-Control","public, max-age=31536000, immutable"],["X-Content-Type-Options","nosniff"]]},{"pattern":"/assets/a.js","actions":[["cache-control","no-transform"],["X-Content-Type-Options",null]]},{"pattern":"/other","actions":[["X-Other","1"]]}]"#
         );
-        assert!(parse_headers("  X: 1\n").unwrap_err().contains("before any path"));
+        assert!(parse_headers("  X: 1\n")
+            .unwrap_err()
+            .contains("before any path"));
         assert!(parse_headers("https://example.com/*\n  X: 1\n").is_err());
         // A :name placeholder is a pattern front.js matches (static generation writes /parent/:p/ past 100 rules)
         assert_eq!(parse_headers("/a/:id/\n  X: 1\n").unwrap().len(), 1);
@@ -1945,49 +2835,135 @@ mod tests {
     #[test]
     fn access_is_off_until_a_person_is_named() {
         let without = config(&plan()).unwrap();
-        for word in ["access.js", "\"ACCESS\"", "\"Sign\"", "globalOutbound", "EMAIL"] {
+        for word in [
+            "access.js",
+            "\"ACCESS\"",
+            "\"Sign\"",
+            "globalOutbound",
+            "EMAIL",
+        ] {
             assert!(!without.contains(word), "{word}: {without}");
         }
-        let with = config(&Plan { access_email: Some("clerk@example.com".to_string()), ..plan() }).unwrap();
+        let with = config(&Plan {
+            access_email: Some("clerk@example.com".to_string()),
+            ..plan()
+        })
+        .unwrap();
         assert!(with.contains("(name = \"access\", worker = (modules = [(name = \"access.js\", esModule = embed \"access.js\")]"), "{with}");
-        assert!(with.contains("bindings = [(name = \"EMAIL\", text = \"clerk@example.com\")]"), "{with}");
-        assert!(with.contains("(name = \"ACCESS\", service = (name = \"access\", entrypoint = \"Sign\"))"), "{with}");
+        assert!(
+            with.contains("bindings = [(name = \"EMAIL\", text = \"clerk@example.com\")]"),
+            "{with}"
+        );
+        assert!(
+            with.contains(
+                "(name = \"ACCESS\", service = (name = \"access\", entrypoint = \"Sign\"))"
+            ),
+            "{with}"
+        );
         // The site's Worker alone sends its requests through the stand-in
         assert_eq!(with.matches("globalOutbound = \"access\"").count(), 1);
-        assert!(with.split("const site :Workerd.Worker").nth(1).unwrap().contains("globalOutbound = \"access\""), "{with}");
+        assert!(
+            with.split("const site :Workerd.Worker")
+                .nth(1)
+                .unwrap()
+                .contains("globalOutbound = \"access\""),
+            "{with}"
+        );
     }
 
     /// A deployed Worker is made of the build's files, and the stand-in is in none of them: no other command takes the
     /// option, and what the stand-in is made of is written by `hermet dev` alone.
     #[test]
     fn access_is_an_option_of_dev_alone() {
-        let args = ["--access-email".to_string(), "clerk@example.com".to_string()];
+        let args = [
+            "--access-email".to_string(),
+            "clerk@example.com".to_string(),
+        ];
         for command in ["build", "deploy", "check"] {
-            assert!(!deploy::common(&args, command).is_ok_and(|(_, _, extra)| extra.is_empty()), "{command}");
+            assert!(
+                !deploy::common(&args, command).is_ok_and(|(_, _, extra)| extra.is_empty()),
+                "{command}"
+            );
         }
-        assert!(!ACCESS_JS.contains("PRIVATE KEY") && !ACCESS_JS.contains("\"d\""), "no key is written in the stand-in");
-        assert!(ACCESS_JS.contains("generateKey(") && ACCESS_JS.contains("hash: \"SHA-256\" }, false,"), "the key is made for the run, and cannot be exported");
-        assert_eq!(email_address("clerk@example.com").unwrap(), "clerk@example.com");
-        for wrong in ["", "clerk", "@example.com", "clerk@", "a@b@c", "a@b.example, c@d.example", "a b@c.example"] {
-            assert!(email_address(wrong).unwrap_err().contains("--access-email"), "{wrong}");
+        assert!(
+            !ACCESS_JS.contains("PRIVATE KEY") && !ACCESS_JS.contains("\"d\""),
+            "no key is written in the stand-in"
+        );
+        assert!(
+            ACCESS_JS.contains("generateKey(") && ACCESS_JS.contains("hash: \"SHA-256\" }, false,"),
+            "the key is made for the run, and cannot be exported"
+        );
+        assert_eq!(
+            email_address("clerk@example.com").unwrap(),
+            "clerk@example.com"
+        );
+        for wrong in [
+            "",
+            "clerk",
+            "@example.com",
+            "clerk@",
+            "a@b@c",
+            "a@b.example, c@d.example",
+            "a b@c.example",
+        ] {
+            assert!(
+                email_address(wrong).unwrap_err().contains("--access-email"),
+                "{wrong}"
+            );
         }
     }
 
     #[test]
     fn what_dev_says_of_access() {
-        let apps = |teams: &[&str]| teams.iter().map(|team| (team.to_string(), "0".repeat(64))).collect::<Vec<_>>();
+        let apps = |teams: &[&str]| {
+            teams
+                .iter()
+                .map(|team| (team.to_string(), "0".repeat(64)))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(access_lines(&[], None), None);
-        assert!(access_lines(&[], Some("clerk@example.com")).unwrap().contains("changes nothing"));
-        assert!(access_lines(&apps(&["bookstore"]), None).unwrap().contains("no one is let in"));
-        let one = access_lines(&apps(&["bookstore", "bookstore"]), Some("clerk@example.com")).unwrap();
-        assert!(one.contains("as clerk@example.com, for the applications of the team bookstore") && !one.contains("another team"), "{one}");
-        assert!(access_lines(&apps(&["bookstore", "elsewhere"]), Some("clerk@example.com")).unwrap().contains("another team (elsewhere) answer 403"));
+        assert!(access_lines(&[], Some("clerk@example.com"))
+            .unwrap()
+            .contains("changes nothing"));
+        assert!(access_lines(&apps(&["bookstore"]), None)
+            .unwrap()
+            .contains("no one is let in"));
+        let one = access_lines(
+            &apps(&["bookstore", "bookstore"]),
+            Some("clerk@example.com"),
+        )
+        .unwrap();
+        assert!(
+            one.contains("as clerk@example.com, for the applications of the team bookstore")
+                && !one.contains("another team"),
+            "{one}"
+        );
+        assert!(access_lines(
+            &apps(&["bookstore", "elsewhere"]),
+            Some("clerk@example.com")
+        )
+        .unwrap()
+        .contains("another team (elsewhere) answer 403"));
     }
 
     #[test]
     fn files_binding() {
-        let entries = [assets::Entry { path: "/assets/x.js".to_string(), hash: String::new(), size: 1 }, assets::Entry { path: "/data".to_string(), hash: String::new(), size: 1 }];
-        assert_eq!(files_json(&entries), r#"{"/assets/x.js":{"type":"text/javascript; charset=utf-8"},"/data":{"type":null}}"#);
+        let entries = [
+            assets::Entry {
+                path: "/assets/x.js".to_string(),
+                hash: String::new(),
+                size: 1,
+            },
+            assets::Entry {
+                path: "/data".to_string(),
+                hash: String::new(),
+                size: 1,
+            },
+        ];
+        assert_eq!(
+            files_json(&entries),
+            r#"{"/assets/x.js":{"type":"text/javascript; charset=utf-8"},"/data":{"type":null}}"#
+        );
     }
 
     fn plan() -> Plan {
@@ -2028,7 +3004,10 @@ mod tests {
 
     #[test]
     fn allow_host_takes_a_host_name_only() {
-        assert_eq!(allowed_host("Dev.Example.test").as_deref(), Ok("dev.example.test"));
+        assert_eq!(
+            allowed_host("Dev.Example.test").as_deref(),
+            Ok("dev.example.test")
+        );
         assert_eq!(allowed_host("192.168.1.20").as_deref(), Ok("192.168.1.20"));
         assert_eq!(allowed_host("[fe80::1]").as_deref(), Ok("[fe80::1]"));
         // An address is kept the way `URL.hostname` writes it, which is what the front compares with
@@ -2052,8 +3031,26 @@ mod tests {
         ] {
             assert_eq!(allowed_host(given).as_deref(), Ok(kept), "{given}");
         }
-        for wrong in ["", "http://dev.example.test", "dev.example.test:8787", "dev.example.test/", "fe80::1", "[]", "[:::]", "[fd12::1::2]", "[dev.example.test]", "1.2.3.4.5", "256.1.1.1", ".example", "a b", "*"] {
-            assert!(allowed_host(wrong).unwrap_err().contains("--allow-host"), "{wrong}");
+        for wrong in [
+            "",
+            "http://dev.example.test",
+            "dev.example.test:8787",
+            "dev.example.test/",
+            "fe80::1",
+            "[]",
+            "[:::]",
+            "[fd12::1::2]",
+            "[dev.example.test]",
+            "1.2.3.4.5",
+            "256.1.1.1",
+            ".example",
+            "a b",
+            "*",
+        ] {
+            assert!(
+                allowed_host(wrong).unwrap_err().contains("--allow-host"),
+                "{wrong}"
+            );
         }
     }
 
@@ -2061,12 +3058,15 @@ mod tests {
     fn configuration() {
         let text = config(&plan()).unwrap();
         // Both sockets are on 127.0.0.1 only; the site is reached through the front
-        assert!(text.contains("(name = \"http\", address = \"127.0.0.1:8787\", http = (), service = \"front\")"));
+        assert!(text.contains(
+            "(name = \"http\", address = \"127.0.0.1:8787\", http = (), service = \"front\")"
+        ));
         assert!(text.contains("(name = \"admin\", address = \"127.0.0.1:40000\", https = (tlsOptions = (keypair = (privateKey = embed \"admin-key.pem\", certificateChain = embed \"admin-cert.pem\"))), service = \"admin\")"));
         assert!(!text.contains("\"*:"));
         // The Worker's files, under worker/, by kind
         assert!(text.contains("(name = \"worker/index.js\", esModule = embed \"worker/index.js\")"));
-        assert!(text.contains("(name = \"worker/index_bg.wasm\", wasm = embed \"worker/index_bg.wasm\")"));
+        assert!(text
+            .contains("(name = \"worker/index_bg.wasm\", wasm = embed \"worker/index_bg.wasm\")"));
         assert!(text.contains("(name = \"worker/snippets/a/inline0.js\", esModule = embed \"worker/snippets/a/inline0.js\")"));
         // The site's bindings
         assert!(text.contains("(name = \"GREETING\", text = \"h\\\"i\")"));
@@ -2076,29 +3076,52 @@ mod tests {
         assert!(text.contains("compatibilityFlags = [\"nodejs_compat\"]"));
         // The stand-ins keep their data on the state disk; the admin door has the token and the databases
         // (the three stand-ins, and the site's Worker for its own Durable Object classes)
-        assert_eq!(text.matches("durableObjectStorage = (localDisk = \"state\")").count(), 4);
-        assert!(text.contains("(name = \"TOKEN\", text = \"t0\")") && text.contains("(name = \"D1_DB\", service = \"d1-DB\")"));
+        assert_eq!(
+            text.matches("durableObjectStorage = (localDisk = \"state\")")
+                .count(),
+            4
+        );
+        assert!(
+            text.contains("(name = \"TOKEN\", text = \"t0\")")
+                && text.contains("(name = \"D1_DB\", service = \"d1-DB\")")
+        );
         // The front holds requests until the CLI's ready signal, which reaches it through the admin door: both know the token
         assert_eq!(text.matches("(name = \"TOKEN\", text = \"t0\")").count(), 2);
         // The Worker's version, as a value of the run: the Gate names it in what each response is cached under
-        assert!(text.contains("(name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\")"), "{text}");
+        assert!(
+            text.contains(
+                "(name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\")"
+            ),
+            "{text}"
+        );
         assert!(text.contains("(name = \"FRONT\", service = \"front\")"));
         // hermet dev email: the admin door alone reaches the entrypoint that hands the site a message
-        assert!(text.contains("(name = \"INCOMING\", service = (name = \"site\", entrypoint = \"HermetDevEmail\"))"));
+        assert!(text.contains(
+            "(name = \"INCOMING\", service = (name = \"site\", entrypoint = \"HermetDevEmail\"))"
+        ));
         assert_eq!(text.matches("HermetDevEmail").count(), 1);
         // The host names answered besides this machine's own (--allow-host) reach the front as JSON
-        assert!(text.contains("(name = \"HOSTS\", json = \"[\\\"dev.example.test\\\"]\")"), "{text}");
+        assert!(
+            text.contains("(name = \"HOSTS\", json = \"[\\\"dev.example.test\\\"]\")"),
+            "{text}"
+        );
         // The admin door reaches the KV stand-ins too (hermet dev kv)
         assert!(text.contains("(name = \"KV_SESSIONS\", service = \"kv-SESSIONS\")"));
         // R2: the binding goes to the stand-in, and the admin door reaches it too
         assert!(text.contains("(name = \"AUDIO\", r2Bucket = \"r2-AUDIO\")"));
         assert!(text.contains("(name = \"R2_AUDIO\", service = \"r2-AUDIO\")"));
-        assert!(text.contains("(className = \"Bucket\", uniqueKey = \"r2-AUDIO\", enableSql = true)"));
+        assert!(
+            text.contains("(className = \"Bucket\", uniqueKey = \"r2-AUDIO\", enableSql = true)")
+        );
         // Email: the binding is the stand-in module, which knows its name and restrictions and writes to the mail folder
         assert!(text.contains("(name = \"mail\", disk = (path = \"mail\", writable = true))"));
-        assert!(text.contains("(name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\")"));
+        assert!(text.contains(
+            "(name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\")"
+        ));
         // Rate Limiting: the stand-in module is the binding, and knows the binding's namespace, limit and period
-        assert!(text.contains("(name = \"hermet-dev:ratelimit\", internal = true, esModule = embed \"ratelimit.js\")"));
+        assert!(text.contains(
+            "(name = \"hermet-dev:ratelimit\", internal = true, esModule = embed \"ratelimit.js\")"
+        ));
         assert!(text.contains(
             "(name = \"BRAKE\", wrapped = (moduleName = \"hermet-dev:ratelimit\", innerBindings = [(name = \"NAME\", text = \"BRAKE\"), (name = \"RULES\", json = \"{\\\"name\\\":\\\"BRAKE\\\",\\\"namespace_id\\\":\\\"1001\\\",\\\"simple\\\":{\\\"limit\\\":30,\\\"period\\\":60}}\")]))"
         ), "{text}");
@@ -2110,7 +3133,9 @@ mod tests {
         assert!(text.contains("(name = \"AI\", wrapped = (moduleName = \"cloudflare-internal:ai-api\", innerBindings = [(name = \"fetcher\", service = \"ai\")]))"), "{text}");
         assert!(text.contains("bindings = [(name = \"ANSWERS\", json = \"{\\\"@cf/a\\\":[{\\\"file\\\":\\\"cat.png\\\"}]}\"), (name = \"FILE cat.png\", data = embed \"ai/0\")]"), "{text}");
         // hermet dev cron: the admin door alone reaches the entrypoint that runs the scheduled job, and knows the crons
-        assert!(text.contains("(name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\"))"));
+        assert!(text.contains(
+            "(name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\"))"
+        ));
         assert!(text.contains("(name = \"CRONS\", json = \"[\\\"0 0 1 1 *\\\"]\")"));
         assert_eq!(text.matches("HermetDevCron").count(), 1);
         // Queues: one Worker holds them. It alone reaches the entrypoint that hands a batch to the site, and knows each
@@ -2121,7 +3146,10 @@ mod tests {
         assert!(text.contains("bindings = [(name = \"SITE\", service = (name = \"site\", entrypoint = \"HermetDevQueue\")), (name = \"CONSUMERS\", json = \"{\\\"my-\\\\\\\"jobs\\\":{\\\"consumer\\\":\\\"NOTIFY\\\",\\\"maxBatchSize\\\":5,\\\"maxRetries\\\":2,\\\"deadLetterQueue\\\":\\\"my-dead\\\",\\\"retryDelay\\\":60},\\\"my-dead\\\":{\\\"consumer\\\":\\\"GIVEN_UP\\\",\\\"maxBatchSize\\\":10,\\\"maxRetries\\\":3,\\\"deadLetterQueue\\\":null,\\\"retryDelay\\\":0}}\")]"), "{text}");
         assert_eq!(text.matches("HermetDevQueue").count(), 1);
         assert!(text.contains("(name = \"JOBS\", queue = (name = \"queues\", props = (json = \"{\\\"queue\\\":\\\"my-\\\\\\\"jobs\\\"}\")))"), "{text}");
-        assert!(text.contains("(name = \"CONSUMERS\", json = \"[\\\"NOTIFY\\\",\\\"GIVEN_UP\\\"]\")"), "{text}");
+        assert!(
+            text.contains("(name = \"CONSUMERS\", json = \"[\\\"NOTIFY\\\",\\\"GIVEN_UP\\\"]\")"),
+            "{text}"
+        );
         assert!(text.contains("(name = \"QUEUES\", service = (name = \"queues\", props = (json = \"{\\\"admin\\\":true}\")))"), "{text}");
         assert!(text.contains("(name = \"public\", disk = (path = \"/site/.hermet/public\", writable = false, allowDotfiles = true))"));
         // Durable Objects: the site's Worker holds the namespaces of its own classes, each on the state disk under
@@ -2131,35 +3159,95 @@ mod tests {
             site.contains("  durableObjectNamespaces = [(className = \"Counter\", uniqueKey = \"class-Counter\", enableSql = true), (className = \"Legacy\", uniqueKey = \"class-Legacy\", enableSql = false)],\n  durableObjectStorage = (localDisk = \"state\"),\n);"),
             "{site}"
         );
-        assert!(site.contains("    (name = \"COUNTER\", durableObjectNamespace = \"Counter\"),\n"), "{site}");
+        assert!(
+            site.contains("    (name = \"COUNTER\", durableObjectNamespace = \"Counter\"),\n"),
+            "{site}"
+        );
         // The token and the admin's databases are not among the site's bindings
         let site = text.split("const site :Workerd.Worker").nth(1).unwrap();
-        assert!(!site.contains("TOKEN") && !site.contains("D1_DB") && !site.contains("KV_SESSIONS") && !site.contains("FILES"));
+        assert!(
+            !site.contains("TOKEN")
+                && !site.contains("D1_DB")
+                && !site.contains("KV_SESSIONS")
+                && !site.contains("FILES")
+        );
     }
 
     #[test]
     fn configuration_without_public_files_or_storage() {
-        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), ai: None, public: None, queues: Vec::new(), consumers: Vec::new(), classes: Vec::new(), objects: Vec::new(), ..plan() }).unwrap();
+        let text = config(&Plan {
+            d1: Vec::new(),
+            kv: Vec::new(),
+            r2: Vec::new(),
+            email: Vec::new(),
+            ratelimit: Vec::new(),
+            ai: None,
+            public: None,
+            queues: Vec::new(),
+            consumers: Vec::new(),
+            classes: Vec::new(),
+            objects: Vec::new(),
+            ..plan()
+        })
+        .unwrap();
         // EmailMessage is there without a binding that sends: a Worker that replies to an incoming email imports it
         assert!(text.contains("  extensions = [(modules = [\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n  ])],\n") && !text.contains("\"mail\"") && !text.contains("ai.js"), "{text}");
         // No class: the site's Worker is written as it was before Durable Objects
         assert!(!text.contains("durableObject") && text.ends_with("  bindings = [\n    (name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\"),\n    (name = \"HERMET_MANIFEST_CHECK\", text = \"hermet-dev\"),\n    (name = \"GREETING\", text = \"h\\\"i\"),\n    (name = \"LIMITS\", json = \"{\\\"max\\\":3}\"),\n  ],\n);\n"), "{text}");
         // No queue: no Worker for them, and the admin door has no consumer to put a message for
-        assert!(!text.contains("queue.js") && !text.contains("QUEUES") && !text.contains("HermetDevQueue") && text.contains("(name = \"CONSUMERS\", json = \"[]\")"), "{text}");
+        assert!(
+            !text.contains("queue.js")
+                && !text.contains("QUEUES")
+                && !text.contains("HermetDevQueue")
+                && text.contains("(name = \"CONSUMERS\", json = \"[]\")"),
+            "{text}"
+        );
         // A site that only receives has the Worker and no binding; one that only sends has the binding, and its messages are kept
-        let receives = config(&Plan { queues: Vec::new(), ..plan() }).unwrap();
-        assert!(receives.contains("queue.js") && !receives.contains("queue = (name = \"queues\""), "{receives}");
-        let sends = config(&Plan { consumers: Vec::new(), ..plan() }).unwrap();
-        assert!(sends.contains("queue.js") && sends.contains("(name = \"JOBS\", queue = (name = \"queues\"") && sends.contains("(name = \"CONSUMERS\", json = \"{}\")"), "{sends}");
-        assert!(!text.contains("name = \"public\"") && !text.contains("PUBLIC") && text.contains("(name = \"FILES\", json = \"{}\")"));
+        let receives = config(&Plan {
+            queues: Vec::new(),
+            ..plan()
+        })
+        .unwrap();
+        assert!(
+            receives.contains("queue.js") && !receives.contains("queue = (name = \"queues\""),
+            "{receives}"
+        );
+        let sends = config(&Plan {
+            consumers: Vec::new(),
+            ..plan()
+        })
+        .unwrap();
+        assert!(
+            sends.contains("queue.js")
+                && sends.contains("(name = \"JOBS\", queue = (name = \"queues\"")
+                && sends.contains("(name = \"CONSUMERS\", json = \"{}\")"),
+            "{sends}"
+        );
+        assert!(
+            !text.contains("name = \"public\"")
+                && !text.contains("PUBLIC")
+                && text.contains("(name = \"FILES\", json = \"{}\")")
+        );
         assert!(!text.contains("d1-") && !text.contains("kv-"));
         // A .bin is a data module (the record of languages); a file of another type is not a module
-        assert!(config(&Plan { modules: vec!["data.bin".to_string()], ..plan() }).unwrap().contains("(name = \"worker/data.bin\", data = embed \"worker/data.bin\")"));
-        assert!(config(&Plan { modules: vec!["data.txt".to_string()], ..plan() }).unwrap_err().contains("data.txt"));
+        assert!(config(&Plan {
+            modules: vec!["data.bin".to_string()],
+            ..plan()
+        })
+        .unwrap()
+        .contains("(name = \"worker/data.bin\", data = embed \"worker/data.bin\")"));
+        assert!(config(&Plan {
+            modules: vec!["data.txt".to_string()],
+            ..plan()
+        })
+        .unwrap_err()
+        .contains("data.txt"));
     }
 
     fn resolved(build: &str, extra: &str, assets: &str) -> target::Resolved {
-        let text = format!(r#"{{"mode":"default","wrangler":{{"name":"x","main":"build/index.js","compatibility_date":"2026-11-13","build":{{"command":"{build}"}}{extra}}},"assets":{{{assets}}}}}"#);
+        let text = format!(
+            r#"{{"mode":"default","wrangler":{{"name":"x","main":"build/index.js","compatibility_date":"2026-11-13","build":{{"command":"{build}"}}{extra}}},"assets":{{{assets}}}}}"#
+        );
         target::Resolved::from_config_json(&text, true).unwrap()
     }
 
@@ -2167,7 +3255,8 @@ mod tests {
     #[test]
     fn unsupported_configurations() {
         const WORKER: &str = "worker-build --release";
-        let said = |me: target::Resolved, names: &[&str]| unsupported(&me, "default", names).unwrap();
+        let said =
+            |me: target::Resolved, names: &[&str]| unsupported(&me, "default", names).unwrap();
         assert_eq!(said(resolved(WORKER, "", ""), &[]), None);
         let storage = r#","d1_databases":[{"binding":"DB","database_id":"a"}],"kv_namespaces":[{"binding":"SESSIONS","id":"b"}]"#;
         assert_eq!(said(resolved(WORKER, storage, ""), &["EDITOR_NAME"]), None);
@@ -2177,30 +3266,81 @@ mod tests {
             assert!(why.contains(&format!(".dev.vars sets {name}")), "{why}");
         }
         // R2 is served (2026-11-29); a local secret named like the bucket's binding still stops it
-        assert_eq!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &[]), None);
-        assert!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &["FILES"]).unwrap().contains(".dev.vars sets FILES"));
+        assert_eq!(
+            said(
+                resolved(
+                    WORKER,
+                    r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#,
+                    ""
+                ),
+                &[]
+            ),
+            None
+        );
+        assert!(said(
+            resolved(
+                WORKER,
+                r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#,
+                ""
+            ),
+            &["FILES"]
+        )
+        .unwrap()
+        .contains(".dev.vars sets FILES"));
         // A queue binding is served; a local secret named like it stops the start. A consumer's name is not a binding
         let queues = r#","queues":{"producers":[{"binding":"JOBS","queue":"q"}],"consumers":[{"consumer":"NOTIFY","queue":"q"}]}"#;
         assert_eq!(said(resolved(WORKER, queues, ""), &["NOTIFY"]), None);
         assert!(said(resolved(WORKER, queues, ""), &["JOBS"]).unwrap().contains(".dev.vars sets JOBS, which is the name of a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding"));
-        assert!(said(resolved(WORKER, r#","ai":{"binding":"AI"}"#, ""), &["AI"]).unwrap().contains(".dev.vars sets AI"));
+        assert!(
+            said(resolved(WORKER, r#","ai":{"binding":"AI"}"#, ""), &["AI"])
+                .unwrap()
+                .contains(".dev.vars sets AI")
+        );
         // A Durable Object binding likewise; the class's name is not a binding. A class named like an entry point of
         // the local Worker's own stops the start
-        let objects = |class: &str| format!(r#","durable_objects":{{"bindings":[{{"name":"COUNTER","class_name":"{class}"}}]}},"exports":{{"{class}":{{"type":"durable-object","storage":"sqlite"}}}}"#);
-        assert_eq!(said(resolved(WORKER, &objects("Counter"), ""), &["Counter"]), None);
-        assert!(said(resolved(WORKER, &objects("Counter"), ""), &["COUNTER"]).unwrap().contains(".dev.vars sets COUNTER"));
+        let objects = |class: &str| {
+            format!(
+                r#","durable_objects":{{"bindings":[{{"name":"COUNTER","class_name":"{class}"}}]}},"exports":{{"{class}":{{"type":"durable-object","storage":"sqlite"}}}}"#
+            )
+        };
+        assert_eq!(
+            said(resolved(WORKER, &objects("Counter"), ""), &["Counter"]),
+            None
+        );
+        assert!(
+            said(resolved(WORKER, &objects("Counter"), ""), &["COUNTER"])
+                .unwrap()
+                .contains(".dev.vars sets COUNTER")
+        );
         assert!(said(resolved(WORKER, &objects("HermetDevQueue"), ""), &[]).unwrap().contains("declares the Durable Object class HermetDevQueue, a name hermet dev uses for an entry point of its own"));
         // Nor are the names of Hermet's session keys: hermet dev makes the local one
-        for name in ["HERMET_SESSION_KEY_1", "HERMET_SESSION_KEY_12", "HERMET_SESSION_KEY_"] {
+        for name in [
+            "HERMET_SESSION_KEY_1",
+            "HERMET_SESSION_KEY_12",
+            "HERMET_SESSION_KEY_",
+        ] {
             let why = said(resolved(WORKER, "", ""), &["OTHER", name]).unwrap();
-            assert!(why.contains(&format!(".dev.vars sets {name}, which is the name of one of Hermet's session keys")), "{why}");
+            assert!(
+                why.contains(&format!(
+                    ".dev.vars sets {name}, which is the name of one of Hermet's session keys"
+                )),
+                "{why}"
+            );
         }
         // The name of the binding Hermet adds (the Worker's version) is not for a local value either
-        assert!(said(resolved(WORKER, "", ""), &["HERMET_WORKER_VERSION"]).unwrap().contains(".dev.vars sets HERMET_WORKER_VERSION, which is the name of Hermet's own binding"));
+        assert!(said(resolved(WORKER, "", ""), &["HERMET_WORKER_VERSION"])
+            .unwrap()
+            .contains(
+                ".dev.vars sets HERMET_WORKER_VERSION, which is the name of Hermet's own binding"
+            ));
         // Static generation is served (2026-11-29): its pages are public files
         assert_eq!(said(resolved("hermet-prerender", "", ""), &[]), None);
         // Public-file options the front does not follow
-        for option in [r#""binding":"ASSETS""#, r#""html_handling":"none""#, r#""not_found_handling":"404-page""#] {
+        for option in [
+            r#""binding":"ASSETS""#,
+            r#""html_handling":"none""#,
+            r#""not_found_handling":"404-page""#,
+        ] {
             let why = said(resolved(WORKER, "", option), &[]).unwrap();
             assert!(why.contains("public-file options"), "{option}: {why}");
         }
@@ -2210,60 +3350,165 @@ mod tests {
     /// turn into the list or another path, an option its words do not take, an option it does not know.
     #[test]
     fn store_refuses_before_sending() {
-        let run = |kind: &str, args: &[&str]| store(kind, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).err().unwrap_or_default();
+        let run = |kind: &str, args: &[&str]| {
+            store(
+                kind,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            )
+            .err()
+            .unwrap_or_default()
+        };
         for key in ["", ".", ".."] {
             for verb in ["get", "delete"] {
-                assert!(run("kv", &["SESSIONS", verb, key]).contains("cannot be a key"), "{verb} {key:?}");
+                assert!(
+                    run("kv", &["SESSIONS", verb, key]).contains("cannot be a key"),
+                    "{verb} {key:?}"
+                );
             }
-            assert!(run("kv", &["SESSIONS", "put", key, "v"]).contains("cannot be a key"), "put {key:?}");
+            assert!(
+                run("kv", &["SESSIONS", "put", key, "v"]).contains("cannot be a key"),
+                "put {key:?}"
+            );
         }
-        assert!(run("kv", &["SESSIONS", "get", "k", "--ttl", "600"]).contains("--ttl goes with kv put only"));
-        assert!(run("kv", &["SESSIONS", "list", "--ttl", "600"]).contains("--ttl goes with kv put only"));
-        assert!(run("d1", &["DB", "SELECT 1", "--ttl", "600"]).contains("--ttl goes with kv put only"));
-        assert!(run("kv", &["SESSIONS", "get", "k", "--prefix", "a"]).contains("--prefix goes with kv list and r2 list only"));
-        assert!(run("d1", &["DB", "SELECT 1", "--prefix", "a"]).contains("--prefix goes with kv list and r2 list only"));
+        assert!(run("kv", &["SESSIONS", "get", "k", "--ttl", "600"])
+            .contains("--ttl goes with kv put only"));
+        assert!(run("kv", &["SESSIONS", "list", "--ttl", "600"])
+            .contains("--ttl goes with kv put only"));
+        assert!(
+            run("d1", &["DB", "SELECT 1", "--ttl", "600"]).contains("--ttl goes with kv put only")
+        );
+        assert!(run("kv", &["SESSIONS", "get", "k", "--prefix", "a"])
+            .contains("--prefix goes with kv list and r2 list only"));
+        assert!(run("d1", &["DB", "SELECT 1", "--prefix", "a"])
+            .contains("--prefix goes with kv list and r2 list only"));
         assert!(run("d1", &["DB", "--x"]).contains("unknown argument: --x"));
         // cron takes no words, and only its own option; --path goes with kv put, as the value or instead of it
         assert!(run("cron", &["now"]).starts_with("usage: hermet dev cron"));
         assert!(run("cron", &["--ttl", "600"]).contains("--ttl goes with kv put only"));
-        assert!(run("d1", &["DB", "SELECT 1", "--cron", "* * * * *"]).contains("unknown argument: --cron"));
+        assert!(run("d1", &["DB", "SELECT 1", "--cron", "* * * * *"])
+            .contains("unknown argument: --cron"));
         // queue takes the consumer's name and one message, which is JSON
         assert!(run("queue", &[]).starts_with("usage: hermet dev queue <CONSUMER> '<JSON>'"));
         assert!(run("queue", &["NOTIFY"]).starts_with("usage: hermet dev queue"));
         assert!(run("queue", &["NOTIFY", "{}", "{}"]).starts_with("usage: hermet dev queue"));
-        assert!(run("queue", &["NOTIFY", "{post_id: 7}"]).starts_with("dev queue: the message is not JSON: {post_id: 7}\nusage: hermet dev queue"));
-        assert!(run("queue", &["NOTIFY", "{}", "--ttl", "600"]).contains("--ttl goes with kv put only"));
-        assert!(run("queue", &["NOTIFY", "{}", "--cron", "* * * * *"]).contains("unknown argument: --cron"));
+        assert!(run("queue", &["NOTIFY", "{post_id: 7}"]).starts_with(
+            "dev queue: the message is not JSON: {post_id: 7}\nusage: hermet dev queue"
+        ));
+        assert!(
+            run("queue", &["NOTIFY", "{}", "--ttl", "600"]).contains("--ttl goes with kv put only")
+        );
+        assert!(run("queue", &["NOTIFY", "{}", "--cron", "* * * * *"])
+            .contains("unknown argument: --cron"));
         // email takes one file and both addresses; the file is read last
-        for few in [&["m.eml"][..], &["m.eml", "--from", "a@example.com"], &["m.eml", "--to", "a@example.com"], &["--from", "a@example.com", "--to", "b@example.com"], &["m.eml", "n.eml", "--from", "a@example.com", "--to", "b@example.com"]] {
-            assert!(run("email", few).starts_with("usage: hermet dev email <file> --from <address> --to <address>"), "{few:?}");
+        for few in [
+            &["m.eml"][..],
+            &["m.eml", "--from", "a@example.com"],
+            &["m.eml", "--to", "a@example.com"],
+            &["--from", "a@example.com", "--to", "b@example.com"],
+            &[
+                "m.eml",
+                "n.eml",
+                "--from",
+                "a@example.com",
+                "--to",
+                "b@example.com",
+            ],
+        ] {
+            assert!(
+                run("email", few)
+                    .starts_with("usage: hermet dev email <file> --from <address> --to <address>"),
+                "{few:?}"
+            );
         }
-        assert!(run("email", &["no-such-file", "--from", "a", "--to", "b@example.com"]).contains("--from a: give one email address"));
-        assert!(run("email", &["no-such-file", "--from", "a@example.com", "--to", ""]).contains("--to : give one email address"));
-        assert!(run("email", &["no-such-file", "--from", "", "--to", "b@example.com"]).contains("dev email: cannot read no-such-file"));
-        assert!(run("email", &["no-such-file", "--from", "a@example.com", "--to", "b@example.com", "--ttl", "1"]).contains("--ttl goes with kv put only"));
-        assert!(run("queue", &["NOTIFY", "{}", "--to", "b@example.com"]).contains("unknown argument: --to"));
-        assert!(run("kv", &["SESSIONS", "get", "k", "--path", "Cargo.toml"]).contains("--path goes with kv put only"));
-        assert!(run("kv", &["SESSIONS", "put", "k", "v", "--path", "Cargo.toml"]).starts_with("usage:"));
-        assert!(run("kv", &["SESSIONS", "put", ".", "--path", "no-such-file"]).contains("cannot be a key"));
-        assert!(run("kv", &["SESSIONS", "put", "k", "--ttl", "soon", "--path", "no-such-file"]).contains("is not a number of seconds"));
+        assert!(run(
+            "email",
+            &["no-such-file", "--from", "a", "--to", "b@example.com"]
+        )
+        .contains("--from a: give one email address"));
+        assert!(run(
+            "email",
+            &["no-such-file", "--from", "a@example.com", "--to", ""]
+        )
+        .contains("--to : give one email address"));
+        assert!(run(
+            "email",
+            &["no-such-file", "--from", "", "--to", "b@example.com"]
+        )
+        .contains("dev email: cannot read no-such-file"));
+        assert!(run(
+            "email",
+            &[
+                "no-such-file",
+                "--from",
+                "a@example.com",
+                "--to",
+                "b@example.com",
+                "--ttl",
+                "1"
+            ]
+        )
+        .contains("--ttl goes with kv put only"));
+        assert!(run("queue", &["NOTIFY", "{}", "--to", "b@example.com"])
+            .contains("unknown argument: --to"));
+        assert!(run("kv", &["SESSIONS", "get", "k", "--path", "Cargo.toml"])
+            .contains("--path goes with kv put only"));
+        assert!(
+            run("kv", &["SESSIONS", "put", "k", "v", "--path", "Cargo.toml"]).starts_with("usage:")
+        );
+        assert!(
+            run("kv", &["SESSIONS", "put", ".", "--path", "no-such-file"])
+                .contains("cannot be a key")
+        );
+        assert!(run(
+            "kv",
+            &[
+                "SESSIONS",
+                "put",
+                "k",
+                "--ttl",
+                "soon",
+                "--path",
+                "no-such-file"
+            ]
+        )
+        .contains("is not a number of seconds"));
         // The file is read last: a wrong argument is reported before a file that is not there
-        assert!(run("kv", &["SESSIONS", "put", "k", "v", "--path", "no-such-file"]).starts_with("usage:"));
-        assert!(run("kv", &["SESSIONS", "put", "k", "--path", "no-such-file"]).contains("cannot read no-such-file"));
+        assert!(run(
+            "kv",
+            &["SESSIONS", "put", "k", "v", "--path", "no-such-file"]
+        )
+        .starts_with("usage:"));
+        assert!(
+            run("kv", &["SESSIONS", "put", "k", "--path", "no-such-file"])
+                .contains("cannot read no-such-file")
+        );
         // d1: a statement or --file, not both and not neither; r2: put takes its value from --path, and a key is never empty
         assert!(run("d1", &["DB", "SELECT 1", "--file", "no-such-file"]).starts_with("usage:"));
         assert!(run("d1", &["DB"]).starts_with("usage:"));
-        assert!(run("d1", &["DB", "--file", "no-such-file"]).contains("dev d1: cannot read no-such-file"));
-        assert!(run("kv", &["SESSIONS", "get", "k", "--file", "x"]).contains("unknown argument: --file"));
+        assert!(run("d1", &["DB", "--file", "no-such-file"])
+            .contains("dev d1: cannot read no-such-file"));
+        assert!(run("kv", &["SESSIONS", "get", "k", "--file", "x"])
+            .contains("unknown argument: --file"));
         assert!(run("r2", &["AUDIO", "put", "a/b.mp3"]).starts_with("usage:"));
         assert!(run("r2", &["AUDIO", "put", "a/b.mp3", "value"]).starts_with("usage:"));
         assert!(run("r2", &["AUDIO", "get", ""]).starts_with("usage:"));
-        assert!(run("r2", &["AUDIO", "get", "k", "--path", "x"]).contains("--path goes with r2 put only"));
-        assert!(run("r2", &["AUDIO", "list", "--content-type", "audio/mpeg"]).contains("--content-type goes with r2 put only"));
-        assert!(run("r2", &["AUDIO", "put", "a/b.mp3", "--path", "no-such-file"]).contains("dev r2: cannot read no-such-file"));
-        assert!(run("d1", &["DB", "SELECT 1", "--content-type", "x"]).contains("unknown argument: --content-type"));
+        assert!(run("r2", &["AUDIO", "get", "k", "--path", "x"])
+            .contains("--path goes with r2 put only"));
+        assert!(
+            run("r2", &["AUDIO", "list", "--content-type", "audio/mpeg"])
+                .contains("--content-type goes with r2 put only")
+        );
+        assert!(
+            run("r2", &["AUDIO", "put", "a/b.mp3", "--path", "no-such-file"])
+                .contains("dev r2: cannot read no-such-file")
+        );
+        assert!(run("d1", &["DB", "SELECT 1", "--content-type", "x"])
+            .contains("unknown argument: --content-type"));
         for empty in ["", "   "] {
-            assert!(run("cron", &["--cron", empty]).contains("--cron needs a cron expression"), "{empty:?}");
+            assert!(
+                run("cron", &["--cron", empty]).contains("--cron needs a cron expression"),
+                "{empty:?}"
+            );
         }
         // After --, a word may start with --: this gets as far as the words (two of them: not a d1 call)
         assert!(run("d1", &["DB", "--", "-- a comment", "extra"]).starts_with("usage:"));
@@ -2271,7 +3516,10 @@ mod tests {
 
     #[test]
     fn kv_keys_as_path_segments() {
-        assert_eq!(path_segment("session:abc-DEF_1.2~"), "session%3Aabc-DEF_1.2~");
+        assert_eq!(
+            path_segment("session:abc-DEF_1.2~"),
+            "session%3Aabc-DEF_1.2~"
+        );
         assert_eq!(path_segment("a/b ?#%é"), "a%2Fb%20%3F%23%25%C3%A9");
     }
 
@@ -2329,12 +3577,18 @@ mod tests {
             let err = prepare_storage(&folder, false).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
             assert!(err.to_string().contains("chmod 700"));
-            assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, mode);
+            assert_eq!(
+                fs::metadata(&other).unwrap().permissions().mode() & 0o777,
+                mode
+            );
         }
         fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
         prepare_storage(&folder, false).unwrap();
         assert_eq!(fs::read_link(&state).unwrap(), other);
-        assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&other).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2351,7 +3605,10 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
         assert!(err.to_string().contains("mail"));
         fs::write(&target, "keep").unwrap();
-        assert_eq!(prepare_storage(&folder, false).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            prepare_storage(&folder, false).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
         fs::remove_dir_all(root).unwrap();
     }
@@ -2366,10 +3623,16 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         write_private(&path, "new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_file(&path).unwrap();
         write_private(&path, "made").unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_file(&path).unwrap();
     }
 
@@ -2377,15 +3640,29 @@ mod tests {
     /// does not hold a key
     #[test]
     fn the_local_session_key_is_kept_in_the_state_folder() {
-        let state = std::env::temp_dir().join(format!("hermet-dev-session-key-{}-{}", std::process::id(), token().unwrap()));
+        let state = std::env::temp_dir().join(format!(
+            "hermet-dev-session-key-{}-{}",
+            std::process::id(),
+            token().unwrap()
+        ));
         fs::create_dir_all(&state).unwrap();
         let first = local_session_key(&state).unwrap();
         assert!(hermet_syntax::session_key_value_ok(&first));
-        assert_eq!(fs::read_to_string(state.join(SESSION_KEY_FILE)).unwrap(), first);
+        assert_eq!(
+            fs::read_to_string(state.join(SESSION_KEY_FILE)).unwrap(),
+            first
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(state.join(SESSION_KEY_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(state.join(SESSION_KEY_FILE))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
         }
         assert_eq!(local_session_key(&state).unwrap(), first);
         // A file that does not hold a key (cut short, or emptied): a new key takes its place
@@ -2415,12 +3692,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn wait_until_stopped_returns_child_exit_status() {
-        let mut ok_child = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
-        let ok = wait_until_stopped(&mut ok_child, Duration::from_millis(200), || false, || true).unwrap();
+        let mut ok_child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let ok = wait_until_stopped(&mut ok_child, Duration::from_millis(200), || false, || true)
+            .unwrap();
         assert_eq!(format!("{ok:?}"), format!("{:?}", ExitCode::SUCCESS));
 
-        let mut fail_child = std::process::Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap();
-        let fail = wait_until_stopped(&mut fail_child, Duration::from_millis(200), || false, || true).unwrap();
+        let mut fail_child = std::process::Command::new("sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
+        let fail = wait_until_stopped(
+            &mut fail_child,
+            Duration::from_millis(200),
+            || false,
+            || true,
+        )
+        .unwrap();
         assert_eq!(format!("{fail:?}"), format!("{:?}", ExitCode::from(1)));
     }
 
@@ -2435,7 +3725,12 @@ mod tests {
                 Arc,
             },
         };
-        let mut child = Command::new("sh").args(["-c", "printf ready; read _"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", "printf ready; read _"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let mut buf = [0u8; 5];
         child.stdout.take().unwrap().read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"ready");
@@ -2448,10 +3743,20 @@ mod tests {
         });
 
         let began = Instant::now();
-        let code = wait_until_stopped(&mut child, Duration::from_secs(5), || flag.load(Ordering::SeqCst), || true).unwrap();
+        let code = wait_until_stopped(
+            &mut child,
+            Duration::from_secs(5),
+            || flag.load(Ordering::SeqCst),
+            || true,
+        )
+        .unwrap();
         handle.join().unwrap();
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
-        assert!(began.elapsed() < Duration::from_secs(2), "should exit promptly on SIGTERM, took {:?}", began.elapsed());
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "should exit promptly on SIGTERM, took {:?}",
+            began.elapsed()
+        );
         assert!(matches!(child.try_wait(), Ok(Some(_))));
     }
 
@@ -2466,7 +3771,12 @@ mod tests {
                 Arc,
             },
         };
-        let mut child = Command::new("sh").args(["-c", "trap '' TERM; printf ready; read _"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' TERM; printf ready; read _"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let mut buf = [0u8; 5];
         child.stdout.take().unwrap().read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"ready");
@@ -2480,11 +3790,20 @@ mod tests {
 
         let grace = Duration::from_millis(200);
         let began = Instant::now();
-        let code = wait_until_stopped(&mut child, grace, || flag.load(Ordering::SeqCst), || true).unwrap();
+        let code =
+            wait_until_stopped(&mut child, grace, || flag.load(Ordering::SeqCst), || true).unwrap();
         handle.join().unwrap();
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
-        assert!(began.elapsed() >= grace, "should wait at least the grace period before SIGKILL, took {:?}", began.elapsed());
-        assert!(began.elapsed() < Duration::from_secs(2), "should escalate to SIGKILL promptly after grace, took {:?}", began.elapsed());
+        assert!(
+            began.elapsed() >= grace,
+            "should wait at least the grace period before SIGKILL, took {:?}",
+            began.elapsed()
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "should escalate to SIGKILL promptly after grace, took {:?}",
+            began.elapsed()
+        );
         assert!(matches!(child.try_wait(), Ok(Some(_))));
     }
 
@@ -2495,10 +3814,19 @@ mod tests {
             io::Read,
             process::{Command, Stdio},
         };
-        let log = std::env::temp_dir().join(format!("hermet-dev-sigterm-count-{}", std::process::id()));
+        let log =
+            std::env::temp_dir().join(format!("hermet-dev-sigterm-count-{}", std::process::id()));
         let _ = fs::remove_file(&log);
-        let script = format!("trap 'echo TERM >> {:?}' TERM; printf ready; while :; do sleep 1; done", log.to_string_lossy());
-        let mut child = Command::new("sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let script = format!(
+            "trap 'echo TERM >> {:?}' TERM; printf ready; while :; do sleep 1; done",
+            log.to_string_lossy()
+        );
+        let mut child = Command::new("sh")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let mut buf = [0u8; 5];
         child.stdout.take().unwrap().read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"ready");
@@ -2507,10 +3835,17 @@ mod tests {
         let began = Instant::now();
         let code = wait_until_stopped(&mut child, grace, || true, || false).unwrap();
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
-        assert!(began.elapsed() >= grace, "should wait at least the grace period before SIGKILL, took {:?}", began.elapsed());
+        assert!(
+            began.elapsed() >= grace,
+            "should wait at least the grace period before SIGKILL, took {:?}",
+            began.elapsed()
+        );
         assert!(matches!(child.try_wait(), Ok(Some(_))));
         let count = fs::read_to_string(&log).unwrap_or_default().lines().count();
         let _ = fs::remove_file(&log);
-        assert_eq!(count, 0, "wait_or_kill must not send an extra SIGTERM when already forwarded");
+        assert_eq!(
+            count, 0,
+            "wait_or_kill must not send an extra SIGTERM when already forwarded"
+        );
     }
 }

@@ -65,7 +65,10 @@ pub const KEPT: usize = 20;
 
 /// A room's name as this site allows it: 1 to 32 lowercase letters, digits and `-`. `None` for anything else.
 pub fn room_name(name: &str) -> Option<&str> {
-    let ok = (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let ok = (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     ok.then_some(name)
 }
 
@@ -86,7 +89,9 @@ fn who(connection_id: &str) -> String {
 /// which room is decided here: this site lets everyone into every room. (A site with members reads `session`, and
 /// writes `.only_for([…])` on the route.)
 pub async fn choose(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
-    room_name(ctx.params().require("room")?).map(Room::named).ok_or(Reject::NotFound)
+    room_name(ctx.params().require("room")?)
+        .map(Room::named)
+        .ok_or(Reject::NotFound)
 }
 
 /// In the room: a connection opened. It is told what was said before it came, and the room is told that it came.
@@ -95,13 +100,23 @@ pub async fn opened(ctx: context::Room<Line>, connection: Connection<Line>) -> R
     let said = storage.get::<Vec<Said>>("said").await?.unwrap_or_default();
     let bells = storage.get::<u32>("bells").await?.unwrap_or(0);
     connection.reply(&Line::Before { said, bells }).await?;
-    ctx.send_to_room(&Line::Joined { who: who(connection.id()) }).await?;
+    ctx.send_to_room(&Line::Joined {
+        who: who(connection.id()),
+    })
+    .await?;
     Ok(())
 }
 
 /// In the room: a message from a browser, already read as a `Post`. The word is kept, then sent to the room.
-pub async fn message(ctx: context::Room<Line>, connection: Connection<Line>, post: Post) -> Result<()> {
-    let said = Said { who: who(connection.id()), word: post.word };
+pub async fn message(
+    ctx: context::Room<Line>,
+    connection: Connection<Line>,
+    post: Post,
+) -> Result<()> {
+    let said = Said {
+        who: who(connection.id()),
+        word: post.word,
+    };
     let storage = ctx.storage();
     let kept = storage.get::<Vec<Said>>("said").await?.unwrap_or_default();
     storage.put("said", &kept_with(kept, said.clone())).await?;
@@ -111,14 +126,21 @@ pub async fn message(ctx: context::Room<Line>, connection: Connection<Line>, pos
 
 /// In the room: a connection closed.
 pub async fn closed(ctx: context::Room<Line>, connection: ClosedConnection) -> Result<()> {
-    ctx.send_to_room(&Line::Left { who: who(connection.id()) }).await?;
+    ctx.send_to_room(&Line::Left {
+        who: who(connection.id()),
+    })
+    .await?;
     Ok(())
 }
 
 /// In the room: a message from a handler (the form below). The count is saved first, then the room is told.
 pub async fn from_handler(ctx: context::Room<Line>, _bell: Bell) -> Result<()> {
     let storage = ctx.storage();
-    let bells = storage.get::<u32>("bells").await?.unwrap_or(0).saturating_add(1);
+    let bells = storage
+        .get::<u32>("bells")
+        .await?
+        .unwrap_or(0)
+        .saturating_add(1);
     storage.put("bells", &bells).await?;
     ctx.send_to_room(&Line::Bell { bells }).await?;
     Ok(())
@@ -127,14 +149,25 @@ pub async fn from_handler(ctx: context::Room<Line>, _bell: Bell) -> Result<()> {
 /// `POST /bell`: rings the bell of the room named in the form, and sends the browser back to the room's page (303).
 /// A form, an `Api::post`, a webhook, a queue's consumer and the scheduled job can send to a room this way.
 #[cfg(target_arch = "wasm32")]
-pub async fn ring(ctx: hermet::context::Form, form: hermet::FormData) -> std::result::Result<hermet::Redirect, Reject> {
-    let room = form.get("room").and_then(room_name).ok_or(Reject::BadRequest)?;
+pub async fn ring(
+    ctx: hermet::context::Form,
+    form: hermet::FormData,
+) -> std::result::Result<hermet::Redirect, Reject> {
+    let room = form
+        .get("room")
+        .and_then(room_name)
+        .ok_or(Reject::BadRequest)?;
     // `Ok` says that the room's callback succeeded; it says nothing of how many visitors the room has
-    ctx.room(ROOMS, room).send(&Bell {}).await.map_err(|e| match e {
-        hermet::WebSocketSendError::Stopped => Reject::Unavailable,
-        e => Reject::Internal(e.into()),
-    })?;
-    Ok(hermet::Redirect::to(hermet::LocalUrl::new(&format!("/rooms/{room}")).ok_or(Reject::BadRequest)?))
+    ctx.room(ROOMS, room)
+        .send(&Bell {})
+        .await
+        .map_err(|e| match e {
+            hermet::WebSocketSendError::Stopped => Reject::Unavailable,
+            e => Reject::Internal(e.into()),
+        })?;
+    Ok(hermet::Redirect::to(
+        hermet::LocalUrl::new(&format!("/rooms/{room}")).ok_or(Reject::BadRequest)?,
+    ))
 }
 
 #[cfg(test)]
@@ -159,17 +192,39 @@ mod tests {
         // A word that is not one of the five is not a `Post`: Hermet closes such a connection
         assert!(serde_json::from_str::<Post>(r#"{"word":"anything else"}"#).is_err());
         assert_eq!(serde_json::to_string(&Bell {}).unwrap(), "{}");
-        let said = Said { who: "visitor 3fa2".into(), word: Word::Thanks };
-        assert_eq!(serde_json::to_string(&Line::Said(said.clone())).unwrap(), r#"{"kind":"said","who":"visitor 3fa2","word":"thanks"}"#);
-        assert_eq!(serde_json::to_string(&Line::Before { said: vec![said], bells: 2 }).unwrap(), r#"{"kind":"before","said":[{"who":"visitor 3fa2","word":"thanks"}],"bells":2}"#);
-        assert_eq!(serde_json::to_string(&Line::Bell { bells: 3 }).unwrap(), r#"{"kind":"bell","bells":3}"#);
+        let said = Said {
+            who: "visitor 3fa2".into(),
+            word: Word::Thanks,
+        };
+        assert_eq!(
+            serde_json::to_string(&Line::Said(said.clone())).unwrap(),
+            r#"{"kind":"said","who":"visitor 3fa2","word":"thanks"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Line::Before {
+                said: vec![said],
+                bells: 2
+            })
+            .unwrap(),
+            r#"{"kind":"before","said":[{"who":"visitor 3fa2","word":"thanks"}],"bells":2}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Line::Bell { bells: 3 }).unwrap(),
+            r#"{"kind":"bell","bells":3}"#
+        );
     }
 
     #[test]
     fn a_room_keeps_the_last_words() {
-        let said = |n: usize| Said { who: format!("visitor {n}"), word: Word::Yes };
+        let said = |n: usize| Said {
+            who: format!("visitor {n}"),
+            word: Word::Yes,
+        };
         let kept = (0..KEPT + 5).fold(Vec::new(), |kept, n| kept_with(kept, said(n)));
         assert_eq!(kept.len(), KEPT);
-        assert_eq!((kept.first(), kept.last()), (Some(&said(5)), Some(&said(KEPT + 4))));
+        assert_eq!(
+            (kept.first(), kept.last()),
+            (Some(&said(5)), Some(&said(KEPT + 4)))
+        );
     }
 }

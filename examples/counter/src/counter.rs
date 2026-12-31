@@ -72,7 +72,10 @@ mod class {
 async fn call(bindings: &hermet::Bindings, path: &str) -> hermet::Result<u32> {
     // The namespace of the class's objects (workers-rs's `ObjectNamespace`), then the one object, then its `fetch`
     let counters = bindings.durable_object(crate::bindings::COUNTER)?;
-    let mut reply = counters.get_by_name(OBJECT)?.fetch_with_str(&url(path)).await?;
+    let mut reply = counters
+        .get_by_name(OBJECT)?
+        .fetch_with_str(&url(path))
+        .await?;
     let text = reply.text().await?;
     match (reply.status_code(), text.parse()) {
         (200, Ok(count)) => Ok(count),
@@ -82,9 +85,14 @@ async fn call(bindings: &hermet::Bindings, path: &str) -> hermet::Result<u32> {
 
 /// `POST /`: adds one and sends the browser back to the page (303).
 #[cfg(target_arch = "wasm32")]
-pub async fn add(ctx: hermet::context::Form, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn add(
+    ctx: hermet::context::Form,
+    _form: hermet::FormData,
+) -> Result<hermet::Redirect, hermet::Reject> {
     call(ctx.bindings(), ADD).await?;
-    Ok(hermet::Redirect::to(hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?))
+    Ok(hermet::Redirect::to(
+        hermet::LocalUrl::new("/").ok_or(hermet::Reject::BadRequest)?,
+    ))
 }
 
 /// The number now, for the page's Server Island. A GET only reads.

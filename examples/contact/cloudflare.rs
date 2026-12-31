@@ -19,10 +19,18 @@ pub fn site() -> Site {
 fn worker(name: &str, from: &str, to: &str, limits: bindings::D1Binding) -> Worker {
     Worker::new(name)
         .compatibility_date("2026-11-13")
-        .env(MAIL, bindings::send_email().destination_address(to).allowed_sender_addresses([from]))
+        .env(
+            MAIL,
+            bindings::send_email()
+                .destination_address(to)
+                .allowed_sender_addresses([from]),
+        )
         .env(LIMITS, limits)
         // 30 a minute for one client. The namespace is a number of the site's choosing, unique in the Cloudflare account
-        .env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60))
+        .env(
+            BRAKE,
+            bindings::rate_limit().namespace("1001").simple(30, 60),
+        )
         // The handler reads the two addresses from here (src/contact.rs)
         .env("MAIL_FROM", bindings::text(from))
         .env("MAIL_TO", bindings::text(to))
@@ -33,12 +41,29 @@ fn worker(name: &str, from: &str, to: &str, limits: bindings::D1Binding) -> Work
 /// - CONTACT_TO: the owner's inbox, a verified destination address of the account
 /// - CONTACT_LIMITS_ID: the ID of the D1 database
 fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
-    let (from, to) = (ctx.require_env("CONTACT_FROM")?, ctx.require_env("CONTACT_TO")?);
-    Ok(Config::new().worker(worker("hermet-contact", &from, &to, bindings::d1().id(ctx.require_env("CONTACT_LIMITS_ID")?).name("hermet-contact-limits"))))
+    let (from, to) = (
+        ctx.require_env("CONTACT_FROM")?,
+        ctx.require_env("CONTACT_TO")?,
+    );
+    Ok(Config::new().worker(worker(
+        "hermet-contact",
+        &from,
+        &to,
+        bindings::d1()
+            .id(ctx.require_env("CONTACT_LIMITS_ID")?)
+            .name("hermet-contact-limits"),
+    )))
 }
 
 /// For `hermet dev --mode local` and the local test: addresses that exist nowhere, and storage that exists only
 /// locally. Nothing is sent (hermet dev keeps each message as a file). Never deployed.
 fn local(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(worker("hermet-contact-local", "contact@example.com", "owner@example.com", bindings::d1().id("local-limits").name("hermet-contact-limits"))))
+    Ok(Config::new().worker(worker(
+        "hermet-contact-local",
+        "contact@example.com",
+        "owner@example.com",
+        bindings::d1()
+            .id("local-limits")
+            .name("hermet-contact-limits"),
+    )))
 }

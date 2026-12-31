@@ -22,7 +22,11 @@ pub struct Calls {
 }
 
 fn calls() -> Calls {
-    Calls { post: POST_CALLS.load(Ordering::Relaxed), get: GET_CALLS.load(Ordering::Relaxed), logged_in: LOGGED_IN_CALLS.load(Ordering::Relaxed) }
+    Calls {
+        post: POST_CALLS.load(Ordering::Relaxed),
+        get: GET_CALLS.load(Ordering::Relaxed),
+        logged_in: LOGGED_IN_CALLS.load(Ordering::Relaxed),
+    }
 }
 
 /// `POST /checks/only-for/post` (editor only)
@@ -53,14 +57,22 @@ pub async fn text(ctx: context::LoggedInApiGet) -> Result<Option<Text>, Reject> 
     if ctx.query().get("none").is_some() {
         return Ok(None);
     }
-    Ok(Some(Text::json(&(&ctx.session().user.id, ctx.params().get("name"), ctx.query().get("q")))?))
+    Ok(Some(Text::json(&(
+        &ctx.session().user.id,
+        ctx.params().get("name"),
+        ctx.query().get("q"),
+    ))?))
 }
 
 /// `GET /checks/logged-in/{name}/file` (any logged-in user), `GET /checks/editor/{name}/file` (editor only): ten bytes, so
 /// that a part of them can be asked for (Range). `?none=1`: `None`, a 404
 pub async fn file(ctx: context::LoggedInApiGet) -> Result<Option<File>, Reject> {
     LOGGED_IN_CALLS.fetch_add(1, Ordering::Relaxed);
-    Ok(ctx.query().get("none").is_none().then(|| File::bytes(FileKind::Csv, b"0123456789".to_vec())))
+    Ok(ctx
+        .query()
+        .get("none")
+        .is_none()
+        .then(|| File::bytes(FileKind::Csv, b"0123456789".to_vec())))
 }
 
 /// `GET /checks/only-for/calls` (anyone, same origin): the counts, without changing them
@@ -75,5 +87,8 @@ pub async fn invalid(_ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Call
     let mut state = <crate::post::PostInput as hermet::FormInput>::blank();
     state.refuse("form", "A reason that must not come back");
     let page = crate::pages::post_new::PostNewView::of(&state);
-    Err(Reject::Invalid(InvalidPage::in_layout(page, crate::components::layout)))
+    Err(Reject::Invalid(InvalidPage::in_layout(
+        page,
+        crate::components::layout,
+    )))
 }

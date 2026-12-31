@@ -18,8 +18,20 @@ hermet::template!(Images, "testdata/Srcset.html");
 
 /// Paths that `Url::local` takes, with characters that could be read as a separator, a descriptor or the end of the value.
 const ODD: &[&str] = &[
-    "/a;b.png", "/a(b.png", "/a)b.png", "/a%2Cb%202x.png", "/a\"b'c.png", "/a<b>c.png", "/a.png?x=1&y=2&amp;z", "/a.png?w=2x", "/a&sol;b&comma;c.png",
-    "/a\u{a0}2x.png", "/a\u{3000}b.png", "/a\u{2028}b.png", "/日本語.png", "/2x",
+    "/a;b.png",
+    "/a(b.png",
+    "/a)b.png",
+    "/a%2Cb%202x.png",
+    "/a\"b'c.png",
+    "/a<b>c.png",
+    "/a.png?x=1&y=2&amp;z",
+    "/a.png?w=2x",
+    "/a&sol;b&comma;c.png",
+    "/a\u{a0}2x.png",
+    "/a\u{3000}b.png",
+    "/a\u{2028}b.png",
+    "/日本語.png",
+    "/2x",
 ];
 
 fn candidate(path: &str) -> SrcsetUrl {
@@ -28,29 +40,66 @@ fn candidate(path: &str) -> SrcsetUrl {
 
 fn images(name: impl Fn(&str) -> String) -> Images {
     let url = |file: &str| candidate(&name(file));
-    Images { logo_1x: url("1x"), logo_2x: url("2x"), logo_3x: url("3x"), small: url("small"), large: url("large"), webp: url("webp"), webp_2x: url("webp-2x") }
+    Images {
+        logo_1x: url("1x"),
+        logo_2x: url("2x"),
+        logo_3x: url("3x"),
+        small: url("small"),
+        large: url("large"),
+        webp: url("webp"),
+        webp_2x: url("webp-2x"),
+    }
 }
 
 #[test]
 fn each_candidate_is_written_with_its_descriptor() {
     let html = images(|file| format!("/{file}.png?a=1&b=2")).to_html();
     assert!(html.contains(r#"src="/1x.png?a=1&amp;b=2" srcset="/1x.png?a=1&amp;b=2 1x, /2x.png?a=1&amp;b=2 2x, /3x.png?a=1&amp;b=2 3x""#), "{html}");
-    assert!(html.contains("srcset=\"\n  /small.png?a=1&amp;b=2 640w,\n  /large.png?a=1&amp;b=2 1280w\n\""), "{html}");
-    assert!(html.contains(r#"srcset="/webp.png?a=1&amp;b=2, /webp-2x.png?a=1&amp;b=2 2x""#), "{html}");
+    assert!(
+        html.contains(
+            "srcset=\"\n  /small.png?a=1&amp;b=2 640w,\n  /large.png?a=1&amp;b=2 1280w\n\""
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"srcset="/webp.png?a=1&amp;b=2, /webp-2x.png?a=1&amp;b=2 2x""#),
+        "{html}"
+    );
 }
 
 /// What separates the candidates of a list is refused, and not encoded: the error says which URL.
 #[test]
 fn a_url_that_could_be_two_candidates_is_refused() {
-    for path in ["/a b.png", "/a.png 2x", "/a,b.png", ",/a.png", "/a.png,", "/a.png, /b.png", "/a.png?x=1,2"] {
+    for path in [
+        "/a b.png",
+        "/a.png 2x",
+        "/a,b.png",
+        ",/a.png",
+        "/a.png,",
+        "/a.png, /b.png",
+        "/a.png?x=1,2",
+    ] {
         // Url::https and Url::local differ in what they take, and both can hold a comma
-        let urls = [Url::local(path), Url::https(&format!("https://example.com{path}"))];
+        let urls = [
+            Url::local(path),
+            Url::https(&format!("https://example.com{path}")),
+        ];
         for url in urls.into_iter().flatten() {
             let why = SrcsetUrl::new(url.clone()).unwrap_err().to_string();
-            assert!(why.contains(&format!("{:?}", url.as_str())) && why.contains("whitespace or a comma"), "{why}");
+            assert!(
+                why.contains(&format!("{:?}", url.as_str()))
+                    && why.contains("whitespace or a comma"),
+                "{why}"
+            );
         }
     }
-    for url in [Url::https("https://example.com/a b.png"), Url::https("https://example.com/a.png?w=640")].into_iter().flatten() {
+    for url in [
+        Url::https("https://example.com/a b.png"),
+        Url::https("https://example.com/a.png?w=640"),
+    ]
+    .into_iter()
+    .flatten()
+    {
         assert!(SrcsetUrl::new(url).is_ok());
     }
 }
@@ -60,7 +109,16 @@ fn material_for_the_browser() {
     let mut cases = Vec::new();
     for odd in ["/plain.png"].iter().chain(ODD) {
         // The file each candidate names, as a query or after it, so that every URL is the odd one and still its own
-        let name = |file: &str| format!("{odd}{}{file}", if odd.contains('?') { "&file=" } else { "?file=" });
+        let name = |file: &str| {
+            format!(
+                "{odd}{}{file}",
+                if odd.contains('?') {
+                    "&file="
+                } else {
+                    "?file="
+                }
+            )
+        };
         let images = images(name);
         cases.push(serde_json::json!({ "path": odd, "html": images.to_html(), "urls": {
             "1x": images.logo_1x.as_str(), "2x": images.logo_2x.as_str(), "3x": images.logo_3x.as_str(),

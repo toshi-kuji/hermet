@@ -39,16 +39,24 @@ pub(crate) fn read(dir: &Path) -> Result<Option<Answers>, String> {
     let (models, names) = check(&json).map_err(|why| format!("{FILE}: {why}"))?;
     let mut files = Vec::new();
     for name in names {
-        let bytes = std::fs::read(folder.join(&name)).map_err(|e| format!("{FILE}: cannot read the file {name:?}, looked for in the folder dev ({e})"))?;
+        let bytes = std::fs::read(folder.join(&name)).map_err(|e| {
+            format!("{FILE}: cannot read the file {name:?}, looked for in the folder dev ({e})")
+        })?;
         files.push((name, bytes));
     }
-    Ok(Some(Answers { json, files, models }))
+    Ok(Some(Answers {
+        json,
+        files,
+        models,
+    }))
 }
 
 /// Whether the text is what `ai.js` reads: the models that have an answer, and the files that are named (each once).
 fn check(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
     if let Some(line) = other_space(text) {
-        return Err(format!("line {line} has a space that JSON does not have (a full-width or no-break space, say)"));
+        return Err(format!(
+            "line {line} has a space that JSON does not have (a full-width or no-break space, say)"
+        ));
     }
     let Some(Json::Obj(models)) = Json::parse(text) else {
         return Err("it is not a JSON object with the models' names as its keys".to_string());
@@ -56,10 +64,14 @@ fn check(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let mut files: Vec<String> = Vec::new();
     for (i, (model, entries)) in models.iter().enumerate() {
         if models[..i].iter().any(|(before, _)| before == model) {
-            return Err(format!("the model {model:?} is there twice. Write its entries in one list"));
+            return Err(format!(
+                "the model {model:?} is there twice. Write its entries in one list"
+            ));
         }
         if entries.list().is_empty() {
-            return Err(format!("the model {model:?} takes a list with one entry or more: [{{ \"answer\": … }}]"));
+            return Err(format!(
+                "the model {model:?} takes a list with one entry or more: [{{ \"answer\": … }}]"
+            ));
         }
         let mut fits_all = false;
         let mut whens: Vec<&str> = Vec::new();
@@ -88,7 +100,9 @@ fn check(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
 
 /// One entry: its keys, and the file it names, if it does.
 fn check_entry(entry: &Json) -> Result<Option<String>, String> {
-    let Json::Obj(fields) = entry else { return Err("is not an object".to_string()) };
+    let Json::Obj(fields) = entry else {
+        return Err("is not an object".to_string());
+    };
     for (i, (key, _)) in fields.iter().enumerate() {
         if !["when", "answer", "file", "error"].contains(&key.as_str()) {
             return Err(format!("has the key {key:?}. The keys are \"when\", and one of \"answer\", \"file\" and \"error\""));
@@ -100,16 +114,27 @@ fn check_entry(entry: &Json) -> Result<Option<String>, String> {
     if fields.iter().filter(|(key, _)| key != "when").count() != 1 {
         return Err("needs exactly one of \"answer\", \"file\" and \"error\"".to_string());
     }
-    if entry.get("when").is_some_and(|when| when.str().is_none_or(str::is_empty)) {
-        return Err("has a \"when\" that is not a text to look for in the call's input".to_string());
+    if entry
+        .get("when")
+        .is_some_and(|when| when.str().is_none_or(str::is_empty))
+    {
+        return Err(
+            "has a \"when\" that is not a text to look for in the call's input".to_string(),
+        );
     }
     if let Some(error) = entry.get("error") {
-        let shape = matches!(error, Json::Obj(fields) if fields.len() == 2) && matches!(error.get("code"), Some(Json::Int(1..))) && error.get("message").and_then(Json::str).is_some();
+        let shape = matches!(error, Json::Obj(fields) if fields.len() == 2)
+            && matches!(error.get("code"), Some(Json::Int(1..)))
+            && error.get("message").and_then(Json::str).is_some();
         if !shape {
-            return Err("has an \"error\" that is not { \"code\": 3040, \"message\": \"…\" }".to_string());
+            return Err(
+                "has an \"error\" that is not { \"code\": 3040, \"message\": \"…\" }".to_string(),
+            );
         }
     }
-    let Some(file) = entry.get("file") else { return Ok(None) };
+    let Some(file) = entry.get("file") else {
+        return Ok(None);
+    };
     // Inside the folder dev, written with / on every system
     match file.str() {
         Some(name) if !name.contains(['\\', ':']) && name.split('/').all(|part| !matches!(part, "" | "." | "..")) => Ok(Some(name.to_string())),
@@ -127,7 +152,9 @@ fn other_space(text: &str) -> Option<usize> {
             _ if escaped => escaped = false,
             '\\' if quoted => escaped = true,
             '"' => quoted = !quoted,
-            _ if !quoted && c.is_whitespace() && !matches!(c, ' ' | '\t' | '\r') => return Some(line),
+            _ if !quoted && c.is_whitespace() && !matches!(c, ' ' | '\t' | '\r') => {
+                return Some(line)
+            }
             _ => {}
         }
     }
@@ -142,12 +169,26 @@ mod tests {
     fn what_the_file_holds() {
         let text = r#"{ "@cf/a": [{ "when": "FAIL", "error": { "code": 3040, "message": "busy" } }, { "answer": { "response": "　full-width inside a text" } }],
             "@cf/b": [{ "when": "cat", "file": "img/cat.png" }, { "file": "dog.png" }], "@cf/c": [{ "answer": null }, { "file": "dog.png" }] }"#;
-        assert!(check(text).unwrap_err().contains("entry 2 of the model \"@cf/c\" is never reached"));
+        assert!(check(text)
+            .unwrap_err()
+            .contains("entry 2 of the model \"@cf/c\" is never reached"));
         let text = text.replace("{ \"answer\": null }, ", "");
-        assert_eq!(check(&text), Ok((vec!["@cf/a".to_string(), "@cf/b".to_string(), "@cf/c".to_string()], vec!["img/cat.png".to_string(), "dog.png".to_string()])));
+        assert_eq!(
+            check(&text),
+            Ok((
+                vec![
+                    "@cf/a".to_string(),
+                    "@cf/b".to_string(),
+                    "@cf/c".to_string()
+                ],
+                vec!["img/cat.png".to_string(), "dog.png".to_string()]
+            ))
+        );
         assert_eq!(check("{}"), Ok((vec![], vec![])));
         // The longer text first: both can be reached
-        assert!(check(r#"{"m":[{"when":"busy today","answer":1},{"when":"busy","answer":2}]}"#).is_ok());
+        assert!(
+            check(r#"{"m":[{"when":"busy today","answer":1},{"when":"busy","answer":2}]}"#).is_ok()
+        );
     }
 
     #[test]

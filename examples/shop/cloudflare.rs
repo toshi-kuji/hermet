@@ -12,13 +12,20 @@ pub const SESSIONS: Kv = Kv::binding("SESSIONS");
 pub const LOGIN_BRAKE: RateLimit = RateLimit::binding("LOGIN_BRAKE");
 
 pub fn site() -> Site {
-    Site::new(default).mode("dev", dev).mode("local-checks", local_checks)
+    Site::new(default)
+        .mode("dev", dev)
+        .mode("local-checks", local_checks)
 }
 
 /// What every mode's Worker shares.
 fn worker(name: impl Into<String>) -> Worker {
-    Worker::new(name).compatibility_date("2026-11-13").preview_urls(false)
-        .env(LOGIN_BRAKE, bindings::rate_limit().namespace("1006").simple(30, 60))
+    Worker::new(name)
+        .compatibility_date("2026-11-13")
+        .preview_urls(false)
+        .env(
+            LOGIN_BRAKE,
+            bindings::rate_limit().namespace("1006").simple(30, 60),
+        )
 }
 
 fn base() -> Config {
@@ -31,8 +38,16 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(base().worker(
         worker("hermet-shop-step1")
             // The database was made when the sample had two (products, users' data); it kept its name
-            .env(DB, bindings::d1().id("67980f48-3074-4e93-a843-8420f99533bd").name("hermet-shop-catalog"))
-            .env(SESSIONS, bindings::kv().id("1420c334f0f44c22ab44ba903e30a55a"))
+            .env(
+                DB,
+                bindings::d1()
+                    .id("67980f48-3074-4e93-a843-8420f99533bd")
+                    .name("hermet-shop-catalog"),
+            )
+            .env(
+                SESSIONS,
+                bindings::kv().id("1420c334f0f44c22ab44ba903e30a55a"),
+            )
             .triggers([triggers::scheduled("* * * * *")]),
     ))
 }
@@ -40,11 +55,22 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 /// For the local tests only (`hermet dev --mode local-checks`): built with the
 /// local-checks feature (the /checks/ routes), on storage that exists only locally. Never deployed.
 fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(base().build(Build::worker_build().release().features(["island-bundle", "local-checks"])).worker(
-        worker("hermet-shop-local-checks")
-            .env(DB, bindings::d1().id("local-checks-db").name("hermet-shop-catalog"))
-            .env(SESSIONS, bindings::kv().id("local-checks-sessions")),
-    ))
+    Ok(base()
+        .build(
+            Build::worker_build()
+                .release()
+                .features(["island-bundle", "local-checks"]),
+        )
+        .worker(
+            worker("hermet-shop-local-checks")
+                .env(
+                    DB,
+                    bindings::d1()
+                        .id("local-checks-db")
+                        .name("hermet-shop-catalog"),
+                )
+                .env(SESSIONS, bindings::kv().id("local-checks-sessions")),
+        ))
 }
 
 /// A developer's own copy (`--mode dev`). tools/dev-env.sh creates the storage and prints these variables to export.
@@ -53,7 +79,15 @@ fn dev(ctx: &Ctx) -> Result<Config, ConfigError> {
     let who = ctx.require_env("SHOP_DEV_NAME")?;
     Ok(base().worker(
         worker(format!("hermet-shop-dev-{who}"))
-            .env(DB, bindings::d1().id(ctx.require_env("SHOP_DEV_DB_ID")?).name(format!("hermet-shop-{who}")))
-            .env(SESSIONS, bindings::kv().id(ctx.require_env("SHOP_DEV_SESSIONS_ID")?)),
+            .env(
+                DB,
+                bindings::d1()
+                    .id(ctx.require_env("SHOP_DEV_DB_ID")?)
+                    .name(format!("hermet-shop-{who}")),
+            )
+            .env(
+                SESSIONS,
+                bindings::kv().id(ctx.require_env("SHOP_DEV_SESSIONS_ID")?),
+            ),
     ))
 }

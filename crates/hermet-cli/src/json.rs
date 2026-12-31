@@ -16,12 +16,32 @@ mod tests {
     /// What the older copy took and JSON does not have: refused, so the caller reports an answer it cannot read.
     #[test]
     fn only_json_is_read() {
-        for not_json in ["{\"success\":nan}", "[inf]", "[+1]", "[.5]", "[\"\\q\"]", "[\"a\tb\"]", "[\"\\ud83d\\u0041\"]"] {
+        for not_json in [
+            "{\"success\":nan}",
+            "[inf]",
+            "[+1]",
+            "[.5]",
+            "[\"\\q\"]",
+            "[\"a\tb\"]",
+            "[\"\\ud83d\\u0041\"]",
+        ] {
             assert_eq!(Json::parse(not_json), None, "{not_json}");
         }
         let reply = Json::parse("{\"success\":true,\"errors\":[{\"code\":10000,\"message\":\"x\"}],\"result_info\":{\"page\":1,\"per_page\":2.0}}").unwrap();
         assert_eq!(reply.get("success"), Some(&Json::Bool(true)));
-        assert_eq!(reply.get("errors").unwrap().list()[0].get("code").and_then(Json::number), Some(10000.0));
-        assert_eq!(reply.get("result_info").unwrap().get("per_page").and_then(Json::number), Some(2.0));
+        assert_eq!(
+            reply.get("errors").unwrap().list()[0]
+                .get("code")
+                .and_then(Json::number),
+            Some(10000.0)
+        );
+        assert_eq!(
+            reply
+                .get("result_info")
+                .unwrap()
+                .get("per_page")
+                .and_then(Json::number),
+            Some(2.0)
+        );
     }
 }

@@ -25,7 +25,10 @@ struct LogoutOthers;
 hermet::template!(LogoutOthers, "pages/login/logout_others.html");
 
 struct LogoutOthersChecked;
-hermet::template!(LogoutOthersChecked, "pages/login/logout_others_checked.html");
+hermet::template!(
+    LogoutOthersChecked,
+    "pages/login/logout_others_checked.html"
+);
 
 impl LoginView {
     pub fn blank() -> LoginView {
@@ -34,7 +37,9 @@ impl LoginView {
             name_invalid: "false",
             name_described_by: "login-name-hint",
             name_error: Markup::empty(),
-            next_field: Markup::of(&NextField { value: String::new() }),
+            next_field: Markup::of(&NextField {
+                value: String::new(),
+            }),
             logout_others: Markup::of(&LogoutOthers),
         }
     }
@@ -44,9 +49,17 @@ impl LoginView {
             name: name.to_string(),
             name_invalid: "true",
             name_described_by: "login-name-error login-name-hint",
-            name_error: Markup::of(&LoginError { message: NAME_ERROR }),
-            next_field: Markup::of(&NextField { value: next.map(|u| u.as_str().to_string()).unwrap_or_default() }),
-            logout_others: if logout_others { Markup::of(&LogoutOthersChecked) } else { Markup::of(&LogoutOthers) },
+            name_error: Markup::of(&LoginError {
+                message: NAME_ERROR,
+            }),
+            next_field: Markup::of(&NextField {
+                value: next.map(|u| u.as_str().to_string()).unwrap_or_default(),
+            }),
+            logout_others: if logout_others {
+                Markup::of(&LogoutOthersChecked)
+            } else {
+                Markup::of(&LogoutOthers)
+            },
         }
     }
 }

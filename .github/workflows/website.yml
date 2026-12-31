@@ -142,8 +142,11 @@ jobs:
         run: python3 -I .github/scripts/test-stage-deploy.py
       - name: Rust (stable) and wasm32
         run: |
-          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install stable --profile minimal --component rustfmt --target wasm32-unknown-unknown
           rustup default stable
+      - name: cargo fmt --check
+        working-directory: website
+        run: cargo fmt --check
       # Only PR checks can reuse tools and targets. Push and dispatch builds can be published.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'pull_request'

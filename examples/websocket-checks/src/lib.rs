@@ -34,12 +34,17 @@ mod routes {
     pub const MEMBERS: WebSocketRoute<Post, Notice, Line> = WebSocketRoute::new("members");
     /// A route with a limit on its handshakes.
     pub const LIMITED: WebSocketRoute<String, String, String> = WebSocketRoute::new("limited");
-    pub const LIMITED_EXACT: WebSocketRoute<String, String, String> = WebSocketRoute::new("limited-exact");
+    pub const LIMITED_EXACT: WebSocketRoute<String, String, String> =
+        WebSocketRoute::new("limited-exact");
     /// Routes with a limit and a room's name in their path: a brake and an exact limit, per client and per route.
-    pub const BRAKE_PER_CLIENT: WebSocketRoute<String, String, String> = WebSocketRoute::new("brake-per-client");
-    pub const BRAKE_PER_ROUTE: WebSocketRoute<String, String, String> = WebSocketRoute::new("brake-per-route");
-    pub const EXACT_PER_CLIENT: WebSocketRoute<String, String, String> = WebSocketRoute::new("exact-per-client");
-    pub const EXACT_PER_ROUTE: WebSocketRoute<String, String, String> = WebSocketRoute::new("exact-per-route");
+    pub const BRAKE_PER_CLIENT: WebSocketRoute<String, String, String> =
+        WebSocketRoute::new("brake-per-client");
+    pub const BRAKE_PER_ROUTE: WebSocketRoute<String, String, String> =
+        WebSocketRoute::new("brake-per-route");
+    pub const EXACT_PER_CLIENT: WebSocketRoute<String, String, String> =
+        WebSocketRoute::new("exact-per-client");
+    pub const EXACT_PER_ROUTE: WebSocketRoute<String, String, String> =
+        WebSocketRoute::new("exact-per-route");
     /// A constant no route is registered with: a handler's send with it is refused.
     pub const NOWHERE: WebSocketRoute<String, String, String> = WebSocketRoute::new("nowhere");
     /// A second constant with the ID of `ROOMS`, for the build that registers both.
@@ -63,13 +68,24 @@ mod routes {
     #[serde(tag = "kind", rename_all = "lowercase")]
     pub enum Line {
         /// To a connection that opened: what its callbacks read
-        Hello { route: String, room: String, connection: String, room_param: Option<String>, kept: Option<String>, user: Option<String>, member: Option<String> },
+        Hello {
+            route: String,
+            room: String,
+            connection: String,
+            room_param: Option<String>,
+            kept: Option<String>,
+            user: Option<String>,
+            member: Option<String>,
+        },
         /// What a connection said, to the room
         Said { from: String, text: String },
         /// What a handler sent, to the room
         Notice { text: String, saved: usize },
         /// A connection closed, to the room
-        Left { connection: String, user: Option<String> },
+        Left {
+            connection: String,
+            user: Option<String>,
+        },
         /// What a send of the room was refused for, to the sender
         Refused { why: String },
         /// The room's count, to the sender
@@ -97,25 +113,30 @@ mod rooms {
     /// function that takes its time, so that a test can end the session meanwhile.
     pub async fn for_members(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
         let room = ctx.params().require("room")?;
-        if let Some(ms) = room.strip_prefix("slow-").and_then(|rest| rest.split('-').next()).and_then(|ms| ms.parse::<u64>().ok()) {
+        if let Some(ms) = room
+            .strip_prefix("slow-")
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|ms| ms.parse::<u64>().ok())
+        {
             worker::Delay::from(std::time::Duration::from_millis(ms)).await;
         }
         Ok(Room::named(room))
     }
 
     pub async fn opened(ctx: context::Room<Line>, connection: Connection<Line>) -> Result<()> {
-        connection.reply(&Line::Hello {
-            route: ctx.route_id().to_string(),
-            room: ctx.room_name().to_string(),
-            connection: connection.id().to_string(),
-            room_param: connection.param("room").map(str::to_string),
-            // Not a value of the route: a browser that sends one under this name does not set it
-            kept: connection.param("kept").map(str::to_string),
-            // Who connected, as the Gate read it from the session
-            user: connection.user().map(str::to_string),
-            member: connection.member().map(|member| member.name().to_string()),
-        })
-        .await?;
+        connection
+            .reply(&Line::Hello {
+                route: ctx.route_id().to_string(),
+                room: ctx.room_name().to_string(),
+                connection: connection.id().to_string(),
+                room_param: connection.param("room").map(str::to_string),
+                // Not a value of the route: a browser that sends one under this name does not set it
+                kept: connection.param("kept").map(str::to_string),
+                // Who connected, as the Gate read it from the session
+                user: connection.user().map(str::to_string),
+                member: connection.member().map(|member| member.name().to_string()),
+            })
+            .await?;
         Ok(())
     }
 
@@ -124,7 +145,11 @@ mod rooms {
         "x".repeat(bytes - r#"{"kind":"fill","fill":""}"#.len())
     }
 
-    pub async fn message(ctx: context::Room<Line>, connection: Connection<Line>, post: Post) -> Result<()> {
+    pub async fn message(
+        ctx: context::Room<Line>,
+        connection: Connection<Line>,
+        post: Post,
+    ) -> Result<()> {
         match post.text.as_str() {
             // The room's own count, kept in its storage
             "count" => {
@@ -133,46 +158,108 @@ mod rooms {
                 connection.reply(&Line::Count { count }).await?;
             }
             // A message of exactly the largest size, to the room
-            "largest" => ctx.send_to_room(&Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX) }).await?,
+            "largest" => {
+                ctx.send_to_room(&Line::Fill {
+                    fill: fill(hermet::WEBSOCKET_MESSAGE_MAX),
+                })
+                .await?
+            }
             // One byte over, to the room and to the sender: neither is sent, and the sender is told why
             "over" => {
-                let over = Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX + 1) };
-                let to_room = ctx.send_to_room(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
-                let to_sender = connection.reply(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
-                connection.reply(&Line::Refused { why: format!("{to_room} / {to_sender}") }).await?;
+                let over = Line::Fill {
+                    fill: fill(hermet::WEBSOCKET_MESSAGE_MAX + 1),
+                };
+                let to_room = ctx
+                    .send_to_room(&over)
+                    .await
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_default();
+                let to_sender = connection
+                    .reply(&over)
+                    .await
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_default();
+                connection
+                    .reply(&Line::Refused {
+                        why: format!("{to_room} / {to_sender}"),
+                    })
+                    .await?;
             }
             // What Hermet keeps in the room is not under the site's keys
             "keys" => {
-                let keys: Vec<String> = ctx.storage().list::<serde::de::IgnoredAny>("").await?.into_iter().map(|(key, _)| key).collect();
-                connection.reply(&Line::Refused { why: keys.join(",") }).await?;
+                let keys: Vec<String> = ctx
+                    .storage()
+                    .list::<serde::de::IgnoredAny>("")
+                    .await?
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect();
+                connection
+                    .reply(&Line::Refused {
+                        why: keys.join(","),
+                    })
+                    .await?;
             }
             // A callback that answers an error: the connection stays open
-            "fail" => return Err(worker::Error::RustError("the callback failed on purpose".into())),
+            "fail" => {
+                return Err(worker::Error::RustError(
+                    "the callback failed on purpose".into(),
+                ))
+            }
             // A long text is answered with its size alone
-            text if text.len() > 1000 => connection.reply(&Line::Count { count: text.len() as u32 }).await?,
-            _ => ctx.send_to_room(&Line::Said { from: connection.id().to_string(), text: post.text }).await?,
+            text if text.len() > 1000 => {
+                connection
+                    .reply(&Line::Count {
+                        count: text.len() as u32,
+                    })
+                    .await?
+            }
+            _ => {
+                ctx.send_to_room(&Line::Said {
+                    from: connection.id().to_string(),
+                    text: post.text,
+                })
+                .await?
+            }
         }
         Ok(())
     }
 
     pub async fn closed(ctx: context::Room<Line>, connection: ClosedConnection) -> Result<()> {
-        ctx.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) }).await?;
+        ctx.send_to_room(&Line::Left {
+            connection: connection.id().to_string(),
+            user: connection.user().map(str::to_string),
+        })
+        .await?;
         Ok(())
     }
 
     /// A message from a handler: saved first, then sent to the room.
     pub async fn from_handler(ctx: context::Room<Line>, notice: Notice) -> Result<()> {
         if notice.text == "fail" {
-            return Err(worker::Error::RustError("the callback failed on purpose".into()));
+            return Err(worker::Error::RustError(
+                "the callback failed on purpose".into(),
+            ));
         }
         // A long text is passed on as its size alone
         if notice.text.len() > 1000 {
-            ctx.send_to_room(&Line::Count { count: notice.text.len() as u32 }).await?;
+            ctx.send_to_room(&Line::Count {
+                count: notice.text.len() as u32,
+            })
+            .await?;
             return Ok(());
         }
         let saved = ctx.storage().list::<String>("notice:").await?.len();
-        ctx.storage().put(&format!("notice:{saved:06}"), &notice.text).await?;
-        ctx.send_to_room(&Line::Notice { text: notice.text, saved: saved + 1 }).await?;
+        ctx.storage()
+            .put(&format!("notice:{saved:06}"), &notice.text)
+            .await?;
+        ctx.send_to_room(&Line::Notice {
+            text: notice.text,
+            saved: saved + 1,
+        })
+        .await?;
         Ok(())
     }
 }
@@ -180,7 +267,10 @@ mod rooms {
 mod gate {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use hermet::{context, ApiBody, Closing, FormData, Json, LocalUrl, Member, OperationId, Redirect, Reject, RevokeError, SessionDisconnect, Text, User, WebSocketSendError};
+    use hermet::{
+        context, ApiBody, Closing, FormData, Json, LocalUrl, Member, OperationId, Redirect, Reject,
+        RevokeError, SessionDisconnect, Text, User, WebSocketSendError,
+    };
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
@@ -190,7 +280,9 @@ mod gate {
 
     /// `GET /whoami` → the user of the request's session, or "guest".
     pub async fn whoami(ctx: context::ApiGet) -> Result<String, Reject> {
-        Ok(ctx.session().map_or("guest".to_string(), |session| format!("{} ({})", session.user.id, session.member.name())))
+        Ok(ctx.session().map_or("guest".to_string(), |session| {
+            format!("{} ({})", session.user.id, session.member.name())
+        }))
     }
 
     static ON_THE_PATH: AtomicU32 = AtomicU32::new(0);
@@ -198,7 +290,9 @@ mod gate {
 
     /// `GET /limited/on-the-path` (`only_for([PAID], path)`, with a limit) → how many times this handler has run
     pub async fn limited_on_the_path(_ctx: context::LoggedInApiGet) -> Result<Text, Reject> {
-        Ok(Text::json(&(ON_THE_PATH.fetch_add(1, Ordering::Relaxed) + 1))?)
+        Ok(Text::json(
+            &(ON_THE_PATH.fetch_add(1, Ordering::Relaxed) + 1),
+        )?)
     }
 
     /// `GET /limited/whoever` (a path alone, with the same limit) → the same
@@ -231,18 +325,38 @@ mod gate {
     /// the state of the closing of the earlier session's connections.
     pub async fn login(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Login = body.json()?;
-        let member = if ask.member.as_deref() == Some("free") { FREE } else { PAID };
+        let member = if ask.member.as_deref() == Some("free") {
+            FREE
+        } else {
+            PAID
+        };
         let user = User { id: ask.user };
         if let Some(fault) = &ask.marker_fault {
             ctx.sessions().test_marker_fault(fault);
         }
-        let values: Vec<(&str, &str)> = ask.value_key.iter().map(|key| (key.as_str(), "x")).collect();
+        let values: Vec<(&str, &str)> = ask
+            .value_key
+            .iter()
+            .map(|key| (key.as_str(), "x"))
+            .collect();
         if ask.with == Some(true) {
-            let started = ctx.sessions().start_with_disconnect(user, member, &values).await?;
-            return Ok(Json::new(Closed { closing: state(started.closing), retry: started.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(started.cookie));
+            let started = ctx
+                .sessions()
+                .start_with_disconnect(user, member, &values)
+                .await?;
+            return Ok(Json::new(Closed {
+                closing: state(started.closing),
+                retry: started.retry.map(|value| value.as_str().to_string()),
+                ..Closed::default()
+            })
+            .set_cookie(started.cookie));
         }
         let cookie = match ask.seconds {
-            Some(seconds) => ctx.sessions().start_expiring_in(user, member, &values, seconds).await?,
+            Some(seconds) => {
+                ctx.sessions()
+                    .start_expiring_in(user, member, &values, seconds)
+                    .await?
+            }
             None => ctx.sessions().start(user, member, &values).await?,
         };
         Ok(Json::new(Closed::default()).set_cookie(cookie))
@@ -287,7 +401,12 @@ mod gate {
             return Ok(Json::new(Closed::default()).set_cookie(ctx.sessions().end().await?));
         }
         let ended = ctx.sessions().end_with_disconnect().await?;
-        Ok(Json::new(Closed { closing: state(ended.closing), retry: ended.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(ended.cookie))
+        Ok(Json::new(Closed {
+            closing: state(ended.closing),
+            retry: ended.retry.map(|value| value.as_str().to_string()),
+            ..Closed::default()
+        })
+        .set_cookie(ended.cookie))
     }
 
     /// `POST /logout-form` → the logout as a site's form writes it (the example of the README and the guide). A
@@ -300,25 +419,35 @@ mod gate {
         }
         match ctx.sessions().end().await {
             // The session has ended: the answer deletes the cookie
-            Ok(cookie) => Ok(Redirect::to(LocalUrl::new("/").ok_or(Reject::BadRequest)?).set_cookie(cookie)),
+            Ok(cookie) => {
+                Ok(Redirect::to(LocalUrl::new("/").ok_or(Reject::BadRequest)?).set_cookie(cookie))
+            }
             // The logout is not confirmed as complete: no cookie is deleted, and the page says to try again
             Err(reject) => {
                 worker::console_error!("logout: {reject:?}");
-                Ok(Redirect::to(LocalUrl::new("/logout-failed").ok_or(Reject::BadRequest)?))
+                Ok(Redirect::to(
+                    LocalUrl::new("/logout-failed").ok_or(Reject::BadRequest)?,
+                ))
             }
         }
     }
 
     /// `POST /forget` → takes the stored session of the request's cookie out of the session KV and changes nothing
     /// else (`hermet`'s feature `test-faults`): the next request comes with an ID the session KV does not show.
-    pub async fn forget(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+    pub async fn forget(
+        ctx: context::ApiPost,
+        _body: ApiBody,
+    ) -> Result<Json<&'static str>, Reject> {
         ctx.sessions().test_forget_session().await?;
         Ok(Json::new("forgotten"))
     }
 
     /// `POST /remember` → puts the stored session back that `/forget` took out, whatever happened to its key since:
     /// what a location shows that has not seen a logout's deletion yet.
-    pub async fn remember(ctx: context::ApiPost, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+    pub async fn remember(
+        ctx: context::ApiPost,
+        _body: ApiBody,
+    ) -> Result<Json<&'static str>, Reject> {
         ctx.sessions().test_remember_session().await?;
         Ok(Json::new("remembered"))
     }
@@ -331,10 +460,22 @@ mod gate {
     /// `POST /retry` → goes on with the closing of an ended session's connections.
     pub async fn retry(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Retry = body.json()?;
-        Ok(Json::new(match ctx.sessions().retry_session_disconnect(&SessionDisconnect::from_text(ask.value)).await {
-            Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
-            Err(_) => Closed { error: Some("not a value".to_string()), ..Closed::default() },
-        }))
+        Ok(Json::new(
+            match ctx
+                .sessions()
+                .retry_session_disconnect(&SessionDisconnect::from_text(ask.value))
+                .await
+            {
+                Ok(closing) => Closed {
+                    closing: state(closing),
+                    ..Closed::default()
+                },
+                Err(_) => Closed {
+                    error: Some("not a value".to_string()),
+                    ..Closed::default()
+                },
+            },
+        ))
     }
 
     #[derive(Deserialize)]
@@ -353,7 +494,9 @@ mod gate {
         let ask: Revoke = body.json()?;
         let user = User { id: ask.user };
         if let Some(wait_ms) = ask.as_before_after_ms {
-            ctx.sessions().test_revoke_user_as_gate_of_before(&user, wait_ms).await?;
+            ctx.sessions()
+                .test_revoke_user_as_gate_of_before(&user, wait_ms)
+                .await?;
             return Ok(Json::new(Closed::default()));
         }
         if !ask.with {
@@ -361,15 +504,33 @@ mod gate {
             return Ok(Json::new(Closed::default()));
         }
         let operation = match ask.operation.as_deref().map(OperationId::parse) {
-            Some(None) => return Ok(Json::new(Closed { error: Some("not an operation ID".to_string()), ..Closed::default() })),
+            Some(None) => {
+                return Ok(Json::new(Closed {
+                    error: Some("not an operation ID".to_string()),
+                    ..Closed::default()
+                }))
+            }
             Some(operation) => operation,
             None => None,
         };
-        Ok(Json::new(match ctx.sessions().revoke_user_with_disconnect(&user, operation.as_ref()).await {
-            Ok(revoked) => Closed { closing: state(revoked.closing), operation: Some(revoked.operation.to_string()), ..Closed::default() },
-            Err(RevokeError::Operation(refused)) => Closed { error: Some(refused.to_string()), ..Closed::default() },
-            Err(RevokeError::Failed(reject)) => return Err(reject),
-        }))
+        Ok(Json::new(
+            match ctx
+                .sessions()
+                .revoke_user_with_disconnect(&user, operation.as_ref())
+                .await
+            {
+                Ok(revoked) => Closed {
+                    closing: state(revoked.closing),
+                    operation: Some(revoked.operation.to_string()),
+                    ..Closed::default()
+                },
+                Err(RevokeError::Operation(refused)) => Closed {
+                    error: Some(refused.to_string()),
+                    ..Closed::default()
+                },
+                Err(RevokeError::Failed(reject)) => return Err(reject),
+            },
+        ))
     }
 
     #[derive(Deserialize)]
@@ -383,12 +544,27 @@ mod gate {
     pub async fn disconnect(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Disconnect = body.json()?;
         let Some(operation) = OperationId::parse(&ask.operation) else {
-            return Ok(Json::new(Closed { error: Some("not an operation ID".to_string()), ..Closed::default() }));
+            return Ok(Json::new(Closed {
+                error: Some("not an operation ID".to_string()),
+                ..Closed::default()
+            }));
         };
-        Ok(Json::new(match ctx.room(routes::MEMBERS, &ask.room).disconnect_member(&User { id: ask.user }, &operation).await {
-            Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
-            Err(e) => Closed { error: Some(e.to_string()), ..Closed::default() },
-        }))
+        Ok(Json::new(
+            match ctx
+                .room(routes::MEMBERS, &ask.room)
+                .disconnect_member(&User { id: ask.user }, &operation)
+                .await
+            {
+                Ok(closing) => Closed {
+                    closing: state(closing),
+                    ..Closed::default()
+                },
+                Err(e) => Closed {
+                    error: Some(e.to_string()),
+                    ..Closed::default()
+                },
+            },
+        ))
     }
 
     /// `GET /operation` → a new operation ID.
@@ -405,7 +581,9 @@ mod gate {
     /// `POST /fault` → makes a room of the members' route fail in a chosen way (`hermet`'s feature `test-faults`).
     pub async fn fault(ctx: context::ApiPost, body: ApiBody) -> Result<Json<&'static str>, Reject> {
         let ask: Fault = body.json()?;
-        ctx.room(routes::MEMBERS, &ask.room).test_fault(&ask.fault).await?;
+        ctx.room(routes::MEMBERS, &ask.room)
+            .test_fault(&ask.fault)
+            .await?;
         Ok(Json::new("set"))
     }
 
@@ -423,18 +601,30 @@ mod gate {
     /// `POST /record-counts` → what the record of a user's connections did since it was last asked (`hermet`'s
     /// feature `test-faults`): the calls it answered, its writes of the record and of its alarm, the runs of its
     /// alarm, and the size of the record as stored now. A JSON object, as text.
-    pub async fn record_counts(ctx: context::ApiPost, body: ApiBody) -> Result<Json<String>, Reject> {
+    pub async fn record_counts(
+        ctx: context::ApiPost,
+        body: ApiBody,
+    ) -> Result<Json<String>, Reject> {
         let ask: OfUser = body.json()?;
-        Ok(Json::new(ctx.sessions().test_record_counts(&User { id: ask.user }).await?))
+        Ok(Json::new(
+            ctx.sessions()
+                .test_record_counts(&User { id: ask.user })
+                .await?,
+        ))
     }
 
     /// `POST /record-fault` → makes the record of a user's connections fail its next calls that tell of a closing
     /// (`hermet`'s feature `test-faults`): `fail:<n>` or `lose-answer:<n>`. Or its next writes of the user's time of
     /// revocation to the session store: `store-fail:<n>`, `store-limit:<n>` (as KV refuses for its rate), and
     /// `store-slow-<ms>:<n>` (the write waits first).
-    pub async fn record_fault(ctx: context::ApiPost, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+    pub async fn record_fault(
+        ctx: context::ApiPost,
+        body: ApiBody,
+    ) -> Result<Json<&'static str>, Reject> {
         let ask: RecordFault = body.json()?;
-        ctx.sessions().test_record_fault(&User { id: ask.user }, &ask.fault).await?;
+        ctx.sessions()
+            .test_record_fault(&User { id: ask.user }, &ask.fault)
+            .await?;
         Ok(Json::new("set"))
     }
 
@@ -447,28 +637,45 @@ mod gate {
     /// milliseconds).
     pub async fn lost(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Vec<u64>>, Reject> {
         let ask: Lost = body.json()?;
-        Ok(Json::new(ctx.room(routes::MEMBERS, &ask.room).test_lost_notices().await?))
+        Ok(Json::new(
+            ctx.room(routes::MEMBERS, &ask.room)
+                .test_lost_notices()
+                .await?,
+        ))
     }
 
     /// `POST /checks` → how many keys a room of the members' route read from the session KV in each check of its
     /// members' sessions, since a fault was last set on it.
     pub async fn checks(ctx: context::ApiPost, body: ApiBody) -> Result<Json<Vec<usize>>, Reject> {
         let ask: Lost = body.json()?;
-        Ok(Json::new(ctx.room(routes::MEMBERS, &ask.room).test_checks().await?))
+        Ok(Json::new(
+            ctx.room(routes::MEMBERS, &ask.room).test_checks().await?,
+        ))
     }
 
     /// `POST /deserializations` → how many times a room of the members' route deserialized a socket's `Kept`
     /// attachment since a fault was last set on it.
-    pub async fn deserializations(ctx: context::ApiPost, body: ApiBody) -> Result<Json<usize>, Reject> {
+    pub async fn deserializations(
+        ctx: context::ApiPost,
+        body: ApiBody,
+    ) -> Result<Json<usize>, Reject> {
         let ask: Lost = body.json()?;
-        Ok(Json::new(ctx.room(routes::MEMBERS, &ask.room).test_deserializations().await?))
+        Ok(Json::new(
+            ctx.room(routes::MEMBERS, &ask.room)
+                .test_deserializations()
+                .await?,
+        ))
     }
 
     /// `POST /key-lookups` → how many times a room of the members' route queried `runtime::cookie_key` across JS FFI
     /// since a fault was last set on it.
     pub async fn key_lookups(ctx: context::ApiPost, body: ApiBody) -> Result<Json<usize>, Reject> {
         let ask: Lost = body.json()?;
-        Ok(Json::new(ctx.room(routes::MEMBERS, &ask.room).test_key_lookups().await?))
+        Ok(Json::new(
+            ctx.room(routes::MEMBERS, &ask.room)
+                .test_key_lookups()
+                .await?,
+        ))
     }
 
     /// `GET /classes` → whether this build has Hermet's two classes in the site's code, or the record's alone.
@@ -484,10 +691,13 @@ mod gate {
 
     /// `GET /bindings` → what the site's code is answered when it asks for Hermet's bindings to the two classes.
     pub async fn bindings(ctx: context::ApiGet) -> Result<Vec<String>, Reject> {
-        Ok(["HERMET_WEBSOCKET_ROOM", "HERMET_WEBSOCKET_REGISTRY"].into_iter().map(|name| match ctx.bindings().durable_object(name) {
-            Ok(_) => "given".to_string(),
-            Err(e) => e.to_string(),
-        }).collect())
+        Ok(["HERMET_WEBSOCKET_ROOM", "HERMET_WEBSOCKET_REGISTRY"]
+            .into_iter()
+            .map(|name| match ctx.bindings().durable_object(name) {
+                Ok(_) => "given".to_string(),
+                Err(e) => e.to_string(),
+            })
+            .collect())
     }
 
     #[derive(Deserialize)]
@@ -513,13 +723,23 @@ mod gate {
         let ask: Notify = body.json()?;
         let text = match ask.bytes {
             // The JSON of a Notice is its text with 11 bytes around it: {"text":""}
-            Some(bytes) if ask.japanese == Some(true) => "あ".repeat((bytes - 11) / 3) + &"a".repeat((bytes - 11) % 3),
+            Some(bytes) if ask.japanese == Some(true) => {
+                "あ".repeat((bytes - 11) / 3) + &"a".repeat((bytes - 11) % 3)
+            }
             Some(bytes) => "a".repeat(bytes - 11),
             None => ask.text.unwrap_or_default(),
         };
         let sent = match ask.route.as_str() {
-            "rooms" => ctx.room(routes::ROOMS, &ask.room).send(&Notice { text }).await,
-            "members" => ctx.room(routes::MEMBERS, &ask.room).send(&Notice { text }).await,
+            "rooms" => {
+                ctx.room(routes::ROOMS, &ask.room)
+                    .send(&Notice { text })
+                    .await
+            }
+            "members" => {
+                ctx.room(routes::MEMBERS, &ask.room)
+                    .send(&Notice { text })
+                    .await
+            }
             "text" => ctx.room(routes::TEXT, &ask.room).send(&text).await,
             _ => ctx.room(routes::NOWHERE, &ask.room).send(&text).await,
         };
@@ -534,32 +754,67 @@ mod gate {
             Err(WebSocketSendError::CallbackFailed) => ("callback failed", None),
             Err(WebSocketSendError::Unreachable(_)) => ("unreachable", None),
         };
-        Ok(Json::new(Notified { result, actual_bytes: size.map(|e| e.actual_bytes), max_bytes: size.map(|e| e.max_bytes) }))
+        Ok(Json::new(Notified {
+            result,
+            actual_bytes: size.map(|e| e.actual_bytes),
+            max_bytes: size.map(|e| e.max_bytes),
+        }))
     }
 }
 
 mod manifest {
     use hermet::{only_for, Api, App, Form, Limit, Page, Per, Room, Sessions};
 
-    use crate::{bindings::{BRAKE, DB, SESSIONS}, gate, rooms, routes};
+    use crate::{
+        bindings::{BRAKE, DB, SESSIONS},
+        gate, rooms, routes,
+    };
 
     pub fn app() -> App {
         let app = App::new(hermet::generated!())
-            .sessions(Sessions::kv(SESSIONS).ttl_days(1).members([gate::PAID, gate::FREE]))
+            .sessions(
+                Sessions::kv(SESSIONS)
+                    .ttl_days(1)
+                    .members([gate::PAID, gate::FREE]),
+            )
             .api(Api::get("/whoami", gate::whoami))
             // The same limit on a GET API for a member type, and on one for whoever asks
-            .api(Api::get(only_for([gate::PAID], "/limited/on-the-path"), gate::limited_on_the_path).limit(Limit::brake(BRAKE).per_client()))
-            .api(Api::get("/limited/whoever", gate::limited_for_whoever_asks).limit(Limit::brake(BRAKE).per_client()))
+            .api(
+                Api::get(
+                    only_for([gate::PAID], "/limited/on-the-path"),
+                    gate::limited_on_the_path,
+                )
+                .limit(Limit::brake(BRAKE).per_client()),
+            )
+            .api(
+                Api::get("/limited/whoever", gate::limited_for_whoever_asks)
+                    .limit(Limit::brake(BRAKE).per_client()),
+            )
             // A limit on a route with a value in its path: one count for the route, whatever the value
-            .api(Api::get(only_for([gate::PAID], "/limited/per-client/{id}"), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_client()))
-            .api(Api::get(only_for([gate::PAID], "/limited/per-route/{id}"), gate::limited_with_a_value).limit(Limit::brake(BRAKE).per_route()))
+            .api(
+                Api::get(
+                    only_for([gate::PAID], "/limited/per-client/{id}"),
+                    gate::limited_with_a_value,
+                )
+                .limit(Limit::brake(BRAKE).per_client()),
+            )
+            .api(
+                Api::get(
+                    only_for([gate::PAID], "/limited/per-route/{id}"),
+                    gate::limited_with_a_value,
+                )
+                .limit(Limit::brake(BRAKE).per_route()),
+            )
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))
             // The two pages of the logout form: where it sends the browser once the session has ended, and where it
             // sends it when the logout could not be confirmed (tests/logout.cjs opens them in a browser)
             .page(Page::at("/", hermet::html!("pages/top.html")).until_deploy())
-            .page(Page::at("/logout-failed", hermet::html!("pages/logout_failed.html")).until_deploy())
+            .page(
+                Page::at("/logout-failed", hermet::html!("pages/logout_failed.html"))
+                    .until_deploy(),
+            )
             .form(Form::at("/logout-form", gate::logout_form))
             .api(Api::post("/forget", gate::forget))
             .api(Api::post("/remember", gate::remember))
@@ -588,10 +843,15 @@ mod manifest {
                     .from_handler(rooms::from_handler),
             )
             // One room for everyone, which answers each text to its sender. It has no callback for handlers
-            .websocket(hermet::websocket_route!(routes::TEXT, "/text/ws", |_ctx| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
-                connection.reply(&format!("you said: {text}")).await?;
-                Ok(())
-            }))
+            .websocket(
+                hermet::websocket_route!(routes::TEXT, "/text/ws", |_ctx| async {
+                    Ok(Room::named("lobby"))
+                })
+                .message(|_room, connection, text: String| async move {
+                    connection.reply(&format!("you said: {text}")).await?;
+                    Ok(())
+                }),
+            )
             // For members of one type: the callbacks are the first route's
             .websocket(
                 hermet::websocket_route!(routes::MEMBERS, "/members/{room}/ws", rooms::for_members)
@@ -602,18 +862,66 @@ mod manifest {
                     .from_handler(rooms::from_handler),
             )
             // Three handshakes a minute for the route (cloudflare.rs)
-            .websocket(hermet::websocket_route!(routes::LIMITED, "/limited/ws", |_ctx| async { Ok(Room::named("lobby")) }).limit(Limit::brake(BRAKE).per_route()))
-            .websocket(hermet::websocket_route!(routes::LIMITED_EXACT, "/limited/exact/ws", |_ctx| async { Ok(Room::named("lobby")) }).limit(Limit::exact(DB, 3, Per::Minute).per_route()))
+            .websocket(
+                hermet::websocket_route!(routes::LIMITED, "/limited/ws", |_ctx| async {
+                    Ok(Room::named("lobby"))
+                })
+                .limit(Limit::brake(BRAKE).per_route()),
+            )
+            .websocket(
+                hermet::websocket_route!(
+                    routes::LIMITED_EXACT,
+                    "/limited/exact/ws",
+                    |_ctx| async { Ok(Room::named("lobby")) }
+                )
+                .limit(Limit::exact(DB, 3, Per::Minute).per_route()),
+            )
             // The same limits on routes with a room's name in their path: one count for the route, whatever the room
-            .websocket(hermet::websocket_route!(routes::BRAKE_PER_CLIENT, "/limited/brake/per-client/{room}/ws", rooms::by_path).limit(Limit::brake(BRAKE).per_client()))
-            .websocket(hermet::websocket_route!(routes::BRAKE_PER_ROUTE, "/limited/brake/per-route/{room}/ws", rooms::by_path).limit(Limit::brake(BRAKE).per_route()))
-            .websocket(hermet::websocket_route!(routes::EXACT_PER_CLIENT, "/limited/exact/per-client/{room}/ws", rooms::by_path).limit(Limit::exact(DB, 3, Per::Minute).per_client()))
-            .websocket(hermet::websocket_route!(routes::EXACT_PER_ROUTE, "/limited/exact/per-route/{room}/ws", rooms::by_path).limit(Limit::exact(DB, 3, Per::Minute).per_route()));
+            .websocket(
+                hermet::websocket_route!(
+                    routes::BRAKE_PER_CLIENT,
+                    "/limited/brake/per-client/{room}/ws",
+                    rooms::by_path
+                )
+                .limit(Limit::brake(BRAKE).per_client()),
+            )
+            .websocket(
+                hermet::websocket_route!(
+                    routes::BRAKE_PER_ROUTE,
+                    "/limited/brake/per-route/{room}/ws",
+                    rooms::by_path
+                )
+                .limit(Limit::brake(BRAKE).per_route()),
+            )
+            .websocket(
+                hermet::websocket_route!(
+                    routes::EXACT_PER_CLIENT,
+                    "/limited/exact/per-client/{room}/ws",
+                    rooms::by_path
+                )
+                .limit(Limit::exact(DB, 3, Per::Minute).per_client()),
+            )
+            .websocket(
+                hermet::websocket_route!(
+                    routes::EXACT_PER_ROUTE,
+                    "/limited/exact/per-route/{room}/ws",
+                    rooms::by_path
+                )
+                .limit(Limit::exact(DB, 3, Per::Minute).per_route()),
+            );
         // An ID at two places in the code: the build stops on each of the two
         #[cfg(checks = "same-constant-twice")]
-        let app = app.websocket(hermet::websocket_route!(routes::ROOMS, "/again/ws", rooms::by_path));
+        let app = app.websocket(hermet::websocket_route!(
+            routes::ROOMS,
+            "/again/ws",
+            rooms::by_path
+        ));
         #[cfg(checks = "same-id-twice")]
-        let app = app.websocket(hermet::websocket_route!(routes::ROOMS_AGAIN, "/again/ws", |_ctx| async { Ok(Room::named("lobby")) }));
+        let app = app.websocket(hermet::websocket_route!(
+            routes::ROOMS_AGAIN,
+            "/again/ws",
+            |_ctx| async { Ok(Room::named("lobby")) }
+        ));
         app
     }
 }

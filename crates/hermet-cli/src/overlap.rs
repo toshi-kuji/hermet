@@ -38,7 +38,11 @@ struct State {
 
 impl Overlap {
     pub(crate) fn new(want: usize) -> Self {
-        Overlap { want, state: Mutex::new(State::default()), changed: Condvar::new() }
+        Overlap {
+            want,
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+        }
     }
 
     /// Runs `f` as one call: it starts once `want` calls are in flight at the same time (or after [`PATIENCE`]).
@@ -52,12 +56,18 @@ impl Overlap {
                 s.met = true;
             }
             self.changed.notify_all();
-            let (mut s, _) = self.changed.wait_timeout_while(s, PATIENCE, |s| !s.met).unwrap();
+            let (mut s, _) = self
+                .changed
+                .wait_timeout_while(s, PATIENCE, |s| !s.met)
+                .unwrap();
             if !s.met {
                 s.missed = true;
             }
             if first && s.met {
-                let _ = self.changed.wait_timeout_while(s, LINGER, |s| s.peak <= self.want).unwrap();
+                let _ = self
+                    .changed
+                    .wait_timeout_while(s, LINGER, |s| s.peak <= self.want)
+                    .unwrap();
             }
         }
         let out = f();
@@ -71,7 +81,10 @@ impl Overlap {
     /// Inside a call: waits until `n` calls have finished (or [`PATIENCE`]), to make this call end after them.
     pub(crate) fn wait_done(&self, n: usize) {
         let s = self.state.lock().unwrap();
-        let (mut s, _) = self.changed.wait_timeout_while(s, PATIENCE, |s| s.done < n).unwrap();
+        let (mut s, _) = self
+            .changed
+            .wait_timeout_while(s, PATIENCE, |s| s.done < n)
+            .unwrap();
         if s.done < n {
             s.missed = true;
         }
@@ -138,7 +151,10 @@ mod tests {
             });
             s.spawn(|| overlap.call(|| order.lock().unwrap().push("second, ends first")));
         });
-        assert_eq!(*order.lock().unwrap(), ["second, ends first", "first, ends last"]);
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["second, ends first", "first, ends last"]
+        );
         assert!(overlap.kept());
     }
 }

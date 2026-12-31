@@ -27,9 +27,18 @@ pub async fn search(ctx: context::ApiGet) -> Result<Results, Reject> {
     let q = ctx.query().get("q").ok_or(Reject::BadRequest)?;
     let words = search::words(q);
     if words.is_empty() {
-        return Ok(Results { words, results: Vec::new() });
+        return Ok(Results {
+            words,
+            results: Vec::new(),
+        });
     }
-    let params: Vec<JsValue> = words.iter().map(|w| JsValue::from(search::like_pattern(w))).collect();
-    let results: Vec<Hit> = ctx.shared().all(articles::DB, &search::sql(words.len()), &params).await?;
+    let params: Vec<JsValue> = words
+        .iter()
+        .map(|w| JsValue::from(search::like_pattern(w)))
+        .collect();
+    let results: Vec<Hit> = ctx
+        .shared()
+        .all(articles::DB, &search::sql(words.len()), &params)
+        .await?;
     Ok(Results { words, results })
 }

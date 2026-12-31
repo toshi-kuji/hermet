@@ -13,7 +13,10 @@ impl RouteParams {
     /// The value of a name, if the route has it. For a value that may or may not be there: an Island in a shared layout
     /// that looks at `slug` only on the pages that have one.
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// The value of a name the route must have: `let tag = params.require("tag")?;`. If the route has no such name (the
@@ -25,7 +28,10 @@ impl RouteParams {
     /// page's `load` answers 500 and logs `load <path>: …`; a Server Island fails alone ("Could not load." in its place,
     /// `island <name>: …` in the log) and the rest of the page is served; a handler of `Api::get` answers 500.
     pub fn require(&self, name: &str) -> Result<&str, MissingRouteParam> {
-        self.get(name).ok_or_else(|| MissingRouteParam { name: name.to_string(), has: self.0.iter().map(|(k, _)| k.clone()).collect() })
+        self.get(name).ok_or_else(|| MissingRouteParam {
+            name: name.to_string(),
+            has: self.0.iter().map(|(k, _)| k.clone()).collect(),
+        })
     }
 }
 
@@ -105,11 +111,16 @@ fn decode_segment(segment: &str) -> Option<String> {
         out.push(b[i]);
         i += 1;
     }
-    if out.iter().any(|&c| c == b'/' || c == b'\\' || c < 0x20 || c == 0x7f) {
+    if out
+        .iter()
+        .any(|&c| c == b'/' || c == b'\\' || c < 0x20 || c == 0x7f)
+    {
         return None;
     }
     // U+0080 to U+009F are control characters too (two bytes in UTF-8)
-    String::from_utf8(out).ok().filter(|value| !value.chars().any(char::is_control))
+    String::from_utf8(out)
+        .ok()
+        .filter(|value| !value.chars().any(char::is_control))
 }
 
 #[derive(Debug, Clone)]
@@ -127,7 +138,10 @@ pub const RESERVED_SEGMENTS: [&str; 3] = ["assets", "static", "__hermet"];
 
 /// Whether the path is one Hermet uses (`/assets`, `/static`, `/__hermet`, and below). `/static/` holds public files (served by Static Assets before the Gate).
 pub fn reserved_path(path: &str) -> bool {
-    let first = path.strip_prefix('/').and_then(|p| p.split('/').next()).unwrap_or("");
+    let first = path
+        .strip_prefix('/')
+        .and_then(|p| p.split('/').next())
+        .unwrap_or("");
     RESERVED_SEGMENTS.contains(&first)
 }
 
@@ -152,9 +166,14 @@ pub(crate) fn fixed_file_problem(kind: &str, file: &str) -> String {
 impl Pattern {
     /// Whether the route has no `{param}` and is written exactly as `path` (`/robots.txt`).
     pub fn is_path(&self, path: &str) -> bool {
-        let Some(rest) = path.strip_prefix('/') else { return false };
+        let Some(rest) = path.strip_prefix('/') else {
+            return false;
+        };
         let mut segments = rest.split('/');
-        self.0.iter().all(|s| matches!((s, segments.next()), (Segment::Fixed(f), Some(p)) if f == p)) && segments.next().is_none()
+        self.0
+            .iter()
+            .all(|s| matches!((s, segments.next()), (Segment::Fixed(f), Some(p)) if f == p))
+            && segments.next().is_none()
     }
 
     /// Parses a path written in the manifest. Unreachable routes and broken `{param}` stop where they are written (added 2026-11-18 after a review comment):
@@ -163,8 +182,14 @@ impl Pattern {
     /// - Fixed segments are written in the form the Gate normalizes to (`normalize_path`) (`A` rather than `%41`, `%E3` rather than `%e3`)
     /// - `{` and `}` only as `{name}` around a whole segment. Names are alphanumerics and `_`, and the same name cannot be used twice
     pub fn parse(pattern: &str) -> Pattern {
-        assert!(pattern.starts_with('/'), "a route must start with /: {pattern}");
-        assert!(!pattern.contains(['?', '#']), "? and # are not allowed in a route: {pattern}");
+        assert!(
+            pattern.starts_with('/'),
+            "a route must start with /: {pattern}"
+        );
+        assert!(
+            !pattern.contains(['?', '#']),
+            "? and # are not allowed in a route: {pattern}"
+        );
         if pattern == "/" {
             return Pattern(vec![Segment::Fixed(String::new())]);
         }
@@ -177,11 +202,17 @@ impl Pattern {
                     !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
                     "a {{param}} name must be non-empty and contain only alphanumerics and _: {pattern}"
                 );
-                assert!(!names.contains(&name), "{{{name}}} appears twice. The second value could not be retrieved: {pattern}");
+                assert!(
+                    !names.contains(&name),
+                    "{{{name}}} appears twice. The second value could not be retrieved: {pattern}"
+                );
                 names.push(name);
                 segments.push(Segment::Param(name.to_string()));
             } else {
-                assert!(!s.contains(['{', '}']), "{{ and }} are allowed only as a whole segment of the form {{name}}: {pattern}");
+                assert!(
+                    !s.contains(['{', '}']),
+                    "{{ and }} are allowed only as a whole segment of the form {{name}}: {pattern}"
+                );
                 let normalized = normalize_path(&format!("/{s}"));
                 assert!(normalized[1..] == *s, "write route segments in the form the Gate normalizes to ({} instead of {s}): {pattern}", &normalized[1..]);
                 segments.push(Segment::Fixed(s.to_string()));
@@ -246,7 +277,9 @@ impl Pattern {
             let value = segments.next()?;
             match segment {
                 Segment::Fixed(fixed) if fixed == value => {}
-                Segment::Param(name) if !value.is_empty() => params.push((name.clone(), decode_segment(value)?)),
+                Segment::Param(name) if !value.is_empty() => {
+                    params.push((name.clone(), decode_segment(value)?))
+                }
                 _ => return None,
             }
         }
@@ -262,7 +295,10 @@ impl Pattern {
 /// The Gate and the Shared Renderer both choose by this rule, through `RouteTrie::lookup`, so they choose the same route; the tests compare
 /// the two. Before, public text was checked before pages, so
 /// adding public text at `/docs/{slug}` hid the `/docs/search` page. Pages among themselves were also decided by registration order.
-pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, path: &str) -> Option<(T, RouteParams)> {
+pub fn best_match<'a, T>(
+    routes: impl IntoIterator<Item = (&'a Pattern, T)>,
+    path: &str,
+) -> Option<(T, RouteParams)> {
     let mut best: Option<(&Pattern, T, RouteParams)> = None;
     for (pattern, route) in routes {
         if let Some((b, _, _)) = &best {
@@ -312,7 +348,9 @@ pub(crate) struct RouteTrie {
 
 impl RouteTrie {
     pub(crate) fn new() -> Self {
-        Self { root: TrieNode::default() }
+        Self {
+            root: TrieNode::default(),
+        }
     }
 
     /// Returns the value registered under the same shape as `pattern`, if any.
@@ -343,7 +381,8 @@ impl RouteTrie {
                 },
                 Segment::Param(name) => {
                     param_names.push(name.clone());
-                    node.param.get_or_insert_with(|| Box::new(TrieNode::default()))
+                    node.param
+                        .get_or_insert_with(|| Box::new(TrieNode::default()))
                 }
             };
         }
@@ -367,7 +406,11 @@ impl RouteTrie {
     }
 }
 
-fn lookup_node<'a>(node: &'a TrieNode, rest: &str, params: &mut Vec<String>) -> Option<&'a TrieEntry> {
+fn lookup_node<'a>(
+    node: &'a TrieNode,
+    rest: &str,
+    params: &mut Vec<String>,
+) -> Option<&'a TrieEntry> {
     let (seg, next) = match rest.split_once('/') {
         Some((seg, next)) => (seg, Some(next)),
         None => (rest, None),
@@ -407,49 +450,122 @@ mod tests {
     /// A route written at the URL of a file in public/ stops; a route with {param} that would also match it does not
     #[test]
     fn a_route_at_a_fixed_file_is_refused() {
-        let files = ["/robots.txt", "/icons/app-192.png", "/.well-known/security.txt"];
+        let files = [
+            "/robots.txt",
+            "/icons/app-192.png",
+            "/.well-known/security.txt",
+        ];
         for path in files {
             let why = fixed_file_refusal("page", &Pattern::parse(path), &files).unwrap();
-            assert!(why.contains(&format!("page path {path} is also the file public{path}")), "{why}");
+            assert!(
+                why.contains(&format!("page path {path} is also the file public{path}")),
+                "{why}"
+            );
         }
-        for path in ["/", "/robots", "/robots.txt/x", "/icons", "/{name}", "/icons/{file}", "/.well-known/{file}"] {
-            assert_eq!(fixed_file_refusal("page", &Pattern::parse(path), &files), None, "{path}");
+        for path in [
+            "/",
+            "/robots",
+            "/robots.txt/x",
+            "/icons",
+            "/{name}",
+            "/icons/{file}",
+            "/.well-known/{file}",
+        ] {
+            assert_eq!(
+                fixed_file_refusal("page", &Pattern::parse(path), &files),
+                None,
+                "{path}"
+            );
         }
-        assert_eq!(fixed_file_refusal("page", &Pattern::parse("/robots.txt"), &[]), None);
+        assert_eq!(
+            fixed_file_refusal("page", &Pattern::parse("/robots.txt"), &[]),
+            None
+        );
         // /sw.js in the list is the Service Worker the site declares: the build writes it, public/ has no such file
-        let why = fixed_file_refusal("download", &Pattern::parse("/sw.js"), &["/robots.txt", "/sw.js"]).unwrap();
-        assert!(why.contains("download path /sw.js is also the site's Service Worker") && why.contains("Config::service_worker") && !why.contains("public/sw.js"), "{why}");
+        let why = fixed_file_refusal(
+            "download",
+            &Pattern::parse("/sw.js"),
+            &["/robots.txt", "/sw.js"],
+        )
+        .unwrap();
+        assert!(
+            why.contains("download path /sw.js is also the site's Service Worker")
+                && why.contains("Config::service_worker")
+                && !why.contains("public/sw.js"),
+            "{why}"
+        );
     }
 
     #[test]
     fn a_required_route_value_is_there_or_the_error_names_what_the_route_has() {
-        let params = Pattern::parse("/law/{slug}/{num}").matches("/law/kenpo/9").unwrap();
+        let params = Pattern::parse("/law/{slug}/{num}")
+            .matches("/law/kenpo/9")
+            .unwrap();
         assert_eq!(params.require("slug"), Ok("kenpo"));
         assert_eq!(params.require("num"), Ok("9"));
         // A name the route does not have: an error, where get gives None (and unwrap_or_default an empty value)
         assert_eq!(params.get("slag"), None);
         let missing = params.require("slag").unwrap_err();
-        assert_eq!(missing.to_string(), "no route parameter \"slag\" (the route has: slug, num)");
+        assert_eq!(
+            missing.to_string(),
+            "no route parameter \"slag\" (the route has: slug, num)"
+        );
         // A route without parameters
         let none = Pattern::parse("/about").matches("/about").unwrap();
-        assert_eq!(none.require("id").unwrap_err().to_string(), "no route parameter \"id\" (the route has none)");
+        assert_eq!(
+            none.require("id").unwrap_err().to_string(),
+            "no route parameter \"id\" (the route has none)"
+        );
         // An empty value that is there is a value (the page decides what an empty one means)
-        assert_eq!(RouteParams(vec![("q".into(), String::new())]).require("q"), Ok(""));
+        assert_eq!(
+            RouteParams(vec![("q".into(), String::new())]).require("q"),
+            Ok("")
+        );
     }
 
     #[test]
     fn fixed_segments_win_whatever_the_order() {
-        let routes = [("page", "/docs/search"), ("download", "/docs/{slug}"), ("page", "/{section}/{x}"), ("page", "/a/x/{b}"), ("page", "/a/{y}/c")];
-        let parsed: Vec<(Pattern, &str)> = routes.iter().map(|(k, p)| (Pattern::parse(p), *k)).collect();
+        let routes = [
+            ("page", "/docs/search"),
+            ("download", "/docs/{slug}"),
+            ("page", "/{section}/{x}"),
+            ("page", "/a/x/{b}"),
+            ("page", "/a/{y}/c"),
+        ];
+        let parsed: Vec<(Pattern, &str)> = routes
+            .iter()
+            .map(|(k, p)| (Pattern::parse(p), *k))
+            .collect();
         let pick = |order: &[usize], path: &str| {
-            best_match(order.iter().map(|&i| (&parsed[i].0, i)), path).map(|(i, params)| (routes[i].1, params.get("slug").map(str::to_string)))
+            best_match(order.iter().map(|&i| (&parsed[i].0, i)), path)
+                .map(|(i, params)| (routes[i].1, params.get("slug").map(str::to_string)))
         };
         for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [1, 2, 0, 4, 3]] {
-            assert_eq!(pick(&order, "/docs/search"), Some(("/docs/search", None)), "{order:?}");
-            assert_eq!(pick(&order, "/docs/intro"), Some(("/docs/{slug}", Some("intro".into()))), "{order:?}");
-            assert_eq!(pick(&order, "/blog/1"), Some(("/{section}/{x}", None)), "{order:?}");
-            assert_eq!(pick(&order, "/a/x/c"), Some(("/a/x/{b}", None)), "{order:?}");
-            assert_eq!(pick(&order, "/a/z/c"), Some(("/a/{y}/c", None)), "{order:?}");
+            assert_eq!(
+                pick(&order, "/docs/search"),
+                Some(("/docs/search", None)),
+                "{order:?}"
+            );
+            assert_eq!(
+                pick(&order, "/docs/intro"),
+                Some(("/docs/{slug}", Some("intro".into()))),
+                "{order:?}"
+            );
+            assert_eq!(
+                pick(&order, "/blog/1"),
+                Some(("/{section}/{x}", None)),
+                "{order:?}"
+            );
+            assert_eq!(
+                pick(&order, "/a/x/c"),
+                Some(("/a/x/{b}", None)),
+                "{order:?}"
+            );
+            assert_eq!(
+                pick(&order, "/a/z/c"),
+                Some(("/a/{y}/c", None)),
+                "{order:?}"
+            );
             assert_eq!(pick(&order, "/nothing"), None);
         }
         assert!(!Pattern::parse("/p/{a}").beats(&Pattern::parse("/p/{b}")));
@@ -466,7 +582,10 @@ mod tests {
         // The characters a segment holds as they are: their %xx spelling becomes the character, so a page has one cache
         // entry and one purge tag whichever way its value was written
         assert_eq!(normalize_path("/tags/c%2B%2B"), "/tags/c++");
-        assert_eq!(normalize_path("/a/%21%24%26%27%28%29%2a%2B%2c%3B%3d%3A%40"), "/a/!$&'()*+,;=:@");
+        assert_eq!(
+            normalize_path("/a/%21%24%26%27%28%29%2a%2B%2c%3B%3d%3A%40"),
+            "/a/!$&'()*+,;=:@"
+        );
         // Not these: they would change the path or are not allowed as they are
         assert_eq!(normalize_path("/a%20b%3Fc%23d%25e"), "/a%20b%3Fc%23d%25e");
         // The Gate's 308 sets the normalized path on a URL: the URL parser must keep these characters as they are, or the
@@ -488,7 +607,13 @@ mod tests {
         assert_eq!(p.source(), "/products/{id}");
         assert_eq!(Pattern::parse("/").source(), "/");
         assert_eq!(p.matches("/products/42").unwrap().get("id"), Some("42"));
-        for miss in ["/products", "/products/", "/products/1/x", "/items/1", "products/1"] {
+        for miss in [
+            "/products",
+            "/products/",
+            "/products/1/x",
+            "/items/1",
+            "products/1",
+        ] {
             assert!(p.matches(miss).is_none(), "{miss}");
         }
         assert!(Pattern::parse("/").matches("/").is_some());
@@ -501,12 +626,36 @@ mod tests {
         assert_eq!(value("/tags/c%2B%2B").as_deref(), Some("c++"));
         assert_eq!(value("/tags/%E6%86%B2%E6%B3%95").as_deref(), Some("憲法"));
         assert_eq!(value("/tags/a%20b").as_deref(), Some("a b"));
-        assert_eq!(value("/tags/a+b").as_deref(), Some("a+b"), "+ is not a space in a path");
-        assert_eq!(value("/tags/100%").as_deref(), Some("100%"), "a % without two hex digits stays");
+        assert_eq!(
+            value("/tags/a+b").as_deref(),
+            Some("a+b"),
+            "+ is not a space in a path"
+        );
+        assert_eq!(
+            value("/tags/100%").as_deref(),
+            Some("100%"),
+            "a % without two hex digits stays"
+        );
         assert_eq!(value("/tags/%zz").as_deref(), Some("%zz"));
         // The spelling the Gate redirects to (normalize_path) gives the same value
-        assert_eq!(value(&normalize_path("/tags/c%2b%2b")).as_deref(), Some("c++"));
-        for miss in ["/tags/a%2Fb", "/tags/%2f", "/tags/%FF", "/tags/%E6%86", "/tags/a%00b", "/tags/a%0Ab", "/tags/a%0D%0Ab", "/tags/a%09b", "/tags/a%5Cb", "/tags/a\\b", "/tags/%7F", "/tags/%C2%85"] {
+        assert_eq!(
+            value(&normalize_path("/tags/c%2b%2b")).as_deref(),
+            Some("c++")
+        );
+        for miss in [
+            "/tags/a%2Fb",
+            "/tags/%2f",
+            "/tags/%FF",
+            "/tags/%E6%86",
+            "/tags/a%00b",
+            "/tags/a%0Ab",
+            "/tags/a%0D%0Ab",
+            "/tags/a%09b",
+            "/tags/a%5Cb",
+            "/tags/a\\b",
+            "/tags/%7F",
+            "/tags/%C2%85",
+        ] {
             assert_eq!(value(miss), None, "{miss}");
         }
         // Fixed segments are compared as written
@@ -515,7 +664,15 @@ mod tests {
 
     #[test]
     fn parse_refuses_unreachable_and_broken_routes() {
-        for ok in ["/", "/products", "/products/{id}", "/a/{x}/b/{y_2}", "/%E3%81%82", "/a,b", "/~user"] {
+        for ok in [
+            "/",
+            "/products",
+            "/products/{id}",
+            "/a/{x}/b/{y_2}",
+            "/%E3%81%82",
+            "/a,b",
+            "/~user",
+        ] {
             let _ = Pattern::parse(ok);
         }
         for bad in [
@@ -534,16 +691,31 @@ mod tests {
             "/x{id}",
             "/{id}/items/{id}",
         ] {
-            assert!(std::panic::catch_unwind(|| Pattern::parse(bad)).is_err(), "{bad}");
+            assert!(
+                std::panic::catch_unwind(|| Pattern::parse(bad)).is_err(),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn reserved_paths() {
-        for r in ["/assets", "/assets/", "/assets/x.js", "/__hermet", "/__hermet/purge"] {
+        for r in [
+            "/assets",
+            "/assets/",
+            "/assets/x.js",
+            "/__hermet",
+            "/__hermet/purge",
+        ] {
             assert!(reserved_path(r), "{r}");
         }
-        for ok in ["/", "/asset/x", "/assetsx", "/products/assets", "/x/__hermet"] {
+        for ok in [
+            "/",
+            "/asset/x",
+            "/assetsx",
+            "/products/assets",
+            "/x/__hermet",
+        ] {
             assert!(!reserved_path(ok), "{ok}");
         }
     }
@@ -552,7 +724,13 @@ mod tests {
     /// itself, and one with a `{name}` under its pattern.
     #[test]
     fn a_pattern_is_written_back_as_it_was_registered() {
-        for path in ["/", "/limited/ws", "/api/posts", "/rooms/{room}/ws", "/audio/{id}"] {
+        for path in [
+            "/",
+            "/limited/ws",
+            "/api/posts",
+            "/rooms/{room}/ws",
+            "/audio/{id}",
+        ] {
             assert_eq!(Pattern::parse(path).source(), path);
         }
     }
@@ -583,14 +761,25 @@ mod tests {
 
         // Fixed multi-segment route rejects trailing slashes and extra/missing segments
         let fixed = Pattern::parse("/docs/getting-started");
-        assert_eq!(fixed.matches("/docs/getting-started"), Some(RouteParams::default()));
-        for miss in ["/docs", "/docs/", "/docs/getting-started/", "/docs/getting-started/extra", "docs/getting-started"] {
+        assert_eq!(
+            fixed.matches("/docs/getting-started"),
+            Some(RouteParams::default())
+        );
+        for miss in [
+            "/docs",
+            "/docs/",
+            "/docs/getting-started/",
+            "/docs/getting-started/extra",
+            "docs/getting-started",
+        ] {
             assert_eq!(fixed.matches(miss), None, "{miss}");
         }
 
         // Multi-param route decodes segments and rejects empty params, trailing slashes, and extra segments
         let multi = Pattern::parse("/org/{org}/items/{slug}");
-        let params = multi.matches("/org/acme%20co/items/%E6%86%B2%E6%B3%95").unwrap();
+        let params = multi
+            .matches("/org/acme%20co/items/%E6%86%B2%E6%B3%95")
+            .unwrap();
         assert_eq!(params.get("org"), Some("acme co"));
         assert_eq!(params.get("slug"), Some("憲法"));
         for miss in [
@@ -617,12 +806,21 @@ mod tests {
             Pattern::parse("/"),
         ];
         let run = |order: &[usize], path: &str| {
-            best_match(order.iter().map(|&i| (&routes[i], i)), path).map(|(i, params)| (routes[i].source(), params))
+            best_match(order.iter().map(|&i| (&routes[i], i)), path)
+                .map(|(i, params)| (routes[i].source(), params))
         };
 
-        for order in [[0, 1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1, 0], [3, 2, 4, 1, 0, 5, 6]] {
+        for order in [
+            [0, 1, 2, 3, 4, 5, 6],
+            [6, 5, 4, 3, 2, 1, 0],
+            [3, 2, 4, 1, 0, 5, 6],
+        ] {
             // All-fixed route beats every parameterized route regardless of order
-            assert_eq!(run(&order, "/docs/guide/intro").map(|(s, _)| s), Some("/docs/guide/intro".into()), "{order:?}");
+            assert_eq!(
+                run(&order, "/docs/guide/intro").map(|(s, _)| s),
+                Some("/docs/guide/intro".into()),
+                "{order:?}"
+            );
             // Fixed segment earlier beats fixed segment later
             let (src, params) = run(&order, "/docs/guide/setup").unwrap();
             assert_eq!(src, "/docs/guide/{slug}", "{order:?}");
@@ -635,8 +833,16 @@ mod tests {
             assert_eq!(params.get("section"), Some("ref"));
             assert_eq!(params.get("slug"), Some("api"));
             // Root and shorter paths do not collide with longer patterns
-            assert_eq!(run(&order, "/").map(|(s, _)| s), Some("/".into()), "{order:?}");
-            assert_eq!(run(&order, "/short/42").map(|(s, p)| (s, p.get("id").map(str::to_string))), Some(("/short/{id}".into(), Some("42".into()))), "{order:?}");
+            assert_eq!(
+                run(&order, "/").map(|(s, _)| s),
+                Some("/".into()),
+                "{order:?}"
+            );
+            assert_eq!(
+                run(&order, "/short/42").map(|(s, p)| (s, p.get("id").map(str::to_string))),
+                Some(("/short/{id}".into(), Some("42".into()))),
+                "{order:?}"
+            );
             // Trailing slash and extra segments do not match
             assert_eq!(run(&order, "/docs/guide/intro/"), None, "{order:?}");
             assert_eq!(run(&order, "/docs/guide/intro/extra"), None, "{order:?}");
@@ -644,9 +850,19 @@ mod tests {
 
         // Duplicate shapes preserve the first registered route
         let dup_fixed = [Pattern::parse("/same"), Pattern::parse("/same")];
-        assert_eq!(best_match(dup_fixed.iter().enumerate().map(|(i, p)| (p, i)), "/same").map(|(i, _)| i), Some(0));
+        assert_eq!(
+            best_match(dup_fixed.iter().enumerate().map(|(i, p)| (p, i)), "/same").map(|(i, _)| i),
+            Some(0)
+        );
         let dup_param = [Pattern::parse("/items/{a}"), Pattern::parse("/items/{b}")];
-        assert_eq!(best_match(dup_param.iter().enumerate().map(|(i, p)| (p, i)), "/items/x").map(|(i, _)| i), Some(0));
+        assert_eq!(
+            best_match(
+                dup_param.iter().enumerate().map(|(i, p)| (p, i)),
+                "/items/x"
+            )
+            .map(|(i, _)| i),
+            Some(0)
+        );
     }
 
     #[test]
@@ -693,15 +909,26 @@ mod tests {
             }
 
             // Verify expected matches before timing
-            assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[0]).map(|(id, _)| id), Some(0));
-            assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[1]).map(|(id, _)| id), Some(route_count - 5));
-            let (doc_id, doc_params) = best_match(routes.iter().map(|(p, id)| (p, *id)), queries[2]).unwrap();
+            assert_eq!(
+                best_match(routes.iter().map(|(p, id)| (p, *id)), queries[0]).map(|(id, _)| id),
+                Some(0)
+            );
+            assert_eq!(
+                best_match(routes.iter().map(|(p, id)| (p, *id)), queries[1]).map(|(id, _)| id),
+                Some(route_count - 5)
+            );
+            let (doc_id, doc_params) =
+                best_match(routes.iter().map(|(p, id)| (p, *id)), queries[2]).unwrap();
             assert_eq!(doc_id, route_count - 3);
             assert_eq!(doc_params.get("slug"), Some("getting-started"));
-            let (file_id, file_params) = best_match(routes.iter().map(|(p, id)| (p, *id)), queries[3]).unwrap();
+            let (file_id, file_params) =
+                best_match(routes.iter().map(|(p, id)| (p, *id)), queries[3]).unwrap();
             assert_eq!(file_id, route_count - 2);
             assert_eq!(file_params.get("name"), Some("report v1.pdf"));
-            assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[4]), None);
+            assert_eq!(
+                best_match(routes.iter().map(|(p, id)| (p, *id)), queries[4]),
+                None
+            );
 
             for &q in &queries {
                 let linear = best_match(routes.iter().map(|(p, id)| (p, *id)), q);
@@ -717,7 +944,9 @@ mod tests {
             let mut matched = 0usize;
             for _ in 0..iterations {
                 for &q in &queries {
-                    if let Some((id, _)) = best_match(routes.iter().map(|(p, id)| (p, *id)), black_box(q)) {
+                    if let Some((id, _)) =
+                        best_match(routes.iter().map(|(p, id)| (p, *id)), black_box(q))
+                    {
                         matched += id + 1;
                     }
                 }
@@ -832,13 +1061,22 @@ mod tests {
                 assert_eq!(trie.find_same_shape(&parsed[idx]), Some(idx));
             }
             // Different parameter names still collide on shape
-            assert_eq!(trie.find_same_shape(&Pattern::parse("/docs/{other}")), Some(3));
-            assert_eq!(trie.find_same_shape(&Pattern::parse("/a/{other}/c")), Some(11));
+            assert_eq!(
+                trie.find_same_shape(&Pattern::parse("/docs/{other}")),
+                Some(3)
+            );
+            assert_eq!(
+                trie.find_same_shape(&Pattern::parse("/a/{other}/c")),
+                Some(11)
+            );
 
             for path in paths {
                 let expected = best_match(order.iter().map(|&i| (&parsed[i], i)), path);
                 let actual = trie.lookup(path);
-                assert_eq!(actual, expected, "mismatch for path {path:?} with order {order:?}");
+                assert_eq!(
+                    actual, expected,
+                    "mismatch for path {path:?} with order {order:?}"
+                );
             }
         }
 
@@ -846,7 +1084,10 @@ mod tests {
         let mut dup_trie = RouteTrie::new();
         dup_trie.insert(&Pattern::parse("/items/{a}"), 0usize);
         dup_trie.insert(&Pattern::parse("/items/{b}"), 1usize);
-        assert_eq!(dup_trie.find_same_shape(&Pattern::parse("/items/{c}")), Some(0));
+        assert_eq!(
+            dup_trie.find_same_shape(&Pattern::parse("/items/{c}")),
+            Some(0)
+        );
         let (id, params) = dup_trie.lookup("/items/x").unwrap();
         assert_eq!(id, 0);
         assert_eq!(params.get("a"), Some("x"));

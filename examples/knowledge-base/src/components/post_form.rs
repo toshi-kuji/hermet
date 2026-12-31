@@ -52,7 +52,9 @@ impl PostForm {
         let notice = match (state.is_refused(), state.message("form")) {
             (false, _) => None,
             (true, Some(reason)) => Some(reason.to_string()),
-            (true, None) => Some("Not saved yet. Your text is below: fix what is marked and save again.".to_string()),
+            (true, None) => Some(
+                "Not saved yet. Your text is below: fix what is marked and save again.".to_string(),
+            ),
         };
         PostForm {
             title: state.value("title"),

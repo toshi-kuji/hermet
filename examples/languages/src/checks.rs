@@ -2,7 +2,8 @@
 //! route. A site that turns its languages on keeps their URLs: none of them gets a language.
 
 use hermet::{
-    context, App, ClosedConnection, Connection, Reject, Result, Room, Verify, Webhook, WebhookBody, WebSocketRoute,
+    context, App, ClosedConnection, Connection, Reject, Result, Room, Verify, WebSocketRoute,
+    Webhook, WebhookBody,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,8 +24,18 @@ pub enum Line {
 
 pub fn routes(app: App<Lang>) -> App<Lang> {
     app.api(hermet::Api::get("/checks/api", api))
-        .webhook(Webhook::at("/checks/webhook", Verify::stripe(SECRET), webhook))
-        .websocket(hermet::websocket_route!(ECHO, "/checks/rooms/{room}/ws", choose).opened(opened).message(message).closed(closed).from_handler(from_handler))
+        .webhook(Webhook::at(
+            "/checks/webhook",
+            Verify::stripe(SECRET),
+            webhook,
+        ))
+        .websocket(
+            hermet::websocket_route!(ECHO, "/checks/rooms/{room}/ws", choose)
+                .opened(opened)
+                .message(message)
+                .closed(closed)
+                .from_handler(from_handler),
+        )
 }
 
 #[derive(Serialize)]
@@ -34,7 +45,10 @@ pub struct Answer {
 }
 
 async fn api(ctx: context::ApiGet) -> std::result::Result<Answer, Reject> {
-    Ok(Answer { route: "api", q: ctx.query().get("q").map(str::to_string) })
+    Ok(Answer {
+        route: "api",
+        q: ctx.query().get("q").map(str::to_string),
+    })
 }
 
 #[derive(Deserialize)]
@@ -55,11 +69,19 @@ async fn choose(ctx: context::WebSocket) -> std::result::Result<Room, Reject> {
 }
 
 async fn opened(_ctx: context::Room<Line>, connection: Connection<Line>) -> Result<()> {
-    connection.reply(&Line::Hello { room: "echo".to_string() }).await?;
+    connection
+        .reply(&Line::Hello {
+            room: "echo".to_string(),
+        })
+        .await?;
     Ok(())
 }
 
-async fn message(_ctx: context::Room<Line>, connection: Connection<Line>, text: String) -> Result<()> {
+async fn message(
+    _ctx: context::Room<Line>,
+    connection: Connection<Line>,
+    text: String,
+) -> Result<()> {
     connection.reply(&Line::Heard { text }).await?;
     Ok(())
 }

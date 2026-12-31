@@ -24,9 +24,15 @@ impl Search {
         Self {
             search: lang.pick("Search the guide", "章のタイトルを検索"),
             close: lang.pick("Close", "閉じる"),
-            none: lang.pick("No pages match \"{query}\".", "「{query}」に一致する章はありません。"),
+            none: lang.pick(
+                "No pages match \"{query}\".",
+                "「{query}」に一致する章はありません。",
+            ),
             found_one: lang.pick("1 result for \"{query}\".", "「{query}」の検索結果: 1件"),
-            found: lang.pick("{n} results for \"{query}\".", "「{query}」の検索結果: {n}件"),
+            found: lang.pick(
+                "{n} results for \"{query}\".",
+                "「{query}」の検索結果: {n}件",
+            ),
         }
     }
 }

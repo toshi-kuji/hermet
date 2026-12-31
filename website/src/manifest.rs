@@ -46,12 +46,18 @@ impl Lang {
     /// The URL a page in this language links to for `path` (written without a language): the page in this language where
     /// there is one, else the English page.
     pub fn link(self, path: &str) -> Url {
-        if TRANSLATED.contains(&path) { self.at(path) } else { Lang::En.at(path) }
+        if TRANSLATED.contains(&path) {
+            self.at(path)
+        } else {
+            Lang::En.at(path)
+        }
     }
 
     /// The URL of the page at `path` in the other language, if it is written in both.
     pub fn other(self, path: &str) -> Option<Url> {
-        TRANSLATED.contains(&path).then(|| self.pick(Lang::Ja, Lang::En).at(path))
+        TRANSLATED
+            .contains(&path)
+            .then(|| self.pick(Lang::Ja, Lang::En).at(path))
     }
 }
 
@@ -68,11 +74,16 @@ pub fn app() -> App<Lang> {
         .page(Page::at("/", pages::home::load).prerender())
         .page(Page::at("/guide", pages::guide::index).prerender())
         // The list has each chapter in each language
-        .page(Page::at("/guide/{chapter}", pages::guide::chapter).prerender_each(pages::guide::chapter_paths))
+        .page(
+            Page::at("/guide/{chapter}", pages::guide::chapter)
+                .prerender_each(pages::guide::chapter_paths),
+        )
         .page(Page::at("/faq", pages::faq::load).prerender())
         .page(Page::at("/security", pages::security::load).prerender())
         .markdown(
-            hermet::markdown!(".hermet/book").at("/book/").require_all_languages(),
+            hermet::markdown!(".hermet/book")
+                .at("/book/")
+                .require_all_languages(),
             pages::book::page,
         )
 }

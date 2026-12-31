@@ -18,38 +18,217 @@ impl Rng {
 }
 
 const FRAGMENTS: &[&str] = &[
-    "<p>", "</p>", "<div>", "</div>", "<span>", "</span>", "<em>", "</em>", "<strong>", "</strong>", "<b>", "</b>", "<i>", "</i>",
-    "<code>", "</code>", "<pre>", "</pre>", "<blockquote>", "</blockquote>", "<section>", "</section>", "<h2>", "</h2>",
-    "<ul>", "</ul>", "<ol>", "</ol>", "<li>", "</li>", "<dl>", "</dl>", "<dt>", "</dt>", "<dd>", "</dd>",
-    "<table>", "</table>", "<tbody>", "</tbody>", "<thead>", "</thead>", "<tr>", "</tr>", "<td>", "</td>", "<th>", "</th>", "<caption>", "</caption>",
-    "<ruby>", "</ruby>", "<rt>", "</rt>", "<figure>", "</figure>", "<figcaption>", "</figcaption>", "<br>", "<hr>",
-    "<a href=\"/law/x/1\">", "<a href=\"https://example.com/a?b=1#c\">", "<a href=\"#c-a1\">", "</a>",
-    "<a href=\"javascript:alert(1)\">", "<a href=\"java&#115;cript:x\">", "<a href=\"//evil.example/\">", "<a href=\"/a b\">", "<a href=\"/x&amp;y\">", "<a href=\"/x?a=1&b=2\">", "<a href=\"/x?a&not=1\">", "<a href=\"/&#47;evil.example\">", "<a href=\"&amp;//evil.example\">",
-    "<a href=\" /x\">", "<a href=\"/\tx\">", "<a href=\"https://ex ample.com/\">", "<a href=\"/x\\y\">",
-    "<p id=\"c-x1\">", "<p id=\"main\">", "<p class=\"a b\">", "<p class=\"a  b\">", "<p title=\"&amp;&lt;\">", "<p title=\"&quot;\">", "<p title=\"&#34;\">", "<p lang=\"ja\">",
-    "<td colspan=\"2\">", "<th scope=\"row\">", "<th scope=\"colgroup\">", "<th scope=\"rowgroup\">", "<th scope=\"auto\">", "<td scope=\"col\">",
-    "<td headers=\"c-h1 c-h2\">", "<th headers=\"c-h1\">", "<td headers=\"h1\">", "<td headers=\"\">", "<td headers=\"c-h1  c-h2\">", "<td headers=\"c-h1\tc-h2\">", "<p headers=\"c-h1\">",
-    "<ol start=\"3\">", "<time datetime=\"2026-01-01\">", "</time>",
+    "<p>",
+    "</p>",
+    "<div>",
+    "</div>",
+    "<span>",
+    "</span>",
+    "<em>",
+    "</em>",
+    "<strong>",
+    "</strong>",
+    "<b>",
+    "</b>",
+    "<i>",
+    "</i>",
+    "<code>",
+    "</code>",
+    "<pre>",
+    "</pre>",
+    "<blockquote>",
+    "</blockquote>",
+    "<section>",
+    "</section>",
+    "<h2>",
+    "</h2>",
+    "<ul>",
+    "</ul>",
+    "<ol>",
+    "</ol>",
+    "<li>",
+    "</li>",
+    "<dl>",
+    "</dl>",
+    "<dt>",
+    "</dt>",
+    "<dd>",
+    "</dd>",
+    "<table>",
+    "</table>",
+    "<tbody>",
+    "</tbody>",
+    "<thead>",
+    "</thead>",
+    "<tr>",
+    "</tr>",
+    "<td>",
+    "</td>",
+    "<th>",
+    "</th>",
+    "<caption>",
+    "</caption>",
+    "<ruby>",
+    "</ruby>",
+    "<rt>",
+    "</rt>",
+    "<figure>",
+    "</figure>",
+    "<figcaption>",
+    "</figcaption>",
+    "<br>",
+    "<hr>",
+    "<a href=\"/law/x/1\">",
+    "<a href=\"https://example.com/a?b=1#c\">",
+    "<a href=\"#c-a1\">",
+    "</a>",
+    "<a href=\"javascript:alert(1)\">",
+    "<a href=\"java&#115;cript:x\">",
+    "<a href=\"//evil.example/\">",
+    "<a href=\"/a b\">",
+    "<a href=\"/x&amp;y\">",
+    "<a href=\"/x?a=1&b=2\">",
+    "<a href=\"/x?a&not=1\">",
+    "<a href=\"/&#47;evil.example\">",
+    "<a href=\"&amp;//evil.example\">",
+    "<a href=\" /x\">",
+    "<a href=\"/\tx\">",
+    "<a href=\"https://ex ample.com/\">",
+    "<a href=\"/x\\y\">",
+    "<p id=\"c-x1\">",
+    "<p id=\"main\">",
+    "<p class=\"a b\">",
+    "<p class=\"a  b\">",
+    "<p title=\"&amp;&lt;\">",
+    "<p title=\"&quot;\">",
+    "<p title=\"&#34;\">",
+    "<p lang=\"ja\">",
+    "<td colspan=\"2\">",
+    "<th scope=\"row\">",
+    "<th scope=\"colgroup\">",
+    "<th scope=\"rowgroup\">",
+    "<th scope=\"auto\">",
+    "<td scope=\"col\">",
+    "<td headers=\"c-h1 c-h2\">",
+    "<th headers=\"c-h1\">",
+    "<td headers=\"h1\">",
+    "<td headers=\"\">",
+    "<td headers=\"c-h1  c-h2\">",
+    "<td headers=\"c-h1\tc-h2\">",
+    "<p headers=\"c-h1\">",
+    "<ol start=\"3\">",
+    "<time datetime=\"2026-01-01\">",
+    "</time>",
     // Issue #128: ids in another script and with : . _, aria-label, <img>
-    "<p id=\"c-見出し\">", "<p id=\"c-fn:1\">", "<p id=\"c-A_b.c\">", "<p id=\"見出し\">", "<p id=\"c-a b\">", "<p id=\"c-a&amp;b\">", "<p id=\"c-%41\">",
+    "<p id=\"c-見出し\">",
+    "<p id=\"c-fn:1\">",
+    "<p id=\"c-A_b.c\">",
+    "<p id=\"見出し\">",
+    "<p id=\"c-a b\">",
+    "<p id=\"c-a&amp;b\">",
+    "<p id=\"c-%41\">",
     // Issue #217: what an id refuses is listed (direction characters, a backtick, a control character, % and :~:), and the rest passes
-    "<p id=\"c-☎\u{fe0f}\">", "<p id=\"c-か\u{3099}\">", "<p id=\"c-हिन्दी\">", "<p id=\"c-a\u{202e}b\">", "<p id=\"c-a`b\">", "<p id=\"c-a\u{1}b\">", "<p id=\"c-a:~:b\">", "<p id=\"c-\">",
-    "<a href=\"#c-☎\u{fe0f}\">", "<a href=\"#c-a:~:b\">", "<a href=\"#c-a%41\">", "<a href=\"#c-a\u{200f}b\">",
-    "<a href=\"#c-見出し\">", "<a href=\"#c-fn:1\">", "<a href=\"#見出し\">", "<a href=\"#c-a b\">", "<a href=\"/記事\">", "<a href=\"#c-a?b\">", "<a href=\"#c-a/b\">",
-    "<section aria-label=\"Footnotes\">", "<p aria-label=\"注 &amp; 記\">",
-    "<p aria-hidden=\"true\">", "<span aria-hidden=\"false\">", "<p aria-hidden=\"yes\">", "<p aria-hidden=\"TRUE\">", "<p aria-hidden=\"\">",
-    "<div role=\"region\" aria-label=\"Table\" tabindex=\"0\">", "<pre tabindex=\"0\">", "<div tabindex=\"-1\">", "<p tabindex=\"0\">", "<p role=\"region\">", "<div tabindex=\"1\">", "<div tabindex=\"\">",
-    "<section aria-labelledby=\"c-sec-1 c-sec-2\">", "<section aria-labelledby=\"sec-1\">", "<section aria-labelledby=\"c-sec-1  c-sec-2\">",
-    "<p aria-describedby=\"c-fn:1\">", "<p aria-describedby=\"\">", "<p aria-describedby=\"c-fn:1\tc-fn:2\">", "<p aria-describedby=\"c-a:~:b\">",
+    "<p id=\"c-☎\u{fe0f}\">",
+    "<p id=\"c-か\u{3099}\">",
+    "<p id=\"c-हिन्दी\">",
+    "<p id=\"c-a\u{202e}b\">",
+    "<p id=\"c-a`b\">",
+    "<p id=\"c-a\u{1}b\">",
+    "<p id=\"c-a:~:b\">",
+    "<p id=\"c-\">",
+    "<a href=\"#c-☎\u{fe0f}\">",
+    "<a href=\"#c-a:~:b\">",
+    "<a href=\"#c-a%41\">",
+    "<a href=\"#c-a\u{200f}b\">",
+    "<a href=\"#c-見出し\">",
+    "<a href=\"#c-fn:1\">",
+    "<a href=\"#見出し\">",
+    "<a href=\"#c-a b\">",
+    "<a href=\"/記事\">",
+    "<a href=\"#c-a?b\">",
+    "<a href=\"#c-a/b\">",
+    "<section aria-label=\"Footnotes\">",
+    "<p aria-label=\"注 &amp; 記\">",
+    "<p aria-hidden=\"true\">",
+    "<span aria-hidden=\"false\">",
+    "<p aria-hidden=\"yes\">",
+    "<p aria-hidden=\"TRUE\">",
+    "<p aria-hidden=\"\">",
+    "<div role=\"region\" aria-label=\"Table\" tabindex=\"0\">",
+    "<pre tabindex=\"0\">",
+    "<div tabindex=\"-1\">",
+    "<p tabindex=\"0\">",
+    "<p role=\"region\">",
+    "<div tabindex=\"1\">",
+    "<div tabindex=\"\">",
+    "<section aria-labelledby=\"c-sec-1 c-sec-2\">",
+    "<section aria-labelledby=\"sec-1\">",
+    "<section aria-labelledby=\"c-sec-1  c-sec-2\">",
+    "<p aria-describedby=\"c-fn:1\">",
+    "<p aria-describedby=\"\">",
+    "<p aria-describedby=\"c-fn:1\tc-fn:2\">",
+    "<p aria-describedby=\"c-a:~:b\">",
     "<p role=\"note\">",
-    "<a href=\"#c-fn:1\" role=\"doc-noteref\">", "<div role=\"doc-endnotes\">", "<a href=\"#c-fnref:1\" role=\"doc-backlink\">", "<p role=\"button\">", "<p role=\"doc-noteref x\">", "<p role=\"\">",
-    "<section role=\"doc-endnotes\">", "<p role=\"doc-noteref\">", "<a role=\"doc-noteref\">", "<a href=\"#c-fn:1\" role=\"doc-endnotes\">", "<div role=\"doc-backlink\">",
-    "<img src=\"/img/a.png\" alt=\"図\">", "<img src=\"/img/a.png\" alt=\"\" width=\"10\" height=\"20\">", "<img src=\"/a.png\">", "<img alt=\"x\">",
-    "<img src=\"https://example.com/a.png\" alt=\"x\">", "<img src=\"//evil.example/a.png\" alt=\"x\">", "<img src=\"a.png\" alt=\"x\">", "<img src=\"/a.png\" alt=\"x\" onerror=\"x\">",
-    "<img src=\"/a.png\" alt=\"x\" srcset=\"/b.png 2x\">", "<img src=\"/a.png\" alt=\"x\"/>", "</img>",
-    "<p onclick=\"x\">", "<p style=\"x\">", "<p data-island=\"h\">", "<img src=\"/x\">", "<svg>", "</svg>", "<math>", "<script>", "</script>",
-    "<template>", "<!-- c -->", "<!x>", "<?x?>", "<P>", "</P>", "<p >", "<p title='x'>", "<p title=x>", "<br/>", "</p x>",
-    "text", " ", "\n", "日本語", "第一条", "&amp;", "&lt;", "&gt;", "&nbsp;", "&copy;", "&#60;", "&", "<", ">", "\"", "'", "</", "<1",
+    "<a href=\"#c-fn:1\" role=\"doc-noteref\">",
+    "<div role=\"doc-endnotes\">",
+    "<a href=\"#c-fnref:1\" role=\"doc-backlink\">",
+    "<p role=\"button\">",
+    "<p role=\"doc-noteref x\">",
+    "<p role=\"\">",
+    "<section role=\"doc-endnotes\">",
+    "<p role=\"doc-noteref\">",
+    "<a role=\"doc-noteref\">",
+    "<a href=\"#c-fn:1\" role=\"doc-endnotes\">",
+    "<div role=\"doc-backlink\">",
+    "<img src=\"/img/a.png\" alt=\"図\">",
+    "<img src=\"/img/a.png\" alt=\"\" width=\"10\" height=\"20\">",
+    "<img src=\"/a.png\">",
+    "<img alt=\"x\">",
+    "<img src=\"https://example.com/a.png\" alt=\"x\">",
+    "<img src=\"//evil.example/a.png\" alt=\"x\">",
+    "<img src=\"a.png\" alt=\"x\">",
+    "<img src=\"/a.png\" alt=\"x\" onerror=\"x\">",
+    "<img src=\"/a.png\" alt=\"x\" srcset=\"/b.png 2x\">",
+    "<img src=\"/a.png\" alt=\"x\"/>",
+    "</img>",
+    "<p onclick=\"x\">",
+    "<p style=\"x\">",
+    "<p data-island=\"h\">",
+    "<img src=\"/x\">",
+    "<svg>",
+    "</svg>",
+    "<math>",
+    "<script>",
+    "</script>",
+    "<template>",
+    "<!-- c -->",
+    "<!x>",
+    "<?x?>",
+    "<P>",
+    "</P>",
+    "<p >",
+    "<p title='x'>",
+    "<p title=x>",
+    "<br/>",
+    "</p x>",
+    "text",
+    " ",
+    "\n",
+    "日本語",
+    "第一条",
+    "&amp;",
+    "&lt;",
+    "&gt;",
+    "&nbsp;",
+    "&copy;",
+    "&#60;",
+    "&",
+    "<",
+    ">",
+    "\"",
+    "'",
+    "</",
+    "<1",
 ];
 
 fn json_str(s: &str) -> String {
@@ -88,14 +267,20 @@ fn gen_flow(rng: &mut Rng, depth: u32, out: &mut String) {
                 out.push_str(&format!("<{t}{}>", attrs(rng, t)));
                 for _ in 0..1 + rng.next() % 3 {
                     out.push_str("<li>");
-                    if rng.next() % 2 == 0 { gen_phrasing(rng, depth + 1, out) } else { gen_flow(rng, depth + 1, out) }
+                    if rng.next() % 2 == 0 {
+                        gen_phrasing(rng, depth + 1, out)
+                    } else {
+                        gen_flow(rng, depth + 1, out)
+                    }
                     out.push_str("</li>");
                 }
                 out.push_str(&format!("</{t}>"));
             }
             4 => {
                 out.push_str("<table>");
-                if rng.next() % 2 == 0 { out.push_str("<caption>表</caption>"); }
+                if rng.next() % 2 == 0 {
+                    out.push_str("<caption>表</caption>");
+                }
                 let sec = ["thead", "tbody", "tfoot"][(rng.next() % 3) as usize];
                 out.push_str(&format!("<{sec}>"));
                 for _ in 0..1 + rng.next() % 2 {
@@ -103,7 +288,11 @@ fn gen_flow(rng: &mut Rng, depth: u32, out: &mut String) {
                     for _ in 0..1 + rng.next() % 3 {
                         let c = if rng.next() % 3 == 0 { "th" } else { "td" };
                         out.push_str(&format!("<{c}{}>", attrs(rng, c)));
-                        if rng.next() % 2 == 0 { gen_phrasing(rng, depth + 1, out) } else { gen_flow(rng, depth + 1, out) }
+                        if rng.next() % 2 == 0 {
+                            gen_phrasing(rng, depth + 1, out)
+                        } else {
+                            gen_flow(rng, depth + 1, out)
+                        }
                         out.push_str(&format!("</{c}>"));
                     }
                     out.push_str("</tr>");
@@ -138,7 +327,20 @@ fn gen_phrasing_block(rng: &mut Rng, depth: u32, out: &mut String, t: &str) {
     out.push_str(&format!("</{t}>"));
 }
 
-const TEXTS: &[&str] = &["第一条　この法律は、", "text", " ", "&amp;", "&lt;b&gt;", "&quot;x&quot;", "&#34;x&#34;", "&nbsp;", "a > b", "日本語", "\n", "'"];
+const TEXTS: &[&str] = &[
+    "第一条　この法律は、",
+    "text",
+    " ",
+    "&amp;",
+    "&lt;b&gt;",
+    "&quot;x&quot;",
+    "&#34;x&#34;",
+    "&nbsp;",
+    "a > b",
+    "日本語",
+    "\n",
+    "'",
+];
 const HREFS: &[&str] = &[
     "/law/minpo/1",
     "https://elaws.e-gov.go.jp/document?lawid=1",
@@ -169,8 +371,20 @@ const HREFS: &[&str] = &[
 /// And headings as people write them (Issue #217): an emoji with its variation selector, an emoji sequence joined
 /// with U+200D, a combining voiced sound mark, Devanagari with a virama, a combining accent, other punctuation.
 const IDS: &[&str] = &[
-    "見出し-2", "fn:1", "fnref:1", "Section_2.1", "1721-ストレージが2種類あった理由", "제목", "заголовок", "عنوان",
-    "お問い合わせ-☎\u{fe0f}", "家族-👨\u{200d}👩\u{200d}👧", "か\u{3099}いと\u{3099}", "हिन्दी-शीर्षक", "cafe\u{301}", "1.2(a)/b?c=d",
+    "見出し-2",
+    "fn:1",
+    "fnref:1",
+    "Section_2.1",
+    "1721-ストレージが2種類あった理由",
+    "제목",
+    "заголовок",
+    "عنوان",
+    "お問い合わせ-☎\u{fe0f}",
+    "家族-👨\u{200d}👩\u{200d}👧",
+    "か\u{3099}いと\u{3099}",
+    "हिन्दी-शीर्षक",
+    "cafe\u{301}",
+    "1.2(a)/b?c=d",
 ];
 
 fn gen_phrasing(rng: &mut Rng, depth: u32, out: &mut String) {
@@ -200,16 +414,25 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
     let mut a = String::new();
     match rng.next() % 8 {
         0 => a.push_str(&format!(" id=\"c-x{}\"", rng.next() % 100)),
-        1 => a.push_str(&format!(" id=\"c-{}\"", IDS[(rng.next() % IDS.len() as u64) as usize])),
+        1 => a.push_str(&format!(
+            " id=\"c-{}\"",
+            IDS[(rng.next() % IDS.len() as u64) as usize]
+        )),
         _ => {}
     }
     if tag == "div" && rng.next() % 4 == 0 {
-        let role = if rng.next() % 2 == 0 { "doc-endnotes" } else { "region" };
+        let role = if rng.next() % 2 == 0 {
+            "doc-endnotes"
+        } else {
+            "region"
+        };
         a.push_str(&format!(" role=\"{role}\""));
     } else if tag == "section" && rng.next() % 4 == 0 {
         a.push_str(" role=\"doc-endnotes\"");
     }
-    if rng.next() % 8 == 0 { a.push_str(" aria-label=\"脚注 &amp; Footnotes\""); }
+    if rng.next() % 8 == 0 {
+        a.push_str(" aria-label=\"脚注 &amp; Footnotes\"");
+    }
     if rng.next() % 8 == 0 {
         let id1 = IDS[(rng.next() % IDS.len() as u64) as usize];
         if rng.next() % 2 == 0 {
@@ -230,9 +453,15 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
     if (tag == "div" || tag == "pre") && rng.next() % 4 == 0 {
         a.push_str(" tabindex=\"0\"");
     }
-    if rng.next() % 4 == 0 { a.push_str(" class=\"note small\""); }
-    if rng.next() % 6 == 0 { a.push_str(" title=\"&amp; &quot;注&quot;\""); }
-    if (tag == "td" || tag == "th") && rng.next() % 3 == 0 { a.push_str(" colspan=\"2\""); }
+    if rng.next() % 4 == 0 {
+        a.push_str(" class=\"note small\"");
+    }
+    if rng.next() % 6 == 0 {
+        a.push_str(" title=\"&amp; &quot;注&quot;\"");
+    }
+    if (tag == "td" || tag == "th") && rng.next() % 3 == 0 {
+        a.push_str(" colspan=\"2\"");
+    }
     if tag == "th" && rng.next() % 3 == 0 {
         let scope = ["row", "col", "rowgroup", "colgroup"][(rng.next() % 4) as usize];
         a.push_str(&format!(" scope=\"{scope}\""));
@@ -245,7 +474,9 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
             a.push_str(&format!(" headers=\"c-{id1}\""));
         }
     }
-    if tag == "ol" && rng.next() % 3 == 0 { a.push_str(" start=\"3\""); }
+    if tag == "ol" && rng.next() % 3 == 0 {
+        a.push_str(" start=\"3\"");
+    }
     a
 }
 
@@ -267,7 +498,10 @@ fn mutate(rng: &mut Rng, html: &str) -> String {
 
 #[test]
 fn fuzz_trusted_html() {
-    let n: usize = std::env::var("HERMET_TRUSTED_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000);
+    let n: usize = std::env::var("HERMET_TRUSTED_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30_000);
     let out_path = std::env::var("HERMET_TRUSTED_OUT").ok();
     let mut out = String::new();
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
@@ -290,10 +524,16 @@ fn fuzz_trusted_html() {
         }
         let t = std::time::Instant::now();
         let result = check_trusted_html(&html);
-        assert!(t.elapsed().as_millis() < 100, "check took too long: {html:?}");
+        assert!(
+            t.elapsed().as_millis() < 100,
+            "check took too long: {html:?}"
+        );
         let t_val = std::time::Instant::now();
         let validated = validate_trusted_html(&html);
-        assert!(t_val.elapsed().as_millis() < 100, "validate took too long: {html:?}");
+        assert!(
+            t_val.elapsed().as_millis() < 100,
+            "validate took too long: {html:?}"
+        );
         assert_eq!(
             validated.as_ref(),
             result.as_ref().map(|_| &()),
@@ -302,11 +542,18 @@ fn fuzz_trusted_html() {
         if let Ok(skeleton) = result {
             accepted += 1;
             let sk: Vec<String> = skeleton.iter().map(|s| json_str(s)).collect();
-            out.push_str(&format!("{{\"case\":{case},\"html\":{},\"skeleton\":[{}]}}\n", json_str(&html), sk.join(",")));
+            out.push_str(&format!(
+                "{{\"case\":{case},\"html\":{},\"skeleton\":[{}]}}\n",
+                json_str(&html),
+                sk.join(",")
+            ));
         }
     }
     eprintln!("trusted: {n} cases, accepted {accepted}");
-    assert!(accepted > 50, "too few inputs were accepted for this to be a meaningful test ({accepted})");
+    assert!(
+        accepted > 50,
+        "too few inputs were accepted for this to be a meaningful test ({accepted})"
+    );
     if let Some(path) = out_path {
         std::fs::write(path, out).expect("cannot write the output file");
     }

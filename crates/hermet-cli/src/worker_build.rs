@@ -17,9 +17,17 @@ const REPOSITORY: &str = "https://github.com/cloudflare/workers-rs";
 
 /// Where hermet keeps its own worker-build: the root cargo installs into, and the executable under it.
 fn place() -> Result<(PathBuf, PathBuf), String> {
-    let cache = crate::workerd::cache_folder().ok_or("no cache folder (HOME is not set). Set XDG_CACHE_HOME")?;
-    let root = cache.join("hermet").join("worker-build").join(WORKER_BUILD_REV);
-    let bin = root.join("bin").join(if cfg!(windows) { "worker-build.exe" } else { "worker-build" });
+    let cache = crate::workerd::cache_folder()
+        .ok_or("no cache folder (HOME is not set). Set XDG_CACHE_HOME")?;
+    let root = cache
+        .join("hermet")
+        .join("worker-build")
+        .join(WORKER_BUILD_REV);
+    let bin = root.join("bin").join(if cfg!(windows) {
+        "worker-build.exe"
+    } else {
+        "worker-build"
+    });
     Ok((root, bin))
 }
 
@@ -36,19 +44,35 @@ pub(crate) fn own(install: bool) -> Result<Option<PathBuf>, String> {
     println!("worker-build: installing the one Hermet is verified with (workers-rs {}) to {}. This happens once and takes a few minutes", &WORKER_BUILD_REV[..7], root.display());
     // Without Cloudflare credentials in its environment, like every build step
     let status = credentials::command("cargo")
-        .args(["install", "--git", REPOSITORY, "--rev", WORKER_BUILD_REV, "worker-build", "--locked", "--root"])
+        .args([
+            "install",
+            "--git",
+            REPOSITORY,
+            "--rev",
+            WORKER_BUILD_REV,
+            "worker-build",
+            "--locked",
+            "--root",
+        ])
         .arg(&root)
         .status()
         .map_err(|e| hermet_build::cargo_start_problem("install worker-build", &e))?;
     if !status.success() || !bin.is_file() {
-        return Err(format!("installing worker-build failed ({status}). By hand: {}", hermet_build::WORKER_BUILD_INSTALL));
+        return Err(format!(
+            "installing worker-build failed ({status}). By hand: {}",
+            hermet_build::WORKER_BUILD_INSTALL
+        ));
     }
     Ok(Some(bin))
 }
 
 /// The worker-build a build that says `program` runs, verified: (problems and warnings, the executable to run).
 /// `install`: whether hermet's own may be installed now (a command that builds), or only looked for (`check --deploy`).
-pub(crate) fn verified(program: &str, dir: &Path, install: bool) -> (Vec<Diagnostic>, Option<PathBuf>) {
+pub(crate) fn verified(
+    program: &str,
+    dir: &Path,
+    install: bool,
+) -> (Vec<Diagnostic>, Option<PathBuf>) {
     let found = hermet_build::verify_worker_build(program, dir);
     // A path in the build command is the site's own choice; and one on PATH that may be run is used
     let plain = Path::new(program).components().count() == 1;

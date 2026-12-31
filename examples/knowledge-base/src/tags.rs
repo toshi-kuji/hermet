@@ -14,7 +14,11 @@ pub const PAGE_MAX: u32 = 1000;
 /// A tag as it appears in a URL: lowercase letters, digits and `-`, up to 32 characters. Anything else is not a tag (404),
 /// so the tag can go into a `LIKE` pattern as it is.
 pub fn valid_tag(tag: &str) -> bool {
-    !tag.is_empty() && tag.len() <= 32 && tag.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    !tag.is_empty()
+        && tag.len() <= 32
+        && tag
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 /// The `tags` column of an article: valid tags joined by commas, nothing else (`cache,purge`). Both readers take it
@@ -59,12 +63,22 @@ pub struct View {
 
 impl View {
     /// The page as the Shared Renderer renders it: newest first, page 1
-    pub const DEFAULT: View = View { sort: Sort::Newest, page: 1 };
+    pub const DEFAULT: View = View {
+        sort: Sort::Newest,
+        page: 1,
+    };
 
     /// From the query's values. A value that is missing or not understood is the default (never an error: the page opens).
     pub fn from_query(sort: Option<&str>, page: Option<&str>) -> View {
-        let sort = if sort == Some("oldest") { Sort::Oldest } else { Sort::Newest };
-        let page = page.and_then(|p| p.parse::<u32>().ok()).filter(|p| (1..=PAGE_MAX).contains(p)).unwrap_or(1);
+        let sort = if sort == Some("oldest") {
+            Sort::Oldest
+        } else {
+            Sort::Newest
+        };
+        let page = page
+            .and_then(|p| p.parse::<u32>().ok())
+            .filter(|p| (1..=PAGE_MAX).contains(p))
+            .unwrap_or(1);
         View { sort, page }
     }
 
@@ -97,7 +111,16 @@ mod tests {
     #[test]
     fn a_tag_is_lowercase_letters_digits_and_hyphens() {
         assert!(valid_tag("cache") && valid_tag("d1") && valid_tag("get-api"));
-        for bad in ["", "Cache", "a b", "100%", "a_b", "タグ", "a/b", &"x".repeat(33)] {
+        for bad in [
+            "",
+            "Cache",
+            "a b",
+            "100%",
+            "a_b",
+            "タグ",
+            "a/b",
+            &"x".repeat(33),
+        ] {
             assert!(!valid_tag(bad), "{bad}");
         }
     }
@@ -106,27 +129,55 @@ mod tests {
     fn the_tags_column_is_written_in_one_form_and_read_literally() {
         assert_eq!(canonical("islands, cache,basics"), "islands,cache,basics");
         // Pieces that are not tags are left out, not repaired: inner spaces, capitals, empty pieces, repeats
-        assert_eq!(canonical(" cache ,\tpurge\n, get api, Cache, , cache"), "cache,purge");
+        assert_eq!(
+            canonical(" cache ,\tpurge\n, get api, Cache, , cache"),
+            "cache,purge"
+        );
         assert_eq!(canonical(""), "");
-        assert_eq!(of_column("cache,purge").collect::<Vec<_>>(), ["cache", "purge"]);
+        assert_eq!(
+            of_column("cache,purge").collect::<Vec<_>>(),
+            ["cache", "purge"]
+        );
         // Read literally: what canonical() would not have written is not a tag here either
-        assert_eq!(of_column("cache, purge,Cache,get api").collect::<Vec<_>>(), ["cache"]);
+        assert_eq!(
+            of_column("cache, purge,Cache,get api").collect::<Vec<_>>(),
+            ["cache"]
+        );
     }
 
     #[test]
     fn the_query_is_read_with_defaults_for_what_is_not_understood() {
         assert_eq!(View::from_query(None, None), View::DEFAULT);
-        assert_eq!(View::from_query(Some("oldest"), Some("2")), View { sort: Sort::Oldest, page: 2 });
+        assert_eq!(
+            View::from_query(Some("oldest"), Some("2")),
+            View {
+                sort: Sort::Oldest,
+                page: 2
+            }
+        );
         assert_eq!(View::from_query(Some("newest"), Some("1")), View::DEFAULT);
-        for (sort, page) in [(Some("OLDEST"), Some("0")), (Some("<script>"), Some("-1")), (Some(""), Some("two")), (None, Some("1001")), (None, Some("99999999999"))] {
-            assert_eq!(View::from_query(sort, page), View::DEFAULT, "{sort:?} {page:?}");
+        for (sort, page) in [
+            (Some("OLDEST"), Some("0")),
+            (Some("<script>"), Some("-1")),
+            (Some(""), Some("two")),
+            (None, Some("1001")),
+            (None, Some("99999999999")),
+        ] {
+            assert_eq!(
+                View::from_query(sort, page),
+                View::DEFAULT,
+                "{sort:?} {page:?}"
+            );
         }
         assert_eq!(View::from_query(None, Some("1000")).page, PAGE_MAX);
     }
 
     #[test]
     fn every_link_to_a_next_page_is_a_page_the_query_accepts() {
-        let at = |page| View { sort: Sort::Newest, page };
+        let at = |page| View {
+            sort: Sort::Newest,
+            page,
+        };
         assert!(at(1).links_next(true) && !at(1).links_next(false));
         assert!(at(PAGE_MAX - 1).links_next(true));
         // At the last page there is no Next, even with more articles: page PAGE_MAX + 1 is read as page 1
@@ -138,8 +189,32 @@ mod tests {
     #[test]
     fn links_leave_defaults_out_and_the_default_view_is_the_plain_path() {
         assert_eq!(View::DEFAULT.url("cache").as_str(), "/tags/cache");
-        assert_eq!(View { sort: Sort::Oldest, page: 1 }.url("cache").as_str(), "/tags/cache?sort=oldest");
-        assert_eq!(View { sort: Sort::Newest, page: 2 }.url("cache").as_str(), "/tags/cache?page=2");
-        assert_eq!(View { sort: Sort::Oldest, page: 3 }.url("get-api").as_str(), "/tags/get-api?sort=oldest&page=3");
+        assert_eq!(
+            View {
+                sort: Sort::Oldest,
+                page: 1
+            }
+            .url("cache")
+            .as_str(),
+            "/tags/cache?sort=oldest"
+        );
+        assert_eq!(
+            View {
+                sort: Sort::Newest,
+                page: 2
+            }
+            .url("cache")
+            .as_str(),
+            "/tags/cache?page=2"
+        );
+        assert_eq!(
+            View {
+                sort: Sort::Oldest,
+                page: 3
+            }
+            .url("get-api")
+            .as_str(),
+            "/tags/get-api?sort=oldest&page=3"
+        );
     }
 }

@@ -50,17 +50,17 @@ use std::{
 use hermet_build::{
     credentials,
     diag::json_string,
+    prerender,
     target::{self, AssetsUpload, Build, QueueConsumer, QueueConsumerSettings, Resolved},
-    prerender, Severity, PUBLIC_DIR,
+    Severity, PUBLIC_DIR,
 };
 
 use crate::{
     access,
     api::{Api, Authentication, Body, Credentials, Reply},
     assets, codes,
-    manifest_check,
     json::Json,
-    print_text,
+    manifest_check, print_text,
     record::{self, Facts, Record},
     routes,
     token::TokenInput,
@@ -68,7 +68,10 @@ use crate::{
 };
 
 /// Reads `--mode` (`default` if omitted; `--env` is another name for it) and `--dir`. The remaining arguments are returned as is.
-pub(crate) fn common<'a>(args: &'a [String], command: &str) -> Result<(Option<String>, PathBuf, Vec<&'a str>), String> {
+pub(crate) fn common<'a>(
+    args: &'a [String],
+    command: &str,
+) -> Result<(Option<String>, PathBuf, Vec<&'a str>), String> {
     let Options { env, dir, rest, .. } = options(args, command, false)?;
     Ok((env, dir, rest))
 }
@@ -81,7 +84,11 @@ pub(crate) struct Options<'a> {
 }
 
 /// Only the four commands that call the Cloudflare API accept token options.
-pub(crate) fn options<'a>(args: &'a [String], command: &str, remote: bool) -> Result<Options<'a>, String> {
+pub(crate) fn options<'a>(
+    args: &'a [String],
+    command: &str,
+    remote: bool,
+) -> Result<Options<'a>, String> {
     let (mut env, mut dir, mut rest, mut input) = (None, PathBuf::from("."), Vec::new(), None);
     let mut args = Args::new(args);
     while let Some(arg) = args.next() {
@@ -93,16 +100,28 @@ pub(crate) fn options<'a>(args: &'a [String], command: &str, remote: bool) -> Re
                 if input.is_some() {
                     return Err("use only one of --token-prompt or --token-helper, once".into());
                 }
-                input = Some(if arg == "--token-prompt" { TokenInput::Prompt } else { TokenInput::Helper(PathBuf::from(args.value(arg)?)) });
+                input = Some(if arg == "--token-prompt" {
+                    TokenInput::Prompt
+                } else {
+                    TokenInput::Helper(PathBuf::from(args.value(arg)?))
+                });
             }
             a if a.starts_with("--") => return Err(format!("{command}: unknown argument: {a}")),
             a => rest.push(a),
         }
     }
     if !dir.join("Cargo.toml").is_file() {
-        return Err(format!("no Cargo.toml in {}. Run this in the site folder or pass --dir", dir.display()));
+        return Err(format!(
+            "no Cargo.toml in {}. Run this in the site folder or pass --dir",
+            dir.display()
+        ));
     }
-    Ok(Options { env, dir, rest, input })
+    Ok(Options {
+        env,
+        dir,
+        rest,
+        input,
+    })
 }
 
 /// What the checks leave for the command to work with.
@@ -129,7 +148,11 @@ pub(crate) struct Words {
 
 impl Words {
     fn of(mode: &str, given: Option<&str>) -> Words {
-        Words { target: format!("mode {mode}"), flag: given.map(|m| format!(" --mode {m}")).unwrap_or_default(), account: crate::api::IN_CLOUDFLARE_RS }
+        Words {
+            target: format!("mode {mode}"),
+            flag: given.map(|m| format!(" --mode {m}")).unwrap_or_default(),
+            account: crate::api::IN_CLOUDFLARE_RS,
+        }
     }
 }
 
@@ -147,7 +170,13 @@ impl Words {
 ///
 /// `hermet_version`: also warn when the site builds with another version of Hermet than this command (the commands that
 /// check the site's code or build it; not `secret put` or `d1 migrate`).
-pub(crate) fn guard(dir: &Path, env: Option<&str>, will_build: bool, hermet_version: bool, stopped: &str) -> Result<Option<Checked>, String> {
+pub(crate) fn guard(
+    dir: &Path,
+    env: Option<&str>,
+    will_build: bool,
+    hermet_version: bool,
+    stopped: &str,
+) -> Result<Option<Checked>, String> {
     let files = target::diagnose_config_files(dir);
     if !files.is_empty() {
         print_text(&files);
@@ -168,7 +197,10 @@ pub(crate) fn guard(dir: &Path, env: Option<&str>, will_build: bool, hermet_vers
     } else {
         found.retain(|d| d.code != "deploy.build_command");
     }
-    let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
+    let errors = found
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
     print_text(&found);
     if errors > 0 {
         println!("Problems: {errors}. {stopped}");
@@ -187,7 +219,12 @@ pub(crate) fn guard(dir: &Path, env: Option<&str>, will_build: bool, hermet_vers
         return Ok(None);
     }
     let words = Words::of(&mode, env);
-    Ok(Some(Checked { me, worker_build, mode, words }))
+    Ok(Some(Checked {
+        me,
+        worker_build,
+        mode,
+        words,
+    }))
 }
 
 /// The target Worker name. Checked again before it goes into the API path (`/workers/scripts/<name>`)
@@ -229,7 +266,11 @@ pub(crate) fn connect(credentials: Credentials, me: &Resolved, words: &Words) ->
 /// It is set here, where the process is made, so that the test of this function sees it in the process it starts.
 fn build_process(argv: &[String], dir: &Path, mode: &str) -> Command {
     let mut command = credentials::command(&argv[0]);
-    command.args(&argv[1..]).current_dir(dir).env(hermet_build::MODE_ENV, mode).env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
+    command
+        .args(&argv[1..])
+        .current_dir(dir)
+        .env(hermet_build::MODE_ENV, mode)
+        .env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
     command.envs(hermet_build::tool_backtrace_off());
     command
 }
@@ -256,18 +297,36 @@ fn development_command(argv: Vec<String>) -> Vec<String> {
 /// Runs the site's build: worker-build, or static generation. `false` if it failed (the reason is printed, ending with `stopped`).
 /// `worker_build` is the executable the checks ([`guard`]) verified; `mode` is the mode being built.
 /// `development`: Hermet's own build command is run with `--dev` ([`builds_for_development`] says when; `hermet dev` only).
-fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str, development: bool, stopped: &str) -> Result<bool, String> {
+fn run_build(
+    dir: &Path,
+    me: &Resolved,
+    worker_build: Option<&Path>,
+    mode: &str,
+    development: bool,
+    stopped: &str,
+) -> Result<bool, String> {
     match target::build_command(&me.table)? {
         // Build: run worker-build and its arguments without a shell
         Build::WorkerBuild(argv) => {
-            let mut argv = if development { development_command(argv) } else { argv };
+            let mut argv = if development {
+                development_command(argv)
+            } else {
+                argv
+            };
             println!("Build: {}", argv.join(" "));
             // Run the same executable (absolute path) whose version and origin the checks (guard) looked at. Do not look it up again
             match worker_build {
                 Some(bin) => argv[0] = bin.to_string_lossy().into_owned(),
-                None => return Err("the worker-build executable was not determined (the checks did not run)".to_string()),
+                None => {
+                    return Err(
+                        "the worker-build executable was not determined (the checks did not run)"
+                            .to_string(),
+                    )
+                }
             }
-            let opts = prerender::Options { progress: &|line| println!("  {line}") };
+            let opts = prerender::Options {
+                progress: &|line| println!("  {line}"),
+            };
             let status = prerender::run_worker_build(dir, build_process(&argv, dir, mode), &opts)?;
             if !status.success() {
                 println!("Failed: build. {stopped}");
@@ -279,9 +338,15 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
             println!("Static generation");
             let progress = |line: &str| println!("  static generation: {line}");
             // Pass on the worker-build (the one the site's generation settings point to) whose version and origin the checks (guard) looked at
-            let opts = prerender::Options { progress: &progress };
+            let opts = prerender::Options {
+                progress: &progress,
+            };
             // Generation works from the resolved environment the checks ran on and starts the build and the rendering with its mode
-            let generate = if development { prerender::generate_development } else { prerender::generate_resolved };
+            let generate = if development {
+                prerender::generate_development
+            } else {
+                prerender::generate_resolved
+            };
             let result = generate(dir, &opts, worker_build, me);
             if let Err(failures) = result {
                 println!("Failed: static generation. The new HTML and _headers were not applied. {stopped}");
@@ -309,7 +374,9 @@ struct Artifacts {
 impl Artifacts {
     /// The build record of these artifacts, for the mode `mode`.
     fn record(&self, mode: &str, me: &Resolved) -> Record {
-        let public = self.public.as_ref().map(|(entries, headers, redirects)| (entries.as_slice(), headers.as_deref(), redirects.as_deref()));
+        let public = self.public.as_ref().map(|(entries, headers, redirects)| {
+            (entries.as_slice(), headers.as_deref(), redirects.as_deref())
+        });
         Record::of(mode, me, &self.modules, public)
     }
 }
@@ -318,21 +385,35 @@ impl Artifacts {
 /// ending with `stopped`). Every command that builds, runs or sends a Worker comes through here, before a build record is
 /// written and before anything is uploaded. Nothing is written, except that after a build whose Worker names a file that
 /// is not there, the next build is told to write the public files again.
-fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result<Option<Artifacts>, String> {
+fn artifacts(
+    dir: &Path,
+    me: &Resolved,
+    no_build: bool,
+    stopped: &str,
+) -> Result<Option<Artifacts>, String> {
     // Public files: with [assets], check the whole public directory and build the list to send
     let public_dir = dir.join(PUBLIC_DIR);
     let public = if me.has_assets() {
         let problems = prerender::diagnose_public(&public_dir);
         if !problems.is_empty() {
             for d in &problems {
-                println!("error [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
+                println!(
+                    "error [{}] {}/{}: {}",
+                    d.code, PUBLIC_DIR, d.file, d.message
+                );
             }
-            println!("Failed: public-directory check ({} problems). {stopped}", problems.len());
+            println!(
+                "Failed: public-directory check ({} problems). {stopped}",
+                problems.len()
+            );
             return Ok(None);
         }
         // Links to an id the linked page does not have: said, and nothing is stopped
         for d in prerender::diagnose_fragments(&public_dir) {
-            println!("warning [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
+            println!(
+                "warning [{}] {}/{}: {}",
+                d.code, PUBLIC_DIR, d.file, d.message
+            );
         }
         let entries = match assets::manifest(&public_dir) {
             Ok(e) => e,
@@ -374,13 +455,21 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
             return Ok(None);
         }
     };
-    let main_module = main.file_name().and_then(|n| n.to_str()).ok_or("cannot read the name of main")?.to_string();
+    let main_module = main
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("cannot read the name of main")?
+        .to_string();
     // The JS and CSS files the Worker was built with, read from its Wasm, against the public directory: a page would name
     // a file that is not there, and the browser would get a 404 (Issue #495)
     let mut missing = Vec::new();
     for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
         match target::public_files_in_wasm(&module.bytes) {
-            Ok(files) => missing.extend(files.into_iter().filter(|url| !public.iter().any(|(entries, _, _)| entries.iter().any(|e| e.path == *url)))),
+            Ok(files) => missing.extend(files.into_iter().filter(|url| {
+                !public
+                    .iter()
+                    .any(|(entries, _, _)| entries.iter().any(|e| e.path == *url))
+            })),
             Err(why) => {
                 println!("Failed: {why} ({name}). {stopped}");
                 return Ok(None);
@@ -395,7 +484,8 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
         if no_build {
             println!("  build again with hermet build");
         } else {
-            hermet_build::request_rebuild(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
+            hermet_build::request_rebuild(dir)
+                .map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
             println!("  run the command again: the next build writes the public files again");
         }
         return Ok(None);
@@ -403,11 +493,17 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
     // The Durable Object classes the mode declares against what the built Worker exports: Cloudflare refuses the upload
     // when they disagree, and a class declared deleted loses its data. Read only when the mode declares a class
     if !me.durable_object_classes().is_empty() {
-        let text = modules.get(&main_module).map(|m| String::from_utf8_lossy(&m.bytes).into_owned()).unwrap_or_default();
+        let text = modules
+            .get(&main_module)
+            .map(|m| String::from_utf8_lossy(&m.bytes).into_owned())
+            .unwrap_or_default();
         let problems = target::durable_object_export_problems(me, &text);
         if !problems.is_empty() {
             for problem in &problems {
-                println!("error [build.durable_object_export] {}: {problem}", hermet_build::CONFIG_RS);
+                println!(
+                    "error [build.durable_object_export] {}: {problem}",
+                    hermet_build::CONFIG_RS
+                );
             }
             println!("Failed: the Durable Object classes of {} and the built Worker do not agree ({} problems). {stopped}", me.label(), problems.len());
             return Ok(None);
@@ -428,7 +524,10 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
     let problems = target::websocket_route_problems(me, &routes);
     if !problems.is_empty() {
         for problem in &problems {
-            println!("error [build.websocket_route] {}: {problem}", hermet_build::CONFIG_RS);
+            println!(
+                "error [build.websocket_route] {}: {problem}",
+                hermet_build::CONFIG_RS
+            );
         }
         println!("Failed: the WebSocket routes of the site's code and {} do not agree ({} problems). {stopped}", me.label(), problems.len());
         return Ok(None);
@@ -436,7 +535,11 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
     if let Some(note) = target::websocket_routes_stopped(me, &routes) {
         println!("{note}");
     }
-    Ok(Some(Artifacts { public, modules, main_module }))
+    Ok(Some(Artifacts {
+        public,
+        modules,
+        main_module,
+    }))
 }
 
 /// Whether a built Worker has a handler of incoming email ([`target::receives_email_in_wasm`]).
@@ -454,11 +557,18 @@ pub(crate) fn receives_email(modules: &BTreeMap<String, Module>) -> Result<bool,
 /// not say). Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
 /// out: a record says that the build was checked. A watched rebuild can reuse the check of an identical live build.
-fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<Option<(bool, Option<manifest_check::Paths>)>, String> {
+fn manifest_checked(
+    dir: &Path,
+    me: &Resolved,
+    built: &Artifacts,
+    stopped: &str,
+) -> Result<Option<(bool, Option<manifest_check::Paths>)>, String> {
     let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
     match manifest_check::check(dir, &site) {
         manifest_check::Outcome::Passed { sessions, paths } => {
-            println!("Manifest: complete (the built Worker was started once in workerd and built it)");
+            println!(
+                "Manifest: complete (the built Worker was started once in workerd and built it)"
+            );
             Ok(Some((sessions, paths)))
         }
         manifest_check::Outcome::Unsupported => {
@@ -481,7 +591,12 @@ fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str)
 /// Whether a site whose Worker has sessions names the hosts of its routes ([`routes::sessions_not_agreed`]). If not, the
 /// problem is printed, ending with `stopped`.
 fn sessions_agreed(me: &Resolved, sessions: bool, stopped: &str) -> bool {
-    let Some(problem) = routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts).filter(|_| sessions) else { return true };
+    let Some(problem) =
+        routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts)
+            .filter(|_| sessions)
+    else {
+        return true;
+    };
     print_text(&[problem]);
     println!("Problems: 1. {stopped}");
     false
@@ -489,7 +604,13 @@ fn sessions_agreed(me: &Resolved, sessions: bool, stopped: &str) -> bool {
 
 /// Whether requests reach everything the Worker answers ([`routes::unreachable`]), and the pages under the mode's routes
 /// have their files under a route too ([`routes::missing_files`]). If not, the problems are printed, ending with `stopped`.
-fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, paths: Option<&manifest_check::Paths>, stopped: &str) -> Result<bool, String> {
+fn routes_checked(
+    dir: &Path,
+    me: &Resolved,
+    built: &Artifacts,
+    paths: Option<&manifest_check::Paths>,
+    stopped: &str,
+) -> Result<bool, String> {
     let declared = me.routes();
     if declared.is_empty() {
         return Ok(true);
@@ -497,23 +618,42 @@ fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, paths: Option<&m
     // "Nothing" and "does not say" are told apart: without the lists, a path that no route covers would go unseen
     let Some(paths) = paths else {
         println!("Failed: the built Worker does not say which paths it answers, so whether its routes cover them is not known: the site builds with a version of the hermet crate older than this hermet. {stopped}");
-        println!("  build the site with the hermet crate of this hermet ({})", env!("CARGO_PKG_VERSION"));
+        println!(
+            "  build the site with the hermet crate of this hermet ({})",
+            env!("CARGO_PKG_VERSION")
+        );
         return Ok(false);
     };
-    let files: Vec<String> = built.public.iter().flat_map(|(entries, _, _)| entries.iter().map(|e| e.path.clone())).collect();
+    let files: Vec<String> = built
+        .public
+        .iter()
+        .flat_map(|(entries, _, _)| entries.iter().map(|e| e.path.clone()))
+        .collect();
     let mut generated = Vec::new();
     for file in files.iter().filter(|file| file.ends_with(".html")) {
         let path = dir.join(PUBLIC_DIR).join(&file[1..]);
-        let html = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let html = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         // /docs/index.html is served at /docs/, and /about.html at /about
-        let url = file.strip_suffix("index.html").filter(|url| url.ends_with('/')).unwrap_or_else(|| file.trim_end_matches(".html"));
+        let url = file
+            .strip_suffix("index.html")
+            .filter(|url| url.ends_with('/'))
+            .unwrap_or_else(|| file.trim_end_matches(".html"));
         generated.push((url.to_string(), html));
     }
-    let pages = routes::Pages { rendered: &paths.pages, generated: &generated, files: &files };
+    let pages = routes::Pages {
+        rendered: &paths.pages,
+        generated: &generated,
+        files: &files,
+    };
     // On its workers.dev address, a preview URL or a custom domain, the Worker answers every path
     let elsewhere = !me.domains().is_empty() || me.workers_dev() || me.preview_urls();
     print_text(&routes::unused(&declared, &paths.endpoints, &pages));
-    let mut problems = if elsewhere { Vec::new() } else { routes::unreachable(&declared, &paths.endpoints, &pages) };
+    let mut problems = if elsewhere {
+        Vec::new()
+    } else {
+        routes::unreachable(&declared, &paths.endpoints, &pages)
+    };
     problems.extend(routes::missing_files(&me.domains(), &declared, &pages));
     print_text(&problems);
     if !problems.is_empty() {
@@ -525,12 +665,28 @@ fn routes_checked(dir: &Path, me: &Resolved, built: &Artifacts, paths: Option<&m
 /// The checks of a build that a deploy may send, and then its record. Every build that writes such a record goes through
 /// here (`hermet build`, `hermet deploy`, and `hermet dev` where it builds as they do), so `hermet deploy --no-build`
 /// sends only what passed them. On success, whether the Worker uses sessions. Otherwise why is printed.
-fn checked_and_recorded(dir: &Path, me: &Resolved, mode: &str, built: &Artifacts, stopped: &str) -> Result<Option<bool>, String> {
-    let Some((sessions, paths)) = manifest_checked(dir, me, built, stopped)? else { return Ok(None) };
-    if !sessions_agreed(me, sessions, stopped) || !routes_checked(dir, me, built, paths.as_ref(), stopped)? {
+fn checked_and_recorded(
+    dir: &Path,
+    me: &Resolved,
+    mode: &str,
+    built: &Artifacts,
+    stopped: &str,
+) -> Result<Option<bool>, String> {
+    let Some((sessions, paths)) = manifest_checked(dir, me, built, stopped)? else {
+        return Ok(None);
+    };
+    if !sessions_agreed(me, sessions, stopped)
+        || !routes_checked(dir, me, built, paths.as_ref(), stopped)?
+    {
         return Ok(None);
     }
-    built.record(mode, me).write(dir, Facts { sessions, development: false })?;
+    built.record(mode, me).write(
+        dir,
+        Facts {
+            sessions,
+            development: false,
+        },
+    )?;
     Ok(Some(sessions))
 }
 
@@ -556,9 +712,21 @@ pub(crate) struct Built {
 ///
 /// `unsupported`: what `hermet dev` cannot serve in this configuration, if anything. It is asked right after the
 /// checks, before the build record is removed and before anything is built: a site it cannot serve is not built first.
-pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live: Option<&(Record, Facts)>, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
+pub(crate) fn built_for_dev(
+    dir: &Path,
+    env: Option<&str>,
+    no_build: bool,
+    live: Option<&(Record, Facts)>,
+    unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>,
+) -> Result<Option<Built>, String> {
     const STOPPED: &str = "Nothing was started";
-    let Some(Checked { me, worker_build, mode, .. }) = guard(dir, env, !no_build, true, STOPPED)? else {
+    let Some(Checked {
+        me,
+        worker_build,
+        mode,
+        ..
+    }) = guard(dir, env, !no_build, true, STOPPED)?
+    else {
         return Ok(None);
     };
     if let Some(why) = unsupported(&me, &mode)? {
@@ -568,7 +736,14 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
     let development = !no_build && builds_for_development(dir, &me)?;
     if !no_build {
         record::remove(dir)?;
-        if !run_build(dir, &me, worker_build.as_deref(), &mode, development, STOPPED)? {
+        if !run_build(
+            dir,
+            &me,
+            worker_build.as_deref(),
+            &mode,
+            development,
+            STOPPED,
+        )? {
             return Ok(None);
         }
     }
@@ -591,25 +766,51 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, live:
         match live {
             // The same files and configuration, so the checks of that build are the checks of this one. A build that a
             // deploy may send is taken from another such build only: a development build passed fewer checks
-            Some((previous, passed)) if previous == &record && (development || !passed.development) => {
-                let facts = Facts { sessions: passed.sessions, development };
+            Some((previous, passed))
+                if previous == &record && (development || !passed.development) =>
+            {
+                let facts = Facts {
+                    sessions: passed.sessions,
+                    development,
+                };
                 record.write(dir, facts)?;
                 facts
             }
             _ if development => {
-                let Some((sessions, _)) = manifest_checked(dir, &me, &found, STOPPED)? else { return Ok(None) };
-                let facts = Facts { sessions, development };
+                let Some((sessions, _)) = manifest_checked(dir, &me, &found, STOPPED)? else {
+                    return Ok(None);
+                };
+                let facts = Facts {
+                    sessions,
+                    development,
+                };
                 record.write(dir, facts)?;
                 facts
             }
             _ => {
-                let Some(sessions) = checked_and_recorded(dir, &me, &mode, &found, STOPPED)? else { return Ok(None) };
-                Facts { sessions, development }
+                let Some(sessions) = checked_and_recorded(dir, &me, &mode, &found, STOPPED)? else {
+                    return Ok(None);
+                };
+                Facts {
+                    sessions,
+                    development,
+                }
             }
         }
     };
-    let Artifacts { public, modules, main_module } = found;
-    Ok(Some(Built { me, mode, modules, main_module, public, record: (record, facts) }))
+    let Artifacts {
+        public,
+        modules,
+        main_module,
+    } = found;
+    Ok(Some(Built {
+        me,
+        mode,
+        modules,
+        main_module,
+        public,
+        record: (record, facts),
+    }))
 }
 
 /// `hermet build [--mode <name>]`: builds a site configured in Rust for one mode, without a Cloudflare token and without
@@ -622,7 +823,13 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     if let Some(extra) = rest.first() {
         return Err(format!("build: unexpected argument: {extra}"));
     }
-    let Some(Checked { me, worker_build, mode, .. }) = guard(&dir, env.as_deref(), true, true, "Nothing was built")? else {
+    let Some(Checked {
+        me,
+        worker_build,
+        mode,
+        ..
+    }) = guard(&dir, env.as_deref(), true, true, "Nothing was built")?
+    else {
         return Ok(ExitCode::from(1));
     };
     // From here until the record is written again, what is in the site folder is not one finished build's output
@@ -636,7 +843,15 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     if checked_and_recorded(&dir, &me, &mode, &built, STOPPED)?.is_none() {
         return Ok(ExitCode::from(1));
     }
-    println!("Built mode {mode}: {} Worker files{}", built.modules.len(), built.public.as_ref().map(|(e, _, _)| format!(", {} public files", e.len())).unwrap_or_default());
+    println!(
+        "Built mode {mode}: {} Worker files{}",
+        built.modules.len(),
+        built
+            .public
+            .as_ref()
+            .map(|(e, _, _)| format!(", {} public files", e.len()))
+            .unwrap_or_default()
+    );
     println!("Build record: {} (it describes the folder of main{}; deploy them together with hermet deploy --no-build --mode {mode})", record::FILE, if built.public.is_some() { format!(" and {PUBLIC_DIR}") } else { String::new() });
     Ok(ExitCode::SUCCESS)
 }
@@ -651,14 +866,23 @@ fn deploy_build_warning(os: &str) -> Option<&'static str> {
 
 /// An environment token keeps the original order: select the account before a build or before reading a
 /// secret. For explicit input, only request the token when the local operation has succeeded.
-fn prepare_and_connect<T>(auth: Authentication, me: &Resolved, words: &Words, prepare: impl FnOnce() -> Result<Option<T>, String>) -> Result<Option<(Api, T)>, String> {
+fn prepare_and_connect<T>(
+    auth: Authentication,
+    me: &Resolved,
+    words: &Words,
+    prepare: impl FnOnce() -> Result<Option<T>, String>,
+) -> Result<Option<(Api, T)>, String> {
     match auth {
         Authentication::Environment(credentials) => {
-            let Some(api) = connect(credentials, me, words) else { return Ok(None) };
+            let Some(api) = connect(credentials, me, words) else {
+                return Ok(None);
+            };
             Ok(prepare()?.map(|value| (api, value)))
         }
         Authentication::Deferred { .. } => {
-            let Some(value) = prepare()? else { return Ok(None) };
+            let Some(value) = prepare()? else {
+                return Ok(None);
+            };
             Ok(connect(auth.acquire(me.account_id())?, me, words).map(|api| (api, value)))
         }
     }
@@ -667,8 +891,17 @@ fn prepare_and_connect<T>(auth: Authentication, me: &Resolved, words: &Words, pr
 pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Take out --no-build before common rejects it as an unknown argument
     let no_build = args.iter().any(|a| a == "--no-build");
-    let args: Vec<String> = args.iter().filter(|a| *a != "--no-build").cloned().collect();
-    let Options { env, dir, rest, input } = options(&args, "deploy", true)?;
+    let args: Vec<String> = args
+        .iter()
+        .filter(|a| *a != "--no-build")
+        .cloned()
+        .collect();
+    let Options {
+        env,
+        dir,
+        rest,
+        input,
+    } = options(&args, "deploy", true)?;
     if let Some(extra) = rest.first() {
         return Err(format!("deploy: unexpected argument: {extra}"));
     }
@@ -676,7 +909,13 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     if no_build {
         println!("--no-build: skipping the build and static generation. Deploying the existing build/ and {PUBLIC_DIR} as they are");
     }
-    let Some(Checked { me, worker_build, mode, words }) = guard(&dir, env.as_deref(), !no_build, true, NO_API)? else {
+    let Some(Checked {
+        me,
+        worker_build,
+        mode,
+        words,
+    }) = guard(&dir, env.as_deref(), !no_build, true, NO_API)?
+    else {
         return Ok(ExitCode::from(1));
     };
     let name = worker_name(&me)?;
@@ -684,7 +923,17 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Build the cron body before sending anything (a bad shape stops here; never silently send an empty array, which would clear the schedules)
     let schedules = me.schedules_json()?;
     const NOTHING_WRITTEN: &str = "Nothing was written to Cloudflare";
-    let (api, (Artifacts { public: asset_entries, modules, main_module }, sessions)) = if no_build {
+    let (
+        api,
+        (
+            Artifacts {
+                public: asset_entries,
+                modules,
+                main_module,
+            },
+            sessions,
+        ),
+    ) = if no_build {
         // The artifacts in place are read and checked against the build record before the account is looked up: if they
         // are not one build's output for this mode and configuration, no API is called at all
         let Some(found) = artifacts(&dir, &me, true, NOTHING_WRITTEN)? else {
@@ -715,22 +964,38 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
                     eprintln!("{warning}");
                 }
             }
-            if !run_build(&dir, &me, worker_build.as_deref(), &mode, false, NOTHING_WRITTEN)? {
+            if !run_build(
+                &dir,
+                &me,
+                worker_build.as_deref(),
+                &mode,
+                false,
+                NOTHING_WRITTEN,
+            )? {
                 return Ok(None);
             }
             let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
                 return Ok(None);
             };
             // The build is complete, so it can also be sent later with --no-build.
-            Ok(checked_and_recorded(&dir, &me, &mode, &built, NOTHING_WRITTEN)?.map(|sessions| (built, sessions)))
-        })? else {
+            Ok(
+                checked_and_recorded(&dir, &me, &mode, &built, NOTHING_WRITTEN)?
+                    .map(|sessions| (built, sessions)),
+            )
+        })?
+        else {
             return Ok(ExitCode::from(1));
         };
         result
     };
     let public = dir.join(PUBLIC_DIR);
     let receives_email = receives_email(&modules)?;
-    println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
+    println!(
+        "Target: {name} ({}). Modules to upload: {}, {} bytes",
+        words.target,
+        modules.len(),
+        modules.values().map(|m| m.bytes.len()).sum::<usize>()
+    );
 
     // Always check the token and the queues. Only sites that may need a key have to list secrets before the upload.
     // The token's result comes first, as it explains the failures of the other reads; then the queues'.
@@ -740,7 +1005,11 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         let routes = s.spawn(|| routes::plan(&api, &name, &declared_routes, &me.routes_detached));
         let token = s.spawn(|| check_access(&api, &me, &script, &name, domains_json.as_deref()));
         let reads = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
-        (token.join().expect("token check thread panicked"), reads, routes.join().expect("routes plan thread panicked"))
+        (
+            token.join().expect("token check thread panicked"),
+            reads,
+            routes.join().expect("routes plan thread panicked"),
+        )
     });
     match access_res {
         Ok(notes) => {
@@ -799,7 +1068,14 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         for line in explained {
             println!("  {line}");
         }
-        println!("  steps already applied: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") });
+        println!(
+            "  steps already applied: {}",
+            if done.is_empty() {
+                "none".to_string()
+            } else {
+                done.join(", ")
+            }
+        );
         if explained.is_empty() {
             println!("  run the same command again to complete all steps");
         }
@@ -814,19 +1090,31 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Step 0: public files (only with [assets]). If it fails, the Worker is not sent (the new Worker is not published)
     let uploaded = match &asset_entries {
         None => None,
-        Some((entries, headers, redirects)) => match assets::upload(&api, &name, &public, entries) {
-            Ok(u) => {
-                // The parity CI records the mode and count actually used from this line (a script that compares deploys reads it)
-                match u.mode {
+        Some((entries, headers, redirects)) => {
+            match assets::upload(&api, &name, &public, entries) {
+                Ok(u) => {
+                    // The parity CI records the mode and count actually used from this line (a script that compares deploys reads it)
+                    match u.mode {
                     Some(mode) => println!("Uploaded public files: sent {} (mode: {}, {} requests; {} were already on Cloudflare)", u.sent, mode.label(), u.requests, entries.len() - u.sent.min(entries.len())),
                     None => println!("Uploaded public files: sent 0 (the manifest has {}; nothing to send, so the upload session response is the completion token)", entries.len()),
                 }
-                done.push("public file upload");
-                // Use the contents read during the checks as is (do not read them again)
-                Some(AssetsUpload { jwt: u.jwt, headers: headers.clone(), redirects: redirects.clone() })
+                    done.push("public file upload");
+                    // Use the contents read during the checks as is (do not read them again)
+                    Some(AssetsUpload {
+                        jwt: u.jwt,
+                        headers: headers.clone(),
+                        redirects: redirects.clone(),
+                    })
+                }
+                Err(why) => {
+                    return fail(
+                        "public file upload (no new Worker was published)",
+                        why,
+                        &done,
+                    )
+                }
             }
-            Err(why) => return fail("public file upload (no new Worker was published)", why, &done),
-        },
+        }
     };
 
     // The Worker is removed from the queues the mode declares as detached (triggers::queue_detached) before the new
@@ -834,21 +1122,48 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // From then on the messages wait in the queue
     if !queue_plan.detach.is_empty() {
         if let Err((queue, why)) = detach_queues(&api, &queue_plan.detach) {
-            return fail(&format!("queue consumers: detaching from {queue} (no new Worker was published)"), why, &done);
+            return fail(
+                &format!("queue consumers: detaching from {queue} (no new Worker was published)"),
+                why,
+                &done,
+            );
         }
         done.push("queue consumers detached");
     }
 
     // Step 1: the Worker (JS and Wasm sent as multiple modules, not bundled). With public files, also their completion token, _headers, and _redirects
-    let key_sent: Vec<(&str, &str)> = first_key.iter().map(|key| (first_key_name.as_str(), key.as_str())).collect();
+    let key_sent: Vec<(&str, &str)> = first_key
+        .iter()
+        .map(|key| (first_key_name.as_str(), key.as_str()))
+        .collect();
     let metadata = me.upload_metadata_with_secrets(&main_module, uploaded.as_ref(), &key_sent);
-    let form: Vec<(String, &[u8], &'static str)> = modules.iter().map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime)).collect();
-    let sent = api.call("PUT", &script, &[], Body::Form { metadata: &metadata, modules: &form });
+    let form: Vec<(String, &[u8], &'static str)> = modules
+        .iter()
+        .map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime))
+        .collect();
+    let sent = api.call(
+        "PUT",
+        &script,
+        &[],
+        Body::Form {
+            metadata: &metadata,
+            modules: &form,
+        },
+    );
     // An upload that carried a new key is described without any text of the answer (its status, its numeric codes
     // and what Hermet writes itself), whether or not it was refused: an answer can repeat what it was sent, and what
     // is printed goes into the logs of CI runs. A Worker that exists can be given its key without an upload, and
     // the deploy after that carries none, so the answer is shown in full then
-    let known_classes: Vec<String> = me.durable_object_classes().into_iter().map(|class| class.name).chain(target::WEBSOCKET_OBJECTS.iter().map(|(_, name)| name.to_string())).collect();
+    let known_classes: Vec<String> = me
+        .durable_object_classes()
+        .into_iter()
+        .map(|class| class.name)
+        .chain(
+            target::WEBSOCKET_OBJECTS
+                .iter()
+                .map(|(_, name)| name.to_string()),
+        )
+        .collect();
     let key_hint = |flag: &str| {
         if worker_exists {
             format!("  to see the full error on the next deploy, run hermet session-key add{flag} first. This adds a secret and deploys a new Worker version with the current code")
@@ -858,8 +1173,17 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     };
     // Cloudflare compares the declared Durable Object classes with the ones that exist before it takes the Worker. A
     // refusal is about cloudflare.rs or the code, so running the same command again would not help: said as such
-    let quoted = if first_key.is_some() { Some(known_classes.as_slice()) } else { None };
-    if let Some(refused) = sent.as_ref().ok().filter(|reply| !reply.ok()).and_then(|reply| classes_refused(reply.json.as_ref(), &me.label(), quoted)) {
+    let quoted = if first_key.is_some() {
+        Some(known_classes.as_slice())
+    } else {
+        None
+    };
+    if let Some(refused) = sent
+        .as_ref()
+        .ok()
+        .filter(|reply| !reply.ok())
+        .and_then(|reply| classes_refused(reply.json.as_ref(), &me.label(), quoted))
+    {
         println!("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published");
         for line in &refused {
             println!("  - {line}");
@@ -868,24 +1192,54 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             println!("  Cloudflare's message is not shown, because this upload carried the Worker's new session key");
             println!("{}", key_hint(&words.flag));
         }
-        println!("  steps already applied: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") });
-        println!("  nothing was created, renamed or deleted. Change {} or the code, and deploy again", hermet_build::CONFIG_RS);
+        println!(
+            "  steps already applied: {}",
+            if done.is_empty() {
+                "none".to_string()
+            } else {
+                done.join(", ")
+            }
+        );
+        println!(
+            "  nothing was created, renamed or deleted. Change {} or the code, and deploy again",
+            hermet_build::CONFIG_RS
+        );
         return Ok(ExitCode::from(1));
     }
     // What Hermet knows of the codes of a refusal (`codes`), from the codes and what was sent: no text of the answer,
     // so it is said also where the answer is not shown
     let explained = |reply: &Reply| {
-        let sent = codes::Upload { worker: &name, modules: modules.iter().map(|(name, module)| (name.as_str(), module.bytes.len())).collect(), vars: me.var_sizes(), secrets: key_sent.len() };
+        let sent = codes::Upload {
+            worker: &name,
+            modules: modules
+                .iter()
+                .map(|(name, module)| (name.as_str(), module.bytes.len()))
+                .collect(),
+            vars: me.var_sizes(),
+            secrets: key_sent.len(),
+        };
         codes::upload(&reply.codes(), &sent)
     };
     let classes = match sent {
         Ok(reply) if reply.ok() => ClassChanges::of(reply.result(), quoted),
         Ok(reply) if first_key.is_some() => {
-            let failed = fail_explained("Worker upload", reply.describe_upload(true), &explained(&reply), &done);
+            let failed = fail_explained(
+                "Worker upload",
+                reply.describe_upload(true),
+                &explained(&reply),
+                &done,
+            );
             println!("{}", key_hint(&words.flag));
             return failed;
         }
-        Ok(reply) => return fail_explained("Worker upload", reply.describe_upload(false), &explained(&reply), &done),
+        Ok(reply) => {
+            return fail_explained(
+                "Worker upload",
+                reply.describe_upload(false),
+                &explained(&reply),
+                &done,
+            )
+        }
         Err(why) => return fail("Worker upload", why, &done),
     };
     done.push("Worker upload");
@@ -895,7 +1249,8 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // What Cloudflare did to the Durable Object classes is said here, not with the result at the end: it is done once
     // the upload is taken, and a later step that fails ends the deploy without a result. A class deleted with its data
     // must not go unsaid then. Nothing is printed for a Worker without a class, and when nothing was done or noted
-    let class_lines = classes.lines(me.revocation_record() == Some(target::RevocationRecord::DeleteData));
+    let class_lines =
+        classes.lines(me.revocation_record() == Some(target::RevocationRecord::DeleteData));
     if !class_lines.is_empty() {
         println!("Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):");
         for line in &class_lines {
@@ -909,7 +1264,14 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Any custom domains removed by a succeeding `set_domains` call are surfaced even on partial failure, because a
     // retry will no longer see those removals.
     let domains = me.domains();
-    let post = apply_post_upload(&api, &script, &name, &schedules, &queue_plan.attach, domains_json.as_deref());
+    let post = apply_post_upload(
+        &api,
+        &script,
+        &name,
+        &schedules,
+        &queue_plan.attach,
+        domains_json.as_deref(),
+    );
     if post.cron.is_ok() {
         done.push("cron triggers");
     }
@@ -932,27 +1294,54 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         return fail_with_removed("cron triggers", why, &done);
     }
     if let Some(Err((consumer, queue, why))) = post.queues {
-        return fail_with_removed(&format!("queue consumers: {consumer} on {queue}"), why, &done);
+        return fail_with_removed(
+            &format!("queue consumers: {consumer} on {queue}"),
+            why,
+            &done,
+        );
     }
     if let Some(why) = domains_err {
-        return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done);
+        return fail(
+            "custom domains (workers.dev and the preview URLs were not changed)",
+            why,
+            &done,
+        );
     }
 
     // Then the routes, added before any is removed, and before workers.dev is set: a site that answers there keeps that
     // address when its first route cannot be added
     if !declared_routes.is_empty() || !me.routes_detached.is_empty() {
         if let Err(why) = routes::apply(&api, &name, &route_plan) {
-            return fail_with_removed("routes (workers.dev and the preview URLs were not changed)", why, &done);
+            return fail_with_removed(
+                "routes (workers.dev and the preview URLs were not changed)",
+                why,
+                &done,
+            );
         }
         done.push("routes");
     }
 
     // Step 4: workers.dev and preview URLs
-    if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
+    if let Err(why) = step(api.call(
+        "POST",
+        &format!("{script}/subdomain"),
+        &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"],
+        Body::Json(&me.subdomain_json()),
+    )) {
         return fail_with_removed("workers.dev settings", why, &done);
     }
 
-    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan, &route_plan);
+    report(
+        &api,
+        &me,
+        &name,
+        &script,
+        &words,
+        &domains,
+        &removed,
+        &queue_plan,
+        &route_plan,
+    );
     // Which addresses bring email to this Worker is set at Cloudflare, and a deploy neither reads nor changes it
     if receives_email {
         println!("  incoming email: this Worker has a handler. The addresses that go to it are set in the Cloudflare dashboard (Email Routing, a routing rule with the action \"Send to a Worker\"); hermet deploy does not read or change them");
@@ -962,9 +1351,19 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 
 fn format_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String]) -> String {
     let mut out = format!("Failed: {step} ({why})\n");
-    out.push_str(&format!("  steps already applied: {}\n", if done.is_empty() { "none".to_string() } else { done.join(", ") }));
+    out.push_str(&format!(
+        "  steps already applied: {}\n",
+        if done.is_empty() {
+            "none".to_string()
+        } else {
+            done.join(", ")
+        }
+    ));
     if !removed_domains.is_empty() {
-        out.push_str(&format!("  domains removed (not in Worker::domains): {}\n", removed_domains.join(", ")));
+        out.push_str(&format!(
+            "  domains removed (not in Worker::domains): {}\n",
+            removed_domains.join(", ")
+        ));
     }
     out.push_str("  run the same command again to complete all steps\n");
     out
@@ -1008,24 +1407,22 @@ where
 
     std::thread::scope(|s| {
         for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    if failed.load(Ordering::Acquire) {
-                        break;
+            s.spawn(|| loop {
+                if failed.load(Ordering::Acquire) {
+                    break;
+                }
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(idx) else {
+                    break;
+                };
+                match f(item) {
+                    Ok(val) => {
+                        results.lock().unwrap()[idx] = Some(val);
                     }
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(idx) else {
+                    Err(err) => {
+                        failed.store(true, Ordering::Release);
+                        keep_lowest(&mut first_err.lock().unwrap(), idx, err);
                         break;
-                    };
-                    match f(item) {
-                        Ok(val) => {
-                            results.lock().unwrap()[idx] = Some(val);
-                        }
-                        Err(err) => {
-                            failed.store(true, Ordering::Release);
-                            keep_lowest(&mut first_err.lock().unwrap(), idx, err);
-                            break;
-                        }
                     }
                 }
             });
@@ -1035,7 +1432,12 @@ where
     if let Some((_, err)) = first_err.into_inner().unwrap() {
         return Err(err);
     }
-    Ok(results.into_inner().unwrap().into_iter().map(|r| r.expect("every item completed without error")).collect())
+    Ok(results
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.expect("every item completed without error"))
+        .collect())
 }
 
 /// Keeps the error of the lowest index in `slot`, whichever order the errors come in.
@@ -1047,21 +1449,46 @@ fn keep_lowest<E>(slot: &mut Option<(usize, E)>, idx: usize, err: E) {
 
 fn detach_queues<'a>(api: &Api, detach: &'a [Detach]) -> Result<(), (&'a str, String)> {
     run_bounded(detach, |gone| {
-        api_ok(api.call("DELETE", &format!("/queues/{}/consumers/{}", gone.queue_id, gone.consumer_id), &[], Body::None))
-            .map(|_| ())
-            .map_err(|why| (gone.queue.as_str(), why))
+        api_ok(api.call(
+            "DELETE",
+            &format!("/queues/{}/consumers/{}", gone.queue_id, gone.consumer_id),
+            &[],
+            Body::None,
+        ))
+        .map(|_| ())
+        .map_err(|why| (gone.queue.as_str(), why))
     })
     .map(|_| ())
 }
 
-fn attach_queues<'a>(api: &Api, name: &str, attach: &'a [Attach]) -> Result<(), (&'a str, &'a str, String)> {
+fn attach_queues<'a>(
+    api: &Api,
+    name: &str,
+    attach: &'a [Attach],
+) -> Result<(), (&'a str, &'a str, String)> {
     run_bounded(attach, |wanted| {
         let body = wanted.consumer.api_json_with(name, &wanted.settings);
         let sent = match &wanted.consumer_id {
-            Some(id) => api.call("PUT", &format!("/queues/{}/consumers/{id}", wanted.queue_id), &[], Body::Json(&body)),
-            None => api.call("POST", &format!("/queues/{}/consumers", wanted.queue_id), &[], Body::Json(&body)),
+            Some(id) => api.call(
+                "PUT",
+                &format!("/queues/{}/consumers/{id}", wanted.queue_id),
+                &[],
+                Body::Json(&body),
+            ),
+            None => api.call(
+                "POST",
+                &format!("/queues/{}/consumers", wanted.queue_id),
+                &[],
+                Body::Json(&body),
+            ),
         };
-        api_ok(sent).map(|_| ()).map_err(|why| (wanted.consumer.consumer.as_str(), wanted.consumer.queue.as_str(), why))
+        api_ok(sent).map(|_| ()).map_err(|why| {
+            (
+                wanted.consumer.consumer.as_str(),
+                wanted.consumer.queue.as_str(),
+                why,
+            )
+        })
     })
     .map(|_| ())
 }
@@ -1074,24 +1501,52 @@ struct PostUploadOutcome {
 
 /// Runs the independent post-upload steps (cron triggers, queue consumers, custom domains) concurrently when more than
 /// one branch is active, skipping thread spawning when only cron triggers need to run.
-fn apply_post_upload(api: &Api, script: &str, name: &str, schedules: &str, attach: &[Attach], domains_json: Option<&str>) -> PostUploadOutcome {
-    let run_cron = || api_ok(api.call("PUT", &format!("{script}/schedules"), &[], Body::Json(schedules))).map(|_| ());
+fn apply_post_upload(
+    api: &Api,
+    script: &str,
+    name: &str,
+    schedules: &str,
+    attach: &[Attach],
+    domains_json: Option<&str>,
+) -> PostUploadOutcome {
+    let run_cron = || {
+        api_ok(api.call(
+            "PUT",
+            &format!("{script}/schedules"),
+            &[],
+            Body::Json(schedules),
+        ))
+        .map(|_| ())
+    };
     let has_attach = !attach.is_empty();
     let has_domains = domains_json.is_some();
 
     if !has_attach && !has_domains {
-        return PostUploadOutcome { cron: run_cron(), queues: None, domains: None };
+        return PostUploadOutcome {
+            cron: run_cron(),
+            queues: None,
+            domains: None,
+        };
     }
 
     std::thread::scope(|s| {
         let queues_handle = has_attach.then(|| {
-            s.spawn(|| attach_queues(api, name, attach).map_err(|(consumer, queue, why)| (consumer.to_string(), queue.to_string(), why)))
+            s.spawn(|| {
+                attach_queues(api, name, attach).map_err(|(consumer, queue, why)| {
+                    (consumer.to_string(), queue.to_string(), why)
+                })
+            })
         });
-        let domains_handle = domains_json.map(|origins| s.spawn(move || set_domains(api, script, name, origins)));
+        let domains_handle =
+            domains_json.map(|origins| s.spawn(move || set_domains(api, script, name, origins)));
         let cron = run_cron();
         let queues = queues_handle.map(|h| h.join().expect("queue attach thread panicked"));
         let domains = domains_handle.map(|h| h.join().expect("custom domains thread panicked"));
-        PostUploadOutcome { cron, queues, domains }
+        PostUploadOutcome {
+            cron,
+            queues,
+            domains,
+        }
     })
 }
 
@@ -1113,8 +1568,14 @@ pub(crate) fn session_keys(api: &Api, script: &str) -> Result<SessionKeys, Strin
     if !reply.ok() {
         return Err(reply.describe());
     }
-    let names = reply.result().and_then(secret_names).ok_or("the list of secrets is not in the expected form")?;
-    let mut numbers: Vec<u32> = names.iter().filter_map(|name| hermet_syntax::session_key_number(name)).collect();
+    let names = reply
+        .result()
+        .and_then(secret_names)
+        .ok_or("the list of secrets is not in the expected form")?;
+    let mut numbers: Vec<u32> = names
+        .iter()
+        .filter_map(|name| hermet_syntax::session_key_number(name))
+        .collect();
     numbers.sort_unstable();
     Ok(SessionKeys::Numbers(numbers))
 }
@@ -1122,7 +1583,9 @@ pub(crate) fn session_keys(api: &Api, script: &str) -> Result<SessionKeys, Strin
 /// A new session key: 32 bytes from the operating system's random source, in the form the Worker reads.
 pub(crate) fn new_session_key() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| format!("cannot make a session key: the operating system gave no random bytes ({e})"))?;
+    getrandom::fill(&mut bytes).map_err(|e| {
+        format!("cannot make a session key: the operating system gave no random bytes ({e})")
+    })?;
     Ok(hermet_syntax::session_key_value(&bytes))
 }
 
@@ -1139,11 +1602,29 @@ const RECORD_CLASS: &str = target::WEBSOCKET_OBJECTS[1].1;
 /// `carried_key` is set when the upload carried a new session key: the lines then hold no text of the answer.
 /// What they say is Hermet's own, chosen by the numeric code and by a scenario compared with the ones Hermet knows;
 /// a class is named only when it is one of the given names (the mode's classes and Hermet's two).
-fn classes_refused(answer: Option<&Json>, mode: &str, carried_key: Option<&[String]>) -> Option<Vec<String>> {
-    let errors = answer.and_then(|j| j.get("errors")).map(Json::list).unwrap_or_default();
-    let error = errors.iter().find(|e| e.get("code").and_then(Json::number) == Some(CLASSES_REFUSED as f64))?;
-    let details = error.get("meta").and_then(|m| m.get("details")).map(Json::list).unwrap_or_default();
-    let text = |d: &Json, key: &str| d.get(key).and_then(Json::str).unwrap_or_default().to_string();
+fn classes_refused(
+    answer: Option<&Json>,
+    mode: &str,
+    carried_key: Option<&[String]>,
+) -> Option<Vec<String>> {
+    let errors = answer
+        .and_then(|j| j.get("errors"))
+        .map(Json::list)
+        .unwrap_or_default();
+    let error = errors
+        .iter()
+        .find(|e| e.get("code").and_then(Json::number) == Some(CLASSES_REFUSED as f64))?;
+    let details = error
+        .get("meta")
+        .and_then(|m| m.get("details"))
+        .map(Json::list)
+        .unwrap_or_default();
+    let text = |d: &Json, key: &str| {
+        d.get(key)
+            .and_then(Json::str)
+            .unwrap_or_default()
+            .to_string()
+    };
     if let Some(known) = carried_key {
         let lines: Vec<String> = details
             .iter()
@@ -1158,7 +1639,11 @@ fn classes_refused(answer: Option<&Json>, mode: &str, carried_key: Option<&[Stri
                 }
             })
             .collect();
-        return Some(if lines.is_empty() { vec!["no class is named".to_string()] } else { lines });
+        return Some(if lines.is_empty() {
+            vec!["no class is named".to_string()]
+        } else {
+            lines
+        });
     }
     let lines: Vec<String> = details
         .iter()
@@ -1184,7 +1669,11 @@ fn classes_refused(answer: Option<&Json>, mode: &str, carried_key: Option<&[Stri
         })
         .collect();
     // An answer with the code and no details in the expected form: the message as a whole
-    Some(if lines.is_empty() { vec![format!("Cloudflare: {}", text(error, "message"))] } else { lines })
+    Some(if lines.is_empty() {
+        vec![format!("Cloudflare: {}", text(error, "message"))]
+    } else {
+        lines
+    })
 }
 
 /// What Cloudflare did to the Durable Object classes when it took the upload (`exports_reconciliation` in the answer).
@@ -1205,25 +1694,47 @@ impl ClassChanges {
     /// With a new session key, use only names from the same local list as for a refused upload.
     /// Check the two sides of a rename independently. Never turn an unknown name into configuration advice.
     fn of(result: Option<&Json>, known: Option<&[String]>) -> ClassChanges {
-        let Some(part) = result.and_then(|r| r.get("exports_reconciliation")) else { return ClassChanges::default() };
+        let Some(part) = result.and_then(|r| r.get("exports_reconciliation")) else {
+            return ClassChanges::default();
+        };
         let list = |key: &str| part.get(key).map(Json::list).unwrap_or_default();
         let name = |value: &str| match known {
-            Some(classes) => classes.iter().find(|class| class.as_str() == value).cloned(),
+            Some(classes) => classes
+                .iter()
+                .find(|class| class.as_str() == value)
+                .cloned(),
             None => Some(value.to_string()),
         };
-        let display = |value: &str| name(value).unwrap_or_else(|| "a class whose name is not shown".to_string());
-        let names = |key: &str| list(key).iter().filter_map(Json::str).map(display).collect();
+        let display = |value: &str| {
+            name(value).unwrap_or_else(|| "a class whose name is not shown".to_string())
+        };
+        let names = |key: &str| {
+            list(key)
+                .iter()
+                .filter_map(Json::str)
+                .map(display)
+                .collect()
+        };
         let pair = |r: &Json| Some((display(r.get("from")?.str()?), display(r.get("to")?.str()?)));
-        let removable: Vec<String> = list("removable_entries").iter().filter_map(Json::str).filter_map(name).collect();
+        let removable: Vec<String> = list("removable_entries")
+            .iter()
+            .filter_map(Json::str)
+            .filter_map(name)
+            .collect();
         let mut notes = Vec::new();
         if known.is_some() {
             for (label, count) in [
                 ("Cloudflare warnings not shown", list("warnings").len()),
                 ("Cloudflare notes not shown", list("info").len()),
-                ("Removable Durable Object entries not named", list("removable_entries").len() - removable.len()),
+                (
+                    "Removable Durable Object entries not named",
+                    list("removable_entries").len() - removable.len(),
+                ),
             ] {
                 if count > 0 {
-                    notes.push(format!("{label}: {count} (this upload carried the Worker's new session key)"));
+                    notes.push(format!(
+                        "{label}: {count} (this upload carried the Worker's new session key)"
+                    ));
                 }
             }
         } else {
@@ -1248,20 +1759,32 @@ impl ClassChanges {
     fn lines(&self, record_deleted: bool) -> Vec<String> {
         let mut lines = Vec::new();
         if !self.created.is_empty() {
-            lines.push(format!("Durable Object classes created: {}", self.created.join(", ")));
+            lines.push(format!(
+                "Durable Object classes created: {}",
+                self.created.join(", ")
+            ));
         }
         if !self.renamed.is_empty() {
             lines.push(format!("Durable Object classes renamed: {} (the objects and their data are the new class's)", self.renamed.iter().map(|(from, to)| format!("{from} to {to}")).collect::<Vec<_>>().join(", ")));
         }
         if !self.deleted.is_empty() {
-            lines.push(format!("Durable Object classes deleted, with their objects and their data: {}", self.deleted.join(", ")));
+            lines.push(format!(
+                "Durable Object classes deleted, with their objects and their data: {}",
+                self.deleted.join(", ")
+            ));
         }
         lines.extend_from_slice(&self.notes);
         // Hermet's two classes are settings of the Worker, each said once; a class of the site's is an entry. The
         // rooms' class goes by `WebSockets::DeleteData` alone. The record's goes by that setting or by
         // `RevocationRecord::DeleteData`: the second is named where the mode writes it, the first otherwise
-        let (hermets, sites): (Vec<&String>, Vec<&String>) = self.removable.iter().partition(|class| target::is_websocket_class(class));
-        let mut entries: Vec<String> = sites.iter().map(|class| format!("exports::durable_object({class:?})")).collect();
+        let (hermets, sites): (Vec<&String>, Vec<&String>) = self
+            .removable
+            .iter()
+            .partition(|class| target::is_websocket_class(class));
+        let mut entries: Vec<String> = sites
+            .iter()
+            .map(|class| format!("exports::durable_object({class:?})"))
+            .collect();
         let record = hermets.iter().any(|class| *class == RECORD_CLASS);
         if hermets.iter().any(|class| *class != RECORD_CLASS) || (record && !record_deleted) {
             entries.push(".websockets(WebSockets::DeleteData)".to_string());
@@ -1330,10 +1853,22 @@ fn queue_total_pages(reply: &Reply, default_per_page: usize) -> Option<usize> {
 }
 
 /// Fetches and parses a single page of `GET /queues`.
-fn fetch_queues_page(api: &Api, page: usize, per_page: usize) -> Result<(Vec<QueueAt>, Option<usize>), String> {
-    let reply = api.call("GET", &format!("/queues?page={page}&per_page={per_page}"), &[], Body::None)?;
+fn fetch_queues_page(
+    api: &Api,
+    page: usize,
+    per_page: usize,
+) -> Result<(Vec<QueueAt>, Option<usize>), String> {
+    let reply = api.call(
+        "GET",
+        &format!("/queues?page={page}&per_page={per_page}"),
+        &[],
+        Body::None,
+    )?;
     if !reply.ok() {
-        return Err(access::described(&reply, "Queues: Edit, or Workers Scripts: Edit"));
+        return Err(access::described(
+            &reply,
+            "Queues: Edit, or Workers Scripts: Edit",
+        ));
     }
     let Some(Json::Arr(items)) = reply.result() else {
         return Err("Cloudflare's answer about the queues was not a list".to_string());
@@ -1342,15 +1877,24 @@ fn fetch_queues_page(api: &Api, page: usize, per_page: usize) -> Result<(Vec<Que
     for item in items {
         let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
         let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
-            return Err("Cloudflare's answer about the queues has a queue without its name or its ID".to_string());
+            return Err(
+                "Cloudflare's answer about the queues has a queue without its name or its ID"
+                    .to_string(),
+            );
         };
         let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
         let consumers = consumers
             .iter()
             .filter_map(|c| {
                 // The Worker of a consumer is named `script` in a list of queues and `script_name` in what is sent
-                let worker = ["script", "script_name", "service"].iter().find_map(|key| c.get(key).and_then(Json::str)).map(str::to_string);
-                Some((c.get("consumer_id").and_then(Json::str)?.to_string(), worker))
+                let worker = ["script", "script_name", "service"]
+                    .iter()
+                    .find_map(|key| c.get(key).and_then(Json::str))
+                    .map(str::to_string);
+                Some((
+                    c.get("consumer_id").and_then(Json::str)?.to_string(),
+                    worker,
+                ))
             })
             .collect();
         queues.push((name, id, consumers));
@@ -1373,7 +1917,9 @@ fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
             return Ok(queues);
         }
         let pages: Vec<usize> = (2..=total_pages).collect();
-        let rest = run_bounded(&pages, |&page| fetch_queues_page(api, page, PER_PAGE).map(|(items, _)| items))?;
+        let rest = run_bounded(&pages, |&page| {
+            fetch_queues_page(api, page, PER_PAGE).map(|(items, _)| items)
+        })?;
         for page_items in rest {
             queues.extend(page_items);
         }
@@ -1413,16 +1959,34 @@ fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
 /// - the queues cannot be read and the mode names one. A mode that names none is deployed without the check, and
 ///   the result says so (`unread`).
 fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String> {
-    let (producers, declared, detached) = (me.queue_producers(), me.queue_consumer_settings(), me.queue_detached());
+    let (producers, declared, detached) = (
+        me.queue_producers(),
+        me.queue_consumer_settings(),
+        me.queue_detached(),
+    );
     let queues = match list_queues(api) {
         Ok(queues) => queues,
-        Err(why) if producers.is_empty() && declared.is_empty() && detached.is_empty() => return Ok(QueuePlan { unread: Some(why), ..QueuePlan::default() }),
+        Err(why) if producers.is_empty() && declared.is_empty() && detached.is_empty() => {
+            return Ok(QueuePlan {
+                unread: Some(why),
+                ..QueuePlan::default()
+            })
+        }
         Err(why) => return Err(why),
     };
-    let mut named: Vec<&str> = producers.iter().map(|(_, queue)| queue.as_str()).chain(declared.iter().flat_map(|(c, _)| std::iter::once(c.queue.as_str()).chain(c.dead_letter_queue.as_deref()))).collect();
+    let mut named: Vec<&str> = producers
+        .iter()
+        .map(|(_, queue)| queue.as_str())
+        .chain(declared.iter().flat_map(|(c, _)| {
+            std::iter::once(c.queue.as_str()).chain(c.dead_letter_queue.as_deref())
+        }))
+        .collect();
     named.sort_unstable();
     named.dedup();
-    let missing: Vec<&str> = named.into_iter().filter(|queue| !queues.iter().any(|(name, _, _)| name == queue)).collect();
+    let missing: Vec<&str> = named
+        .into_iter()
+        .filter(|queue| !queues.iter().any(|(name, _, _)| name == queue))
+        .collect();
     if !missing.is_empty() {
         return Err(format!(
             "{} not in this account: {}. hermet deploy uses queues that are there and creates none. Create {} (in the Cloudflare dashboard, or with wrangler queues create <name>), then deploy again",
@@ -1434,18 +1998,31 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     let mut plan = QueuePlan::default();
     let mut taken = Vec::new();
     for (consumer, settings) in declared {
-        let Some((_, queue_id, consumers)) = queues.iter().find(|(name, _, _)| *name == consumer.queue) else { continue };
-        let own = consumers.iter().find(|(_, worker)| worker.as_deref() == Some(name));
+        let Some((_, queue_id, consumers)) =
+            queues.iter().find(|(name, _, _)| *name == consumer.queue)
+        else {
+            continue;
+        };
+        let own = consumers
+            .iter()
+            .find(|(_, worker)| worker.as_deref() == Some(name));
         if own.is_none() {
             if let Some((_, other)) = consumers.first() {
                 taken.push(match other {
-                    Some(other) => format!("{} has the Worker {other} as its consumer", consumer.queue),
+                    Some(other) => {
+                        format!("{} has the Worker {other} as its consumer", consumer.queue)
+                    }
                     None => format!("{} has a consumer that is not a Worker", consumer.queue),
                 });
                 continue;
             }
         }
-        plan.attach.push(Attach { queue_id: queue_id.clone(), consumer_id: own.map(|(id, _)| id.clone()), consumer, settings });
+        plan.attach.push(Attach {
+            queue_id: queue_id.clone(),
+            consumer_id: own.map(|(id, _)| id.clone()),
+            consumer,
+            settings,
+        });
     }
     if !taken.is_empty() {
         return Err(format!("{}. A queue has one consumer, and hermet deploy does not take over another one's. Remove that consumer (in the Cloudflare dashboard), or receive from another queue", taken.join("; ")));
@@ -1453,7 +2030,13 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     // A queue this Worker is the consumer of, named in neither way
     let unnamed: Vec<&str> = queues
         .iter()
-        .filter(|(queue, queue_id, consumers)| consumers.iter().any(|(_, worker)| worker.as_deref() == Some(name)) && !plan.attach.iter().any(|a| a.queue_id == *queue_id) && !detached.contains(queue))
+        .filter(|(queue, queue_id, consumers)| {
+            consumers
+                .iter()
+                .any(|(_, worker)| worker.as_deref() == Some(name))
+                && !plan.attach.iter().any(|a| a.queue_id == *queue_id)
+                && !detached.contains(queue)
+        })
         .map(|(queue, _, _)| queue.as_str())
         .collect();
     if !unnamed.is_empty() {
@@ -1470,8 +2053,17 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         let own: Vec<Detach> = queues
             .iter()
             .filter(|(name, _, _)| name == queue)
-            .flat_map(|(_, queue_id, consumers)| consumers.iter().filter(|(_, worker)| worker.as_deref() == Some(name)).map(move |(consumer_id, _)| (queue_id, consumer_id)))
-            .map(|(queue_id, consumer_id)| Detach { queue: queue.clone(), queue_id: queue_id.clone(), consumer_id: consumer_id.clone() })
+            .flat_map(|(_, queue_id, consumers)| {
+                consumers
+                    .iter()
+                    .filter(|(_, worker)| worker.as_deref() == Some(name))
+                    .map(move |(consumer_id, _)| (queue_id, consumer_id))
+            })
+            .map(|(queue_id, consumer_id)| Detach {
+                queue: queue.clone(),
+                queue_id: queue_id.clone(),
+                consumer_id: consumer_id.clone(),
+            })
             .collect();
         if own.is_empty() {
             plan.not_attached.push(queue.clone());
@@ -1486,11 +2078,23 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
 ///
 /// On a Worker that exists, the custom domains are planned here with the call the step after the upload starts with, so
 /// what would stop that step stops the deploy before the upload. The step plans them again: a name can be taken in between.
-fn check_access(api: &Api, me: &Resolved, script: &str, name: &str, origins: Option<&str>) -> Result<Vec<String>, (&'static str, String)> {
+fn check_access(
+    api: &Api,
+    me: &Resolved,
+    script: &str,
+    name: &str,
+    origins: Option<&str>,
+) -> Result<Vec<String>, (&'static str, String)> {
     let worker = access::worker(api, name).map_err(|why| ("token", why))?;
-    let Some(origins) = origins else { return Ok(Vec::new()) };
+    let Some(origins) = origins else {
+        return Ok(Vec::new());
+    };
     let added = match worker {
-        access::Worker::Exists => plan_domains(api, script, name, origins).map_err(|why| ("custom domains", why))?.added,
+        access::Worker::Exists => {
+            plan_domains(api, script, name, origins)
+                .map_err(|why| ("custom domains", why))?
+                .added
+        }
         access::Worker::New | access::Worker::Unknown => me.domains(),
     };
     Ok(access::zones(api, &added))
@@ -1498,12 +2102,27 @@ fn check_access(api: &Api, me: &Resolved, script: &str, name: &str, origins: Opt
 
 /// Check queues and, when the manifest needs a session key, read its Worker's secret names concurrently.
 /// The separate, best-effort list of secrets in the final report is still useful on every site.
-fn preflight(api: &Api, me: &Resolved, name: &str, session_script: Option<&str>) -> (Result<QueuePlan, String>, Result<Option<SessionKeys>, String>) {
-    let Some(script) = session_script else { return (plan_queues(api, me, name), Ok(None)) };
+fn preflight(
+    api: &Api,
+    me: &Resolved,
+    name: &str,
+    session_script: Option<&str>,
+) -> (
+    Result<QueuePlan, String>,
+    Result<Option<SessionKeys>, String>,
+) {
+    let Some(script) = session_script else {
+        return (plan_queues(api, me, name), Ok(None));
+    };
     std::thread::scope(|s| {
         let keys = s.spawn(|| session_keys(api, script));
         let queues = plan_queues(api, me, name);
-        (queues, keys.join().expect("session keys lookup thread panicked").map(Some))
+        (
+            queues,
+            keys.join()
+                .expect("session keys lookup thread panicked")
+                .map(Some),
+        )
     })
 }
 
@@ -1516,16 +2135,33 @@ fn preflight(api: &Api, me: &Resolved, name: &str, session_script: Option<&str>)
 /// the answer to the first call is not what permits the write.
 /// A domain of the Worker's own that the plan marks as changed stops the deploy before the list is sent (see below).
 fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec<String>, String> {
-    let DomainPlan { own_unmarked, removed, .. } = plan_domains(api, script, name, origins)?;
+    let DomainPlan {
+        own_unmarked,
+        removed,
+        ..
+    } = plan_domains(api, script, name, origins)?;
     // What Cloudflare refuses here is said in its own words: a name taken by another Worker after the plan was read, or
     // anything else. One thing is added, and only to the refusal it explains (409, 100116): a domain of this Worker that
     // the plan did not mark as changed or unchanged. That its settings differ is not known, so it is not said as the
     // cause above, and the list is sent: without an override an unchanged domain passes and a changed one is refused
     let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
-    match api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))? {
+    match api.call(
+        "PUT",
+        &format!("{script}/domains/records"),
+        &[],
+        Body::Json(&body),
+    )? {
         reply if reply.ok() => {}
-        reply if reply.status == 409 && reply.codes().contains(&100116) && !own_unmarked.is_empty() => {
-            let (are, their) = if own_unmarked.len() == 1 { ("is", "its") } else { ("are", "their") };
+        reply
+            if reply.status == 409
+                && reply.codes().contains(&100116)
+                && !own_unmarked.is_empty() =>
+        {
+            let (are, their) = if own_unmarked.len() == 1 {
+                ("is", "its")
+            } else {
+                ("are", "their")
+            };
             return Err(format!(
                 "{}. {} {are} this Worker's own, and Cloudflare did not say whether {their} settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
                 reply.describe(),
@@ -1555,25 +2191,55 @@ fn plan_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Do
         Ok(reply) => Err(access::described(&reply, DOMAINS_PERMISSION)),
         Err(e) => Err(e),
     };
-    let plan = sent(api.call("POST", &format!("{script}/domains/changeset?replace_state=true"), &[], Body::Json(origins)))?;
+    let plan = sent(api.call(
+        "POST",
+        &format!("{script}/domains/changeset?replace_state=true"),
+        &[],
+        Body::Json(origins),
+    ))?;
     // An answer that is not the plan (no result, or a list missing from it) stops here: read as "nothing to change", it
     // would let the list be sent with no check made
-    let Some(result) = plan.result().filter(|r| ["added", "updated", "removed", "conflicting"].iter().all(|key| matches!(r.get(key), Some(Json::Arr(_))))) else {
+    let Some(result) = plan.result().filter(|r| {
+        ["added", "updated", "removed", "conflicting"]
+            .iter()
+            .all(|key| matches!(r.get(key), Some(Json::Arr(_))))
+    }) else {
         return Err("Cloudflare's answer about the domains was not in the expected form (added, updated, removed, conflicting). No domain was changed".to_string());
     };
     let listed = |key: &str| result.get(key).map(Json::list).unwrap_or_default();
-    let host = |d: &Json| d.get("hostname").and_then(Json::str).unwrap_or("(a domain Cloudflare did not name)").to_string();
+    let host = |d: &Json| {
+        d.get("hostname")
+            .and_then(Json::str)
+            .unwrap_or("(a domain Cloudflare did not name)")
+            .to_string()
+    };
     let mut taken: Vec<String> = Vec::new();
     // This Worker's own domains that the plan marks as changed, and those it does not mark either way
     let mut own_changed: Vec<String> = Vec::new();
     let mut own_unmarked: Vec<String> = Vec::new();
     // Only an entry that says it is unchanged is passed over: one without the mark is looked up like a changed one
-    let to_check: Vec<&Json> = listed("updated").into_iter().filter(|d| d.get("modified") != Some(&Json::Bool(false))).collect();
+    let to_check: Vec<&Json> = listed("updated")
+        .into_iter()
+        .filter(|d| d.get("modified") != Some(&Json::Bool(false)))
+        .collect();
     let owners = run_bounded(&to_check, |d| {
         // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
-        let id = d.get("id").and_then(Json::str).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        let id = d.get("id").and_then(Json::str).filter(|id| {
+            !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
         match id {
-            Some(id) => Ok::<_, String>(sent(api.call("GET", &format!("/workers/domains/records/{id}"), &[], Body::None))?.result().and_then(|r| r.get("service")).and_then(Json::str).map(str::to_string)),
+            Some(id) => Ok::<_, String>(
+                sent(api.call(
+                    "GET",
+                    &format!("/workers/domains/records/{id}"),
+                    &[],
+                    Body::None,
+                ))?
+                .result()
+                .and_then(|r| r.get("service"))
+                .and_then(Json::str)
+                .map(str::to_string),
+            ),
             None => Ok(None),
         }
     })?;
@@ -1582,11 +2248,21 @@ fn plan_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Do
         match owner {
             Some(owner) if owner == name && marked_changed => own_changed.push(host(d)),
             Some(owner) if owner == name => own_unmarked.push(host(d)),
-            Some(owner) => taken.push(format!("{} is a custom domain of the Worker {owner}", host(d))),
-            None => taken.push(format!("{} is a custom domain already, and Cloudflare did not say of which Worker", host(d))),
+            Some(owner) => taken.push(format!(
+                "{} is a custom domain of the Worker {owner}",
+                host(d)
+            )),
+            None => taken.push(format!(
+                "{} is a custom domain already, and Cloudflare did not say of which Worker",
+                host(d)
+            )),
         }
     }
-    taken.extend(listed("conflicting").into_iter().map(|d| format!("{} has a DNS record of its own", host(d))));
+    taken.extend(
+        listed("conflicting")
+            .into_iter()
+            .map(|d| format!("{} has a DNS record of its own", host(d))),
+    );
     if !taken.is_empty() {
         return Err(format!(
             "{}. No domain was changed. Free the name in the Cloudflare dashboard (remove it from that Worker, or delete the DNS record), or take it out of Worker::domains",
@@ -1600,22 +2276,39 @@ fn plan_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Do
     // stops here and says what the cause is. The way out named first keeps the site up; removing the domain from the
     // Worker would take it down until the next deploy
     if !own_changed.is_empty() {
-        let (it, its) = if own_changed.len() == 1 { ("is this Worker's own custom domain", "the domain") } else { ("are this Worker's own custom domains", "each domain") };
+        let (it, its) = if own_changed.len() == 1 {
+            ("is this Worker's own custom domain", "the domain")
+        } else {
+            ("are this Worker's own custom domains", "each domain")
+        };
         return Err(format!(
             "{} {it}, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. No domain was changed. In the Cloudflare dashboard, set {its} back to production traffic only, then deploy again: the site stays up. Removing {its} from the Worker works too, but the site does not answer there until the next deploy",
             own_changed.join(", ")
         ));
     }
     let hosts = |key: &str| listed(key).into_iter().map(host).collect();
-    Ok(DomainPlan { added: hosts("added"), removed: hosts("removed"), own_unmarked })
+    Ok(DomainPlan {
+        added: hosts("added"),
+        removed: hosts("removed"),
+        own_unmarked,
+    })
 }
 
 /// Fetches the account subdomain (only when `workers_dev` is true) and the Worker's secret names concurrently.
-fn fetch_report_info(api: &Api, script: &str, workers_dev: bool) -> (Option<String>, Option<Vec<String>>) {
+fn fetch_report_info(
+    api: &Api,
+    script: &str,
+    workers_dev: bool,
+) -> (Option<String>, Option<Vec<String>>) {
     let fetch_subdomain = || {
         api.call("GET", "/workers/subdomain", &[], Body::None)
             .ok()
-            .and_then(|r| r.result().and_then(|j| j.get("subdomain")).and_then(|s| s.str()).map(str::to_string))
+            .and_then(|r| {
+                r.result()
+                    .and_then(|j| j.get("subdomain"))
+                    .and_then(|s| s.str())
+                    .map(str::to_string)
+            })
     };
     let fetch_secrets = || {
         api.call("GET", &format!("{script}/secrets"), &[], Body::None)
@@ -1627,7 +2320,10 @@ fn fetch_report_info(api: &Api, script: &str, workers_dev: bool) -> (Option<Stri
         std::thread::scope(|s| {
             let secrets = s.spawn(fetch_secrets);
             let subdomain = fetch_subdomain();
-            (subdomain, secrets.join().expect("secrets lookup thread panicked"))
+            (
+                subdomain,
+                secrets.join().expect("secrets lookup thread panicked"),
+            )
         })
     } else {
         (None, fetch_secrets())
@@ -1636,7 +2332,17 @@ fn fetch_report_info(api: &Api, script: &str, workers_dev: bool) -> (Option<Stri
 
 /// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
 #[allow(clippy::too_many_arguments)]
-fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan, routes: &routes::Plan) {
+fn report(
+    api: &Api,
+    me: &Resolved,
+    name: &str,
+    script: &str,
+    words: &Words,
+    domains: &[String],
+    removed: &[String],
+    queues: &QueuePlan,
+    routes: &routes::Plan,
+) {
     let crons = me.crons().unwrap_or_default();
     let (subdomain, names) = fetch_report_info(api, script, me.workers_dev());
     println!("Deployed: {name}");
@@ -1644,19 +2350,38 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
     let url = if me.workers_dev() {
         match subdomain {
             Some(s) => format!("https://{name}.{s}.workers.dev"),
-            None => format!("enabled (could not fetch the account subdomain; {name}.<subdomain>.workers.dev)"),
+            None => format!(
+                "enabled (could not fetch the account subdomain; {name}.<subdomain>.workers.dev)"
+            ),
         }
     } else {
         "disabled".to_string()
     };
     println!("  workers.dev URL: {url}");
-    println!("  preview URLs: {}", if me.preview_urls() { "enabled" } else { "disabled" });
+    println!(
+        "  preview URLs: {}",
+        if me.preview_urls() {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
     // Shown only when the mode lists domains: without them the deploy neither reads nor changes the Worker's domains
     if !domains.is_empty() {
-        println!("  domains: {}", domains.iter().map(|d| format!("https://{d}")).collect::<Vec<_>>().join(", "));
+        println!(
+            "  domains: {}",
+            domains
+                .iter()
+                .map(|d| format!("https://{d}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if !removed.is_empty() {
-        println!("  domains removed (not in Worker::domains): {}", removed.join(", "));
+        println!(
+            "  domains removed (not in Worker::domains): {}",
+            removed.join(", ")
+        );
     }
     // The same for routes
     if !me.routes().is_empty() {
@@ -1664,7 +2389,10 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
     }
     let removed = routes.removed();
     if !removed.is_empty() {
-        println!("  routes removed (triggers::fetch_detached): {}", removed.join(", "));
+        println!(
+            "  routes removed (triggers::fetch_detached): {}",
+            removed.join(", ")
+        );
     }
     if !routes.gone.is_empty() {
         println!("  triggers::fetch_detached: nothing to remove at {} (there is no such route); the line can go", routes.gone.join(", "));
@@ -1672,13 +2400,36 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
     if !routes.undeclared.is_empty() {
         println!("  routes left as they are (this Worker's, not in {}): {}. To remove one, write triggers::fetch_detached(\"…\") with its pattern", hermet_build::CONFIG_RS, routes.undeclared.join(", "));
     }
-    println!("  cron: {}", if crons.is_empty() { "none".to_string() } else { crons.join(", ") });
+    println!(
+        "  cron: {}",
+        if crons.is_empty() {
+            "none".to_string()
+        } else {
+            crons.join(", ")
+        }
+    );
     // Shown only when there is something to say: a mode without queues, on a Worker that had no consumer, says nothing
     if !queues.attach.is_empty() {
-        println!("  queue consumers: {}", queues.attach.iter().map(|a| format!("{} receives from {}", a.consumer.consumer, a.consumer.queue)).collect::<Vec<_>>().join(", "));
+        println!(
+            "  queue consumers: {}",
+            queues
+                .attach
+                .iter()
+                .map(|a| format!("{} receives from {}", a.consumer.consumer, a.consumer.queue))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if !queues.detach.is_empty() {
-        println!("  queue consumers removed (triggers::queue_detached): {}", queues.detach.iter().map(|d| d.queue.as_str()).collect::<Vec<_>>().join(", "));
+        println!(
+            "  queue consumers removed (triggers::queue_detached): {}",
+            queues
+                .detach
+                .iter()
+                .map(|d| d.queue.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if !queues.not_attached.is_empty() {
         println!("  triggers::queue_detached: nothing to remove from {} (this Worker is not its consumer); the line can go", queues.not_attached.join(", "));
@@ -1687,7 +2438,10 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
         println!("  queues: the account's queues could not be read ({why}). This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at");
     }
     match names {
-        Some(names) if names.is_empty() => println!("  secrets: none (set the ones you need with hermet secret put <KEY>{})", words.flag),
+        Some(names) if names.is_empty() => println!(
+            "  secrets: none (set the ones you need with hermet secret put <KEY>{})",
+            words.flag
+        ),
         Some(names) => println!("  secrets: {}", names.join(", ")),
         // Never report a failure or an unexpected response as "none" (so installed Secrets are not mistaken for missing ones. Fixed on 2026-11-21,
         // after "none" was shown once even though a Secret was set)
@@ -1699,7 +2453,10 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
 /// An empty array gives `Some(empty)`. `None` when `result` is not an array or an item has no name.
 pub(crate) fn secret_names(result: &Json) -> Option<Vec<String>> {
     match result {
-        Json::Arr(items) => items.iter().map(|s| s.get("name").and_then(Json::str).map(str::to_string)).collect(),
+        Json::Arr(items) => items
+            .iter()
+            .map(|s| s.get("name").and_then(Json::str).map(str::to_string))
+            .collect(),
         _ => None,
     }
 }
@@ -1715,12 +2472,24 @@ pub(crate) struct Module {
 /// File names are not hard-coded (so a change in the layout of worker-build's output is less likely to break this).
 /// Non-relative imports such as `cloudflare:workers` are provided by the runtime, so they are not sent.
 pub(crate) fn collect_modules(main: &Path) -> Result<BTreeMap<String, Module>, String> {
-    let main = fs::canonicalize(main).map_err(|e| format!("{} does not exist (check the build output): {e}", main.display()))?;
-    let base = main.parent().ok_or("cannot read the folder of main")?.to_path_buf();
+    let main = fs::canonicalize(main).map_err(|e| {
+        format!(
+            "{} does not exist (check the build output): {e}",
+            main.display()
+        )
+    })?;
+    let base = main
+        .parent()
+        .ok_or("cannot read the folder of main")?
+        .to_path_buf();
     let mut found = BTreeMap::new();
     let mut queue = vec![main];
     while let Some(file) = queue.pop() {
-        let name = file.strip_prefix(&base).map_err(|_| format!("{} is outside the folder of main", file.display()))?.to_string_lossy().replace('\\', "/");
+        let name = file
+            .strip_prefix(&base)
+            .map_err(|_| format!("{} is outside the folder of main", file.display()))?
+            .to_string_lossy()
+            .replace('\\', "/");
         if found.contains_key(&name) {
             continue;
         }
@@ -1735,10 +2504,17 @@ pub(crate) fn collect_modules(main: &Path) -> Result<BTreeMap<String, Module>, S
         // Each file is read exactly once: its imports are found in, its record hash is taken of, and the upload sends these bytes
         let bytes = fs::read(&file).map_err(|e| format!("cannot read {name}: {e}"))?;
         if mime == "application/javascript+module" {
-            let text = std::str::from_utf8(&bytes).map_err(|e| format!("cannot read {name}: {e}"))?;
-            for spec in import_specifiers(text).into_iter().filter(|s| s.starts_with('.')) {
+            let text =
+                std::str::from_utf8(&bytes).map_err(|e| format!("cannot read {name}: {e}"))?;
+            for spec in import_specifiers(text)
+                .into_iter()
+                .filter(|s| s.starts_with('.'))
+            {
                 let next = file.parent().unwrap_or(&base).join(&spec);
-                queue.push(fs::canonicalize(&next).map_err(|e| format!("{spec}, imported by {name}, does not exist: {e}"))?);
+                queue.push(
+                    fs::canonicalize(&next)
+                        .map_err(|e| format!("{spec}, imported by {name}, does not exist: {e}"))?,
+                );
             }
         }
         found.insert(name, Module { bytes, mime });
@@ -1756,7 +2532,8 @@ pub(crate) fn import_specifiers(text: &str) -> Vec<String> {
         let key: Vec<char> = keyword.chars().collect();
         let mut i = 0;
         while i + key.len() <= chars.len() {
-            let at_word = chars[i..i + key.len()] == key[..] && (i == 0 || !is_word(chars[i - 1]) && chars[i - 1] != '.');
+            let at_word = chars[i..i + key.len()] == key[..]
+                && (i == 0 || !is_word(chars[i - 1]) && chars[i - 1] != '.');
             if !at_word {
                 i += 1;
                 continue;
@@ -1772,7 +2549,10 @@ pub(crate) fn import_specifiers(text: &str) -> Vec<String> {
                 }
             }
             if let Some(&quote) = chars.get(j).filter(|c| **c == '"' || **c == '\'') {
-                if let Some(len) = chars[j + 1..].iter().position(|c| *c == quote || *c == '\n') {
+                if let Some(len) = chars[j + 1..]
+                    .iter()
+                    .position(|c| *c == quote || *c == '\n')
+                {
                     if chars[j + 1 + len] == quote {
                         out.push(chars[j + 1..j + 1 + len].iter().collect());
                     }
@@ -1786,12 +2566,20 @@ pub(crate) fn import_specifiers(text: &str) -> Vec<String> {
 
 /// `hermet secret put <KEY> [--mode <name>]`: the value is read from stdin (so it does not stay on the command line).
 pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
-    let Options { env, dir, rest, input } = options(args, "secret put", true)?;
+    let Options {
+        env,
+        dir,
+        rest,
+        input,
+    } = options(args, "secret put", true)?;
     let key = match rest.as_slice() {
         ["put", key] => *key,
         _ => return Err("usage: hermet secret put <KEY> [--mode <name>] (the value is read from standard input)".to_string()),
     };
-    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.starts_with(|c: char| c.is_ascii_digit()) {
+    if key.is_empty()
+        || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || key.starts_with(|c: char| c.is_ascii_digit())
+    {
         return Err(format!("the secret name ({key}) must contain only alphanumeric characters and _ and must not start with a digit"));
     }
     // The binding Hermet adds to every Worker: a secret of that name would be a second binding of the name
@@ -1810,7 +2598,9 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     let name = worker_name(&me)?;
     let Some((api, value)) = prepare_and_connect(auth, &me, &words, || {
         let mut value = String::new();
-        std::io::stdin().read_to_string(&mut value).map_err(|e| format!("cannot read the value from standard input: {e}"))?;
+        std::io::stdin()
+            .read_to_string(&mut value)
+            .map_err(|e| format!("cannot read the value from standard input: {e}"))?;
         if value.ends_with('\n') {
             value.pop();
             if value.ends_with('\r') {
@@ -1821,11 +2611,21 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
             return Err("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | hermet secret put KEY)".to_string());
         }
         Ok(Some(value))
-    })? else {
+    })?
+    else {
         return Ok(ExitCode::from(1));
     };
-    let body = format!("{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}", json_string(key), json_string(&value));
-    let reply = api.call("PUT", &format!("/workers/scripts/{name}/secrets"), &[], Body::Json(&body))?;
+    let body = format!(
+        "{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}",
+        json_string(key),
+        json_string(&value)
+    );
+    let reply = api.call(
+        "PUT",
+        &format!("/workers/scripts/{name}/secrets"),
+        &[],
+        Body::Json(&body),
+    )?;
     if reply.ok() {
         println!("Set secret {key} on {name} ({})", words.target);
         return Ok(ExitCode::SUCCESS);
@@ -1833,14 +2633,21 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     // The Worker does not exist yet (10007). A Secret can only be set once the Worker exists, so ask for a deploy first
     if reply.codes().contains(&10007) {
         println!("Failed: the Worker {name} does not exist yet. Nothing was written");
-        println!("  run hermet deploy{} first, then run secret put again", words.flag);
+        println!(
+            "  run hermet deploy{} first, then run secret put again",
+            words.flag
+        );
     } else {
         // Not `describe()`: an answer that repeats the value must not put it on the terminal (and into a CI log).
         // The status and the numeric codes only, whatever the answer holds and however it writes it
         println!("Failed: setting the secret ({})", reply.describe_codes());
         println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
         // What Hermet knows of the code: chosen by the code alone, so it holds nothing of the answer
-        for line in codes::secret(&reply.codes(), &name, &format!("hermet secret put {key}{}", words.flag)) {
+        for line in codes::secret(
+            &reply.codes(),
+            &name,
+            &format!("hermet secret put {key}{}", words.flag),
+        ) {
             println!("  {line}");
         }
     }
@@ -1853,10 +2660,20 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
 /// `remove` takes an older key away, and with it the sessions whose cookies it signed.
 pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
     const USAGE: &str = "usage: hermet session-key add [--mode <name>]  or  hermet session-key remove <number> [--mode <name>]";
-    let Options { env, dir, rest, input } = options(args, "session-key", true)?;
+    let Options {
+        env,
+        dir,
+        rest,
+        input,
+    } = options(args, "session-key", true)?;
     let remove = match rest.as_slice() {
         ["add"] => None,
-        ["remove", number] => Some(hermet_syntax::session_key_digits(number).ok_or_else(|| format!("session-key remove: {number} is not the number of a session key (1 to {})", hermet_syntax::SESSION_KEY_NUMBER_MAX))?),
+        ["remove", number] => Some(hermet_syntax::session_key_digits(number).ok_or_else(|| {
+            format!(
+                "session-key remove: {number} is not the number of a session key (1 to {})",
+                hermet_syntax::SESSION_KEY_NUMBER_MAX
+            )
+        })?),
         _ => return Err(USAGE.to_string()),
     };
     let auth = Authentication::prepare(&dir, input)?;
@@ -1881,10 +2698,22 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
     };
-    let list = |numbers: &[u32]| if numbers.is_empty() { "none".to_string() } else { numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") };
+    let list = |numbers: &[u32]| {
+        if numbers.is_empty() {
+            "none".to_string()
+        } else {
+            numbers
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
     let newest = numbers.last().copied();
     let check_previews = || {
-        println!("  check the preview URLs for {name} in Cloudflare. Older versions keep their keys");
+        println!(
+            "  check the preview URLs for {name} in Cloudflare. Older versions keep their keys"
+        );
         println!("  to disable previews, set .preview_urls(false) in cloudflare.rs and run hermet deploy{}", words.flag);
     };
     let Some(number) = remove else {
@@ -1897,19 +2726,36 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
         let key_name = hermet_syntax::session_key_name(next);
-        let body = format!("{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}", json_string(&key_name), json_string(&new_session_key()?));
+        let body = format!(
+            "{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}",
+            json_string(&key_name),
+            json_string(&new_session_key()?)
+        );
         let reply = api.call("PUT", &format!("{script}/secrets"), &[], Body::Json(&body))?;
         if !reply.ok() {
             // Not `describe()`: the request carried the key (see `secret`)
-            println!("Failed: adding the session key {next} ({})", reply.describe_codes());
+            println!(
+                "Failed: adding the session key {next} ({})",
+                reply.describe_codes()
+            );
             println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
-            for line in codes::secret(&reply.codes(), &name, &format!("hermet session-key add{}", words.flag)) {
+            for line in codes::secret(
+                &reply.codes(),
+                &name,
+                &format!("hermet session-key add{}", words.flag),
+            ) {
                 println!("  {line}");
             }
-            println!("  the Worker's session keys before this command: {}", list(&numbers));
+            println!(
+                "  the Worker's session keys before this command: {}",
+                list(&numbers)
+            );
             return Ok(ExitCode::from(1));
         }
-        println!("Added the session key {next} to {name} ({}), as the secret {key_name}", words.target);
+        println!(
+            "Added the session key {next} to {name} ({}), as the secret {key_name}",
+            words.target
+        );
         println!("  new sessions are signed with it from now on");
         if !numbers.is_empty() {
             println!("  the sessions signed with the earlier keys ({}) go on as they are. Once they may end, or have expired, take a key away with hermet session-key remove <number>{}", list(&numbers), words.flag);
@@ -1925,15 +2771,35 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
     // key, or have none
     if newest == Some(number) {
         println!("Failed: {number} is the key the Worker {name} signs new sessions with. Nothing was written");
-        println!("  add the next key first (hermet session-key add{}), then remove this one", words.flag);
+        println!(
+            "  add the next key first (hermet session-key add{}), then remove this one",
+            words.flag
+        );
         return Ok(ExitCode::from(1));
     }
     let key_name = hermet_syntax::session_key_name(number);
-    if let Err(why) = api.call("DELETE", &format!("{script}/secrets/{key_name}"), &[], Body::None).and_then(|reply| if reply.ok() { Ok(()) } else { Err(reply.describe()) }) {
+    if let Err(why) = api
+        .call(
+            "DELETE",
+            &format!("{script}/secrets/{key_name}"),
+            &[],
+            Body::None,
+        )
+        .and_then(|reply| {
+            if reply.ok() {
+                Ok(())
+            } else {
+                Err(reply.describe())
+            }
+        })
+    {
         println!("Failed: removing the session key {number} ({why})");
         return Ok(ExitCode::from(1));
     }
-    println!("Removed the session key {number} from {name} ({})", words.target);
+    println!(
+        "Removed the session key {number} from {name} ({})",
+        words.target
+    );
     println!("  the new Worker version no longer accepts cookies signed with it. The Worker's session keys now: {}", list(&numbers.iter().copied().filter(|n| *n != number).collect::<Vec<_>>()));
     check_previews();
     Ok(ExitCode::SUCCESS)
@@ -1946,10 +2812,18 @@ mod tests {
     /// hermet dev's build keeps the features and gives one profile, whether or not the command names --release
     #[test]
     fn the_development_command_replaces_the_profile_alone() {
-        let of = |command: &str| development_command(command.split(' ').map(str::to_string).collect()).join(" ");
+        let of = |command: &str| {
+            development_command(command.split(' ').map(str::to_string).collect()).join(" ")
+        };
         assert_eq!(of("worker-build --release"), "worker-build --dev");
-        assert_eq!(of("worker-build --release --features a,b"), "worker-build --dev --features a,b");
-        assert_eq!(of("worker-build --features a"), "worker-build --dev --features a");
+        assert_eq!(
+            of("worker-build --release --features a,b"),
+            "worker-build --dev --features a,b"
+        );
+        assert_eq!(
+            of("worker-build --features a"),
+            "worker-build --dev --features a"
+        );
     }
 
     #[test]
@@ -1969,18 +2843,35 @@ mod tests {
 
     #[test]
     fn token_sources_are_exclusive_and_only_for_remote_operations() {
-        let args = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<String>>();
-        for flags in ["--token-helper", "--token-helper --mode test", "--token-prompt --token-helper helper", "--token-prompt --token-prompt", "--token-helper one --token-helper two"] {
+        let args = |line: &str| {
+            line.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        };
+        for flags in [
+            "--token-helper",
+            "--token-helper --mode test",
+            "--token-prompt --token-helper helper",
+            "--token-prompt --token-prompt",
+            "--token-helper one --token-helper two",
+        ] {
             assert!(options(&args(flags), "deploy", true).is_err(), "{flags}");
         }
         for flags in ["--token-prompt", "--token-helper helper"] {
             assert!(common(&args(flags), "build").is_err());
             assert!(common(&args(flags), "dev").is_err());
-            assert!(options(&args(flags), "deploy", true).unwrap().input.is_some());
+            assert!(options(&args(flags), "deploy", true)
+                .unwrap()
+                .input
+                .is_some());
         }
     }
 
-    const CREDENTIALS_SET: [&str; 3] = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_HERMET_TEST_TOKEN", "CF_API_TOKEN"];
+    const CREDENTIALS_SET: [&str; 3] = [
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_HERMET_TEST_TOKEN",
+        "CF_API_TOKEN",
+    ];
     const CREDENTIALS_CHILD: &str = "HERMET_TEST_CREDENTIALS_CHILD";
 
     /// Cloudflare credentials are not passed to the build child process (other environment variables are).
@@ -1999,7 +2890,13 @@ mod tests {
         // (what the caller's environment holds for RUST_LIB_BACKTRACE, what the build must see)
         for (callers, expected) in [(None, "0"), (Some("1"), "1")] {
             let mut c = Command::new(std::env::current_exe().unwrap());
-            c.args(["--exact", "deploy::tests::build_process_drops_cloudflare_credentials", "--test-threads=1"]).env(CREDENTIALS_CHILD, expected).env("HERMET_TEST_KEPT", "kept");
+            c.args([
+                "--exact",
+                "deploy::tests::build_process_drops_cloudflare_credentials",
+                "--test-threads=1",
+            ])
+            .env(CREDENTIALS_CHILD, expected)
+            .env("HERMET_TEST_KEPT", "kept");
             // Whatever the machine that runs the tests has for it does not decide the result
             c.env_remove(hermet_build::LIB_BACKTRACE_ENV);
             if let Some(value) = callers {
@@ -2012,7 +2909,10 @@ mod tests {
             let out = c.output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success(), "the check in a separate process failed (RUST_LIB_BACKTRACE of the caller: {callers:?}): {text}{}", String::from_utf8_lossy(&out.stderr));
-            assert!(text.contains("1 passed"), "expected exactly this one test to run in the separate process: {text}");
+            assert!(
+                text.contains("1 passed"),
+                "expected exactly this one test to run in the separate process: {text}"
+            );
         }
     }
 
@@ -2022,13 +2922,22 @@ mod tests {
     #[cfg(unix)]
     fn check_build_process_env(backtrace: &str) {
         for k in CREDENTIALS_SET {
-            assert!(std::env::var_os(k).is_some(), "precondition: this process has {k}");
+            assert!(
+                std::env::var_os(k).is_some(),
+                "precondition: this process has {k}"
+            );
         }
         let script = format!(
             "for v in {}; do eval \"[ -z \\\"\\${{$v+x}}\\\" ]\" || exit 3; done; [ -n \"${{PATH+x}}\" ] && [ \"$HERMET_TEST_KEPT\" = kept ] || exit 4; [ \"$RUST_LIB_BACKTRACE\" = \"{backtrace}\" ] || exit 5",
             CREDENTIALS_SET.join(" ")
         );
-        let status = build_process(&["sh".to_string(), "-c".to_string(), script], Path::new("."), "default").status().unwrap();
+        let status = build_process(
+            &["sh".to_string(), "-c".to_string(), script],
+            Path::new("."),
+            "default",
+        )
+        .status()
+        .unwrap();
         assert_eq!(status.code(), Some(0), "3: a planted name was visible to the child. 4: other environment variables were lost. 5: RUST_LIB_BACKTRACE in the child is not {backtrace:?}");
     }
 
@@ -2053,19 +2962,33 @@ mod tests {
         ]);
         assert!(ClassChanges::of(None, Some(&known)).lines(false).is_empty());
         let empty = Json::parse(r#"{"exports_reconciliation":{"warnings":[],"deleted":[]}}"#);
-        assert!(ClassChanges::of(empty.as_ref(), Some(&known)).lines(false).is_empty());
+        assert!(ClassChanges::of(empty.as_ref(), Some(&known))
+            .lines(false)
+            .is_empty());
     }
 
     /// What Cloudflare answered to the uploads of the check on 2026-12-11, and what the deploy says from each
     #[test]
     fn the_answer_about_durable_object_classes_is_read() {
-        let changes = |part: &str| ClassChanges::of(Json::parse(&format!("{{\"exports_reconciliation\":{part}}}")).as_ref(), None);
+        let changes = |part: &str| {
+            ClassChanges::of(
+                Json::parse(&format!("{{\"exports_reconciliation\":{part}}}")).as_ref(),
+                None,
+            )
+        };
         let empty = r#""updated":[],"transferred":[],"transfer_pending":[],"warnings":[]"#;
-        let first = changes(&format!(r#"{{"created":["Counter"],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#));
-        assert_eq!(first.lines(false), ["Durable Object classes created: Counter"]);
+        let first = changes(&format!(
+            r#"{{"created":["Counter"],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#
+        ));
+        assert_eq!(
+            first.lines(false),
+            ["Durable Object classes created: Counter"]
+        );
         // The same declaration again: nothing was done, and nothing is said
         assert_eq!(changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#)).lines(false), [] as [String; 0]);
-        let renamed = changes(&format!(r#"{{"created":[],"deleted":["Unused"],"renamed":[{{"from":"Counter","to":"Room"}}],{empty},"info":[],"removable_entries":[]}}"#));
+        let renamed = changes(&format!(
+            r#"{{"created":[],"deleted":["Unused"],"renamed":[{{"from":"Counter","to":"Room"}}],{empty},"info":[],"removable_entries":[]}}"#
+        ));
         assert_eq!(renamed.lines(false), ["Durable Object classes renamed: Counter to Room (the objects and their data are the new class's)", "Durable Object classes deleted, with their objects and their data: Unused"]);
         let stale = changes(&format!(
             r#"{{"created":[],"deleted":[],"renamed":[],"updated":[],"transferred":[],"transfer_pending":[],"warnings":["a plain warning"],"info":[{{"class":"Counter","scenario":"stale_tombstone","message":"`renamed` tombstone for class 'Counter' has no effect."}}],"removable_entries":["Counter","Unused"]}}"#
@@ -2080,20 +3003,35 @@ mod tests {
         );
         // Hermet's two classes for WebSocket routes are one setting in cloudflare.rs: once their deletion is carried
         // out, the setting is what can be taken out, said once, after the site's own entries
-        let gone = changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":["HermetWebSocketRegistry","HermetWebSocketRoom","Unused"]}}"#));
+        let gone = changes(&format!(
+            r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":["HermetWebSocketRegistry","HermetWebSocketRoom","Unused"]}}"#
+        ));
         assert_eq!(gone.lines(false), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Unused\"), .websockets(WebSockets::DeleteData)"]);
         // The record's class alone, deleted by the setting of its own; and both settings written
-        let record_gone = changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":["HermetWebSocketRegistry"]}}"#));
+        let record_gone = changes(&format!(
+            r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":["HermetWebSocketRegistry"]}}"#
+        ));
         assert_eq!(record_gone.lines(true), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: .revocation_record(RevocationRecord::DeleteData)"]);
         assert_eq!(record_gone.lines(false), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: .websockets(WebSockets::DeleteData)"]);
         assert_eq!(gone.lines(true), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Unused\"), .websockets(WebSockets::DeleteData), .revocation_record(RevocationRecord::DeleteData)"]);
-        let deleted = changes(&format!(r#"{{"created":[],"deleted":["HermetWebSocketRegistry","HermetWebSocketRoom"],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#));
+        let deleted = changes(&format!(
+            r#"{{"created":[],"deleted":["HermetWebSocketRegistry","HermetWebSocketRoom"],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#
+        ));
         assert_eq!(deleted.lines(false), ["Durable Object classes deleted, with their objects and their data: HermetWebSocketRegistry, HermetWebSocketRoom"]);
         // A Worker without a class, and an answer without the part
-        assert_eq!(ClassChanges::of(Json::parse("{}").as_ref(), None), ClassChanges::default());
+        assert_eq!(
+            ClassChanges::of(Json::parse("{}").as_ref(), None),
+            ClassChanges::default()
+        );
         assert_eq!(ClassChanges::of(None, None), ClassChanges::default());
 
-        let refused = |errors: &str| classes_refused(Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(), "mode default", None);
+        let refused = |errors: &str| {
+            classes_refused(
+                Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(),
+                "mode default",
+                None,
+            )
+        };
         let orphan = refused(
             r#"[{"code":100402,"message":"Durable Object exports reconciliation failed:\n- [orphaned_provisioned_namespace] class 'Room': …","meta":{"details":[{"class":"Room","scenario":"orphaned_provisioned_namespace","message":"class 'Room' has a provisioned Durable Object namespace but is neither in code nor in `exports`.","suggestion":"declare …"}]}}]"#,
         )
@@ -2116,16 +3054,35 @@ mod tests {
             ["the class HermetWebSocketRegistry exists at Cloudflare with each user's record (the user's WebSocket connections and revocations), and mode default has no setting that keeps or deletes it. To keep it: on a site with WebSocket routes, .websockets(WebSockets::Enabled) or .websockets(WebSockets::DisabledKeepData) on the Worker; for the record of revocations alone, .revocation_record(RevocationRecord::Enabled). To delete it: .websockets(WebSockets::DeleteData), with what the routes' rooms stored, or .revocation_record(RevocationRecord::DeleteData). Cloudflare: class 'HermetWebSocketRegistry' has a provisioned Durable Object namespace."]
         );
         let other = refused(r#"[{"code":100402,"message":"failed","meta":{"details":[{"class":"Room","scenario":"config_export_not_in_code","message":"class 'Room' is declared as a live entry but is not exported."}]}}]"#).unwrap();
-        assert_eq!(other, ["Cloudflare: class 'Room' is declared as a live entry but is not exported."]);
+        assert_eq!(
+            other,
+            ["Cloudflare: class 'Room' is declared as a live entry but is not exported."]
+        );
         // The code without details: the message as a whole. Another code is not this refusal
-        assert_eq!(refused(r#"[{"code":100402,"message":"reconciliation failed"}]"#).unwrap(), ["Cloudflare: reconciliation failed"]);
-        assert_eq!(refused(r#"[{"code":10021,"message":"script will never generate a response"}]"#), None);
+        assert_eq!(
+            refused(r#"[{"code":100402,"message":"reconciliation failed"}]"#).unwrap(),
+            ["Cloudflare: reconciliation failed"]
+        );
+        assert_eq!(
+            refused(r#"[{"code":10021,"message":"script will never generate a response"}]"#),
+            None
+        );
 
         // An upload that carried a new session key: no text of the answer, also when the answer repeats the key in a
         // message, a class name or a scenario. A class is named only when it is one Hermet knows of
         let key = "k3yTHATwasSENTwithTHEupload0123456789abcdef";
-        let known = ["Room".to_string(), "HermetWebSocketRoom".to_string(), "HermetWebSocketRegistry".to_string()];
-        let carried = |errors: &str| classes_refused(Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(), "mode default", Some(&known));
+        let known = [
+            "Room".to_string(),
+            "HermetWebSocketRoom".to_string(),
+            "HermetWebSocketRegistry".to_string(),
+        ];
+        let carried = |errors: &str| {
+            classes_refused(
+                Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(),
+                "mode default",
+                Some(&known),
+            )
+        };
         let echoed = carried(&format!(
             r#"[{{"code":100402,"message":"failed: {key}","meta":{{"details":[{{"class":"{key}","scenario":"orphaned_provisioned_namespace","message":"class '{key}'"}},{{"class":"Room","scenario":"{key}","message":"{key}"}},{{"class":"HermetWebSocketRoom","scenario":"orphaned_provisioned_namespace","message":"{key}"}},{{"class":"HermetWebSocketRegistry","scenario":"orphaned_provisioned_namespace","message":"{key}"}}]}}}}]"#
         ))
@@ -2139,15 +3096,26 @@ mod tests {
                 "the class HermetWebSocketRegistry exists at Cloudflare with each user's record, and mode default has no setting that keeps or deletes it: .websockets(…) or .revocation_record(…) on the Worker",
             ]
         );
-        assert_eq!(carried(&format!(r#"[{{"code":100402,"message":"{key}"}}]"#)).unwrap(), ["no class is named"]);
-        assert_eq!(carried(&format!(r#"[{{"code":10021,"message":"{key}"}}]"#)), None);
+        assert_eq!(
+            carried(&format!(r#"[{{"code":100402,"message":"{key}"}}]"#)).unwrap(),
+            ["no class is named"]
+        );
+        assert_eq!(
+            carried(&format!(r#"[{{"code":10021,"message":"{key}"}}]"#)),
+            None
+        );
     }
 
     /// A session key is 32 random bytes in the form the Worker reads, and no two are the same
     #[test]
     fn session_keys_are_made_in_the_form_the_worker_reads() {
         let (a, b) = (new_session_key().unwrap(), new_session_key().unwrap());
-        assert!(hermet_syntax::session_key_value_ok(&a) && hermet_syntax::session_key_value_ok(&b), "{} {}", a.len(), b.len());
+        assert!(
+            hermet_syntax::session_key_value_ok(&a) && hermet_syntax::session_key_value_ok(&b),
+            "{} {}",
+            a.len(),
+            b.len()
+        );
         assert_ne!(a, b);
     }
 
@@ -2155,7 +3123,10 @@ mod tests {
     fn secret_names_only_from_a_proper_list() {
         let names = |text: &str| secret_names(&Json::parse(text).unwrap());
         assert_eq!(names(r#"[]"#), Some(vec![]));
-        assert_eq!(names(r#"[{"name":"A","type":"secret_text"},{"name":"B"}]"#), Some(vec!["A".to_string(), "B".to_string()]));
+        assert_eq!(
+            names(r#"[{"name":"A","type":"secret_text"},{"name":"B"}]"#),
+            Some(vec!["A".to_string(), "B".to_string()])
+        );
         // An unexpected shape is not "none"
         assert_eq!(names("null"), None);
         assert_eq!(names(r#"{"name":"A"}"#), None);
@@ -2166,7 +3137,16 @@ mod tests {
     #[test]
     fn finds_import_specifiers() {
         let js = "import { WorkerEntrypoint } from \"cloudflare:workers\";\nimport * as exports from './index_bg.js';\nimport \"./side.js\";\nexport * from \"./re.js\";\nconst m = await import( \"./lazy.js\" );\nconst platform = x.from(\"y\"); let important = 1; obj.import(\"./no.js\");";
-        assert_eq!(import_specifiers(js), ["cloudflare:workers", "./index_bg.js", "./re.js", "./side.js", "./lazy.js"]);
+        assert_eq!(
+            import_specifiers(js),
+            [
+                "cloudflare:workers",
+                "./index_bg.js",
+                "./re.js",
+                "./side.js",
+                "./lazy.js"
+            ]
+        );
     }
 
     #[test]
@@ -2174,22 +3154,46 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hermet-modules-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("build/snippets/a")).unwrap();
-        fs::write(dir.join("build/index.js"), "import { X } from \"cloudflare:workers\";\nimport * as e from \"./index_bg.js\";").unwrap();
-        fs::write(dir.join("build/index_bg.js"), "import w from \"./index_bg.wasm\";\nimport { f } from \"./snippets/a/inline0.js\";").unwrap();
+        fs::write(
+            dir.join("build/index.js"),
+            "import { X } from \"cloudflare:workers\";\nimport * as e from \"./index_bg.js\";",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("build/index_bg.js"),
+            "import w from \"./index_bg.wasm\";\nimport { f } from \"./snippets/a/inline0.js\";",
+        )
+        .unwrap();
         fs::write(dir.join("build/index_bg.wasm"), [0, 97, 115, 109]).unwrap();
-        fs::write(dir.join("build/snippets/a/inline0.js"), "export function f() {}").unwrap();
+        fs::write(
+            dir.join("build/snippets/a/inline0.js"),
+            "export function f() {}",
+        )
+        .unwrap();
         fs::write(dir.join("build/unused.js"), "").unwrap();
         let found = collect_modules(&dir.join("build/index.js")).unwrap();
         let listed: Vec<(&str, &str)> = found.iter().map(|(n, m)| (n.as_str(), m.mime)).collect();
         // The contents are the files' (read once, here)
         assert_eq!(found["index_bg.wasm"].bytes, [0, 97, 115, 109]);
-        assert_eq!(listed, [("index.js", "application/javascript+module"), ("index_bg.js", "application/javascript+module"), ("index_bg.wasm", "application/wasm"), ("snippets/a/inline0.js", "application/javascript+module")]);
+        assert_eq!(
+            listed,
+            [
+                ("index.js", "application/javascript+module"),
+                ("index_bg.js", "application/javascript+module"),
+                ("index_bg.wasm", "application/wasm"),
+                ("snippets/a/inline0.js", "application/javascript+module")
+            ]
+        );
         // A missing import target, or one outside the main folder, stops
         fs::write(dir.join("build/index.js"), "import \"./missing.js\";").unwrap();
-        assert!(collect_modules(&dir.join("build/index.js")).unwrap_err().contains("missing.js"));
+        assert!(collect_modules(&dir.join("build/index.js"))
+            .unwrap_err()
+            .contains("missing.js"));
         fs::write(dir.join("outside.js"), "").unwrap();
         fs::write(dir.join("build/index.js"), "import \"../outside.js\";").unwrap();
-        assert!(collect_modules(&dir.join("build/index.js")).unwrap_err().contains("outside"));
+        assert!(collect_modules(&dir.join("build/index.js"))
+            .unwrap_err()
+            .contains("outside"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2241,7 +3245,12 @@ mod tests {
                 }
             });
 
-            Self { base, addr, stop, accept_thread: Some(accept_thread) }
+            Self {
+                base,
+                addr,
+                stop,
+                accept_thread: Some(accept_thread),
+            }
         }
     }
 
@@ -2273,7 +3282,11 @@ mod tests {
         let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
         let len = head
             .split("\r\n")
-            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok()))
+            .find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+            })
             .unwrap_or(0);
         let mut body_len = buf.len() - (head_end + 4);
         while body_len < len {
@@ -2292,9 +3305,16 @@ mod tests {
 
         // 0 and 1 items run inline on the current thread.
         let main_id = std::thread::current().id();
-        assert_eq!(run_bounded::<usize, usize, String, _>(&[], |x| Ok(*x)).unwrap(), Vec::<usize>::new());
+        assert_eq!(
+            run_bounded::<usize, usize, String, _>(&[], |x| Ok(*x)).unwrap(),
+            Vec::<usize>::new()
+        );
         let one = run_bounded(&[42usize], |x| {
-            assert_eq!(std::thread::current().id(), main_id, "single item must not spawn a worker thread");
+            assert_eq!(
+                std::thread::current().id(),
+                main_id,
+                "single item must not spawn a worker thread"
+            );
             Ok::<usize, String>(*x + 1)
         })
         .unwrap();
@@ -2316,7 +3336,11 @@ mod tests {
         })
         .unwrap();
         assert_eq!(out, vec![0, 10, 20, 30, 40, 50, 60, 70]);
-        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY items in flight at the same time");
+        assert_eq!(
+            overlap.peak(),
+            MAX_API_CONCURRENCY,
+            "expected exactly MAX_API_CONCURRENCY items in flight at the same time"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // Fail-fast: 12 items. Items 0..4 run at the same time; item 0 fails, and the other three end after it. A worker
@@ -2364,7 +3388,10 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err, "err-0");
-        assert!(both.kept(), "the two items were not in flight at the same time, or item 1 did not end first");
+        assert!(
+            both.kept(),
+            "the two items were not in flight at the same time, or item 1 did not end first"
+        );
     }
 
     #[test]
@@ -2372,13 +3399,25 @@ mod tests {
         let mut slot = None;
         keep_lowest(&mut slot, 1, "err-1");
         keep_lowest(&mut slot, 0, "err-0");
-        assert_eq!(slot, Some((0, "err-0")), "a lower index replaces a higher one");
+        assert_eq!(
+            slot,
+            Some((0, "err-0")),
+            "a lower index replaces a higher one"
+        );
         let mut slot = None;
         keep_lowest(&mut slot, 0, "err-0");
         keep_lowest(&mut slot, 1, "err-1");
-        assert_eq!(slot, Some((0, "err-0")), "a higher index does not replace a lower one");
+        assert_eq!(
+            slot,
+            Some((0, "err-0")),
+            "a higher index does not replace a lower one"
+        );
         keep_lowest(&mut slot, 0, "again");
-        assert_eq!(slot, Some((0, "err-0")), "the same index does not replace the error kept");
+        assert_eq!(
+            slot,
+            Some((0, "err-0")),
+            "the same index does not replace the error kept"
+        );
     }
 
     #[test]
@@ -2413,13 +3452,22 @@ mod tests {
                     overlap_srv.wait_done(MAX_API_CONCURRENCY - 1);
                 }
             });
-            (200, format!(r#"{{"success":true,"errors":[],"result":{{"id":"{id}","service":"other-{idx}"}}}}"#))
+            (
+                200,
+                format!(
+                    r#"{{"success":true,"errors":[],"result":{{"id":"{id}","service":"other-{idx}"}}}}"#
+                ),
+            )
         });
 
         let api = Api::for_test(server.base.clone(), "acc", "tok");
         let err = set_domains(&api, "/workers/scripts/app", "app", "[]").unwrap_err();
 
-        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY lookups in flight at the same time");
+        assert_eq!(
+            overlap.peak(),
+            MAX_API_CONCURRENCY,
+            "expected exactly MAX_API_CONCURRENCY lookups in flight at the same time"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
         assert!(
             err.starts_with(
@@ -2452,25 +3500,53 @@ mod tests {
         let api = Api::for_test(server.base.clone(), "acc", "tok");
         let attach = vec![
             Attach {
-                consumer: QueueConsumer { consumer: "C1".to_string(), queue: "q1".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
+                consumer: QueueConsumer {
+                    consumer: "C1".to_string(),
+                    queue: "q1".to_string(),
+                    max_batch_size: None,
+                    max_batch_timeout: None,
+                    max_retries: None,
+                    dead_letter_queue: None,
+                },
                 settings: QueueConsumerSettings::default(),
                 queue_id: "qid-1".to_string(),
                 consumer_id: None,
             },
             Attach {
-                consumer: QueueConsumer { consumer: "C2".to_string(), queue: "q2".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
+                consumer: QueueConsumer {
+                    consumer: "C2".to_string(),
+                    queue: "q2".to_string(),
+                    max_batch_size: None,
+                    max_batch_timeout: None,
+                    max_retries: None,
+                    dead_letter_queue: None,
+                },
                 settings: QueueConsumerSettings::default(),
                 queue_id: "qid-2".to_string(),
                 consumer_id: Some("cid-2".to_string()),
             },
         ];
 
-        let outcome = apply_post_upload(&api, "/workers/scripts/app", "app", "[]", &attach, Some(r#"[{"hostname":"a.example.com"}]"#));
+        let outcome = apply_post_upload(
+            &api,
+            "/workers/scripts/app",
+            "app",
+            "[]",
+            &attach,
+            Some(r#"[{"hostname":"a.example.com"}]"#),
+        );
 
         assert!(outcome.cron.is_ok());
         assert!(matches!(outcome.queues, Some(Ok(()))));
-        assert_eq!(outcome.domains.unwrap().unwrap(), vec!["old.example.com".to_string()]);
-        assert_eq!(overlap.peak(), 4, "expected the 4 post-upload requests in flight at the same time");
+        assert_eq!(
+            outcome.domains.unwrap().unwrap(),
+            vec!["old.example.com".to_string()]
+        );
+        assert_eq!(
+            overlap.peak(),
+            4,
+            "expected the 4 post-upload requests in flight at the same time"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // Partial failure: domains succeeds and removes a hostname while cron fails -> outcome preserves removed
@@ -2481,21 +3557,51 @@ mod tests {
             } else if method == "POST" && path.contains("/domains/changeset") {
                 (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
             } else {
-                (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+                (
+                    200,
+                    r#"{"success":true,"errors":[],"result":{}}"#.to_string(),
+                )
             }
         });
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let outcome = apply_post_upload(&api, "/workers/scripts/app", "app", "[]", &[], Some(r#"[{"hostname":"a.example.com"}]"#));
+        let outcome = apply_post_upload(
+            &api,
+            "/workers/scripts/app",
+            "app",
+            "[]",
+            &[],
+            Some(r#"[{"hostname":"a.example.com"}]"#),
+        );
         let cron_err = outcome.cron.unwrap_err();
         let removed = outcome.domains.unwrap().unwrap();
         assert_eq!(removed, vec!["old.example.com".to_string()]);
-        let msg = format_failure("cron triggers", &cron_err, &["Worker upload", "custom domains"], &removed);
-        assert!(msg.contains("Failed: cron triggers (HTTP 500: cron boom (10000))\n"), "{msg}");
-        assert!(msg.contains("  steps already applied: Worker upload, custom domains\n"), "{msg}");
-        assert!(msg.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{msg}");
-        assert!(msg.contains("  run the same command again to complete all steps\n"), "{msg}");
+        let msg = format_failure(
+            "cron triggers",
+            &cron_err,
+            &["Worker upload", "custom domains"],
+            &removed,
+        );
+        assert!(
+            msg.contains("Failed: cron triggers (HTTP 500: cron boom (10000))\n"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("  steps already applied: Worker upload, custom domains\n"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("  domains removed (not in Worker::domains): old.example.com\n"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("  run the same command again to complete all steps\n"),
+            "{msg}"
+        );
         let msg_no_removed = format_failure("cron triggers", &cron_err, &["Worker upload"], &[]);
-        assert!(!msg_no_removed.contains("domains removed"), "{msg_no_removed}");
+        assert!(
+            !msg_no_removed.contains("domains removed"),
+            "{msg_no_removed}"
+        );
     }
 
     #[test]
@@ -2508,16 +3614,29 @@ mod tests {
 
         let server = MockServer::start(move |method, _| {
             assert_eq!(method, "DELETE");
-            overlap_srv.call(|| (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string()))
+            overlap_srv.call(|| {
+                (
+                    200,
+                    r#"{"success":true,"errors":[],"result":{}}"#.to_string(),
+                )
+            })
         });
 
         let detaches: Vec<Detach> = (0..6)
-            .map(|i| Detach { queue: format!("q-{i}"), queue_id: format!("qid-{i}"), consumer_id: format!("cid-{i}") })
+            .map(|i| Detach {
+                queue: format!("q-{i}"),
+                queue_id: format!("qid-{i}"),
+                consumer_id: format!("cid-{i}"),
+            })
             .collect();
         let api = Api::for_test(server.base.clone(), "acc", "tok");
         detach_queues(&api, &detaches).expect("all detaches succeed");
 
-        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY deletes in flight at the same time");
+        assert_eq!(
+            overlap.peak(),
+            MAX_API_CONCURRENCY,
+            "expected exactly MAX_API_CONCURRENCY deletes in flight at the same time"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
     }
 
@@ -2547,7 +3666,11 @@ mod tests {
         let (sub, secrets) = fetch_report_info(&api, "/workers/scripts/app", true);
         assert_eq!(sub.as_deref(), Some("my-sub"));
         assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
-        assert_eq!(overlap.peak(), 2, "expected /workers/subdomain and /secrets to be in flight at the same time");
+        assert_eq!(
+            overlap.peak(),
+            2,
+            "expected /workers/subdomain and /secrets to be in flight at the same time"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // When workers_dev is false, /workers/subdomain is not called.
@@ -2555,7 +3678,11 @@ mod tests {
         let (sub, secrets) = fetch_report_info(&api, "/workers/scripts/app", false);
         assert_eq!(sub, None);
         assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
-        assert_eq!(subdomain_calls.load(Ordering::SeqCst), 0, "expected /workers/subdomain not to be called when workers_dev is false");
+        assert_eq!(
+            subdomain_calls.load(Ordering::SeqCst),
+            0,
+            "expected /workers/subdomain not to be called when workers_dev is false"
+        );
     }
 
     fn queue_items_json(start: usize, count: usize) -> String {
@@ -2570,13 +3697,34 @@ mod tests {
     fn a_token_is_stopped_only_for_what_its_own_deploy_would_meet() {
         type Answer = (u16, &'static str);
         const OK: Answer = (200, r#"{"success":true,"errors":[],"result":{}}"#);
-        const REFUSED: Answer = (403, r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"result":null}"#);
-        const INVALID: Answer = (401, r#"{"success":false,"errors":[{"code":1000,"message":"Invalid API Token"}],"result":null}"#);
-        const NONE: Answer = (404, r#"{"success":false,"errors":[{"code":10007,"message":"no such Worker"}],"result":null}"#);
-        const ACTIVE: Answer = (200, r#"{"success":true,"errors":[],"result":{"status":"active"}}"#);
-        const EXPIRED: Answer = (200, r#"{"success":true,"errors":[],"result":{"status":"expired"}}"#);
-        const MALFORMED: Answer = (400, r#"{"success":false,"errors":[{"code":6003,"message":"Invalid request headers"}],"result":null}"#);
-        const BUSY: Answer = (500, r#"{"success":false,"errors":[{"code":10000,"message":"internal"}],"result":null}"#);
+        const REFUSED: Answer = (
+            403,
+            r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"result":null}"#,
+        );
+        const INVALID: Answer = (
+            401,
+            r#"{"success":false,"errors":[{"code":1000,"message":"Invalid API Token"}],"result":null}"#,
+        );
+        const NONE: Answer = (
+            404,
+            r#"{"success":false,"errors":[{"code":10007,"message":"no such Worker"}],"result":null}"#,
+        );
+        const ACTIVE: Answer = (
+            200,
+            r#"{"success":true,"errors":[],"result":{"status":"active"}}"#,
+        );
+        const EXPIRED: Answer = (
+            200,
+            r#"{"success":true,"errors":[],"result":{"status":"expired"}}"#,
+        );
+        const MALFORMED: Answer = (
+            400,
+            r#"{"success":false,"errors":[{"code":6003,"message":"Invalid request headers"}],"result":null}"#,
+        );
+        const BUSY: Answer = (
+            500,
+            r#"{"success":false,"errors":[{"code":10000,"message":"internal"}],"result":null}"#,
+        );
         const CHALLENGE: Answer = (403, "<html>");
         // The Worker's setting, the user's token, the account's token, the list of accounts -> what is concluded
         let check_with = |worker: Answer, user: Answer, account: Answer, accounts: Answer| {
@@ -2595,12 +3743,23 @@ mod tests {
         };
         let check = |worker, user, account| check_with(worker, user, account, INVALID);
         // A token of another account than the one the deploy goes to: it is valid, and the account is what to look at
-        assert!(check_with(REFUSED, INVALID, INVALID, OK).unwrap_err().starts_with("it cannot use the Worker app in the account acc ("));
+        assert!(check_with(REFUSED, INVALID, INVALID, OK)
+            .unwrap_err()
+            .starts_with("it cannot use the Worker app in the account acc ("));
         assert_eq!(check(OK, INVALID, INVALID), Ok(access::Worker::Exists));
         assert_eq!(check(NONE, INVALID, INVALID), Ok(access::Worker::New));
         // Not the token's failure, or not known to be: the deploy goes on as before
-        for (worker, user, account) in [(BUSY, INVALID, INVALID), (CHALLENGE, INVALID, INVALID), (MALFORMED, ACTIVE, INVALID), (MALFORMED, BUSY, INVALID)] {
-            assert_eq!(check(worker, user, account), Ok(access::Worker::Unknown), "{worker:?}");
+        for (worker, user, account) in [
+            (BUSY, INVALID, INVALID),
+            (CHALLENGE, INVALID, INVALID),
+            (MALFORMED, ACTIVE, INVALID),
+            (MALFORMED, BUSY, INVALID),
+        ] {
+            assert_eq!(
+                check(worker, user, account),
+                Ok(access::Worker::Unknown),
+                "{worker:?}"
+            );
         }
         // A token that is active, of a user or of the account, or that could not be asked about: its permissions
         for (user, account) in [(ACTIVE, INVALID), (INVALID, ACTIVE), (BUSY, BUSY)] {
@@ -2608,9 +3767,16 @@ mod tests {
             assert!(why.starts_with("it cannot use the Worker app in the account acc (HTTP 403: Authentication error (10000))") && why.contains("Workers Scripts: Edit"), "{why}");
         }
         for worker in [REFUSED, INVALID, MALFORMED] {
-            assert!(check(worker, INVALID, REFUSED).unwrap_err().starts_with("Cloudflare does not accept the token ("), "{worker:?}");
+            assert!(
+                check(worker, INVALID, REFUSED)
+                    .unwrap_err()
+                    .starts_with("Cloudflare does not accept the token ("),
+                "{worker:?}"
+            );
         }
-        assert!(check(REFUSED, EXPIRED, INVALID).unwrap_err().starts_with("the token is expired, not active ("));
+        assert!(check(REFUSED, EXPIRED, INVALID)
+            .unwrap_err()
+            .starts_with("the token is expired, not active ("));
     }
 
     /// The zones of the domains a deploy adds: found by name from the longest, asked once each, and never a failure.
@@ -2621,7 +3787,14 @@ mod tests {
         let server = MockServer::start(move |method, path| {
             assert_eq!(method, "GET");
             shared.lock().unwrap().push(path.clone());
-            let zone = |name: &str, id: &str| (200, format!(r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"{id}"}}]}}"#));
+            let zone = |name: &str, id: &str| {
+                (
+                    200,
+                    format!(
+                        r#"{{"success":true,"errors":[],"result":[{{"name":"{name}","id":"{id}"}}]}}"#
+                    ),
+                )
+            };
             match path.as_str() {
                 "/zones?name=good.example&account.id=acc" => zone("good.example", "z1"),
                 "/zones?name=closed.example&account.id=acc" => zone("closed.example", "z2"),
@@ -2635,12 +3808,37 @@ mod tests {
         let hosts = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         assert!(access::zones(&api, &hosts(&["good.example", "a.b.good.example"])).is_empty());
         let asked = log.lock().unwrap().clone();
-        assert_eq!(asked.iter().filter(|p| p.contains("name=good.example&")).count(), 1, "{asked:?}");
-        assert_eq!(asked.iter().filter(|p| p.ends_with("/z1/workers/routes")).count(), 1, "{asked:?}");
-        let lines = access::zones(&api, &hosts(&["www.closed.example", "closed.example", "hidden.example"]));
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|p| p.contains("name=good.example&"))
+                .count(),
+            1,
+            "{asked:?}"
+        );
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|p| p.ends_with("/z1/workers/routes"))
+                .count(),
+            1,
+            "{asked:?}"
+        );
+        let lines = access::zones(
+            &api,
+            &hosts(&["www.closed.example", "closed.example", "hidden.example"]),
+        );
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].starts_with("the token cannot read the Workers routes of the zone closed.example") && lines[0].contains("Workers Routes: Edit"), "{lines:?}");
-        assert!(lines[1].starts_with("the token does not show the zone of hidden.example"), "{lines:?}");
+        assert!(
+            lines[0]
+                .starts_with("the token cannot read the Workers routes of the zone closed.example")
+                && lines[0].contains("Workers Routes: Edit"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("the token does not show the zone of hidden.example"),
+            "{lines:?}"
+        );
     }
 
     /// The routes of a mode: read before the deploy writes, added when they are missing, removed when they are given up, and never taken.
@@ -2650,7 +3848,12 @@ mod tests {
         let shared = std::sync::Arc::clone(&log);
         let server = MockServer::start(move |method, path| {
             shared.lock().unwrap().push(format!("{method} {path}"));
-            let ok = |result: &str| (200, format!(r#"{{"success":true,"errors":[],"result":{result}}}"#));
+            let ok = |result: &str| {
+                (
+                    200,
+                    format!(r#"{{"success":true,"errors":[],"result":{result}}}"#),
+                )
+            };
             let refused = (403, r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"result":null}"#.to_string());
             match (method.as_str(), path.as_str()) {
                 (_, "/zones?name=example.com&account.id=acc") => ok(r#"[{"name":"example.com","id":"z1"}]"#),
@@ -2682,7 +3885,14 @@ mod tests {
         let api = Api::for_test(server.base.clone(), "acc", "tok");
         let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let plan = |names: &[&str]| routes::plan(&api, "app", &list(names), &[]);
-        let written = || log.lock().unwrap().iter().filter(|call| !call.starts_with("GET ")).cloned().collect::<Vec<_>>();
+        let written = || {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|call| !call.starts_with("GET "))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
 
         // No route declared: nothing is asked
         plan(&[]).unwrap();
@@ -2690,51 +3900,118 @@ mod tests {
 
         // The same routes again: nothing is written. The one that is not declared stays, and is named
         let same = plan(&["example.com/api/*"]).unwrap();
-        assert_eq!((same.undeclared.clone(), same.notes.len()), (list(&["example.com/old/*"]), 0));
+        assert_eq!(
+            (same.undeclared.clone(), same.notes.len()),
+            (list(&["example.com/old/*"]), 0)
+        );
         routes::apply(&api, "app", &same).unwrap();
         assert!(written().is_empty(), "{:?}", written());
 
         // A missing one is added alone, and what it shares paths with is said: the broader pattern and the narrower one
         let new = plan(&["example.com/api/*", "example.com/new/*"]).unwrap();
         assert_eq!(new.notes.len(), 2, "{:?}", new.notes);
-        assert!(new.notes[0].contains("shares paths with *example.com/* (the Worker front)") && new.notes[1].contains("https://example.com/new/special* (the Worker other)"), "{:?}", new.notes);
+        assert!(
+            new.notes[0].contains("shares paths with *example.com/* (the Worker front)")
+                && new.notes[1].contains("https://example.com/new/special* (the Worker other)"),
+            "{:?}",
+            new.notes
+        );
         routes::apply(&api, "app", &new).unwrap();
         assert_eq!(written(), ["POST /zones/z1/workers/routes"]);
-        assert_eq!(log.lock().unwrap().iter().filter(|call| call.starts_with("GET /zones?name=example.com")).count(), 2, "a zone is looked up once for each plan");
+        assert_eq!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.starts_with("GET /zones?name=example.com"))
+                .count(),
+            2,
+            "a zone is looked up once for each plan"
+        );
 
         // Not free: another Worker's, and one with no Worker. All are named, and nothing is written
-        let why = plan(&["example.com/taken/*", "example.com/off/*", "example.com/new/*"]).unwrap_err();
+        let why = plan(&[
+            "example.com/taken/*",
+            "example.com/off/*",
+            "example.com/new/*",
+        ])
+        .unwrap_err();
         assert!(why.starts_with("example.com/taken/* is a route of the Worker other; example.com/off/* is a route with no Worker"), "{why}");
         // A zone the token does not show, one whose routes it cannot read, and an answer in another form
-        assert!(plan(&["hidden.example/api/*"]).unwrap_err().starts_with("the token does not show the zone of hidden.example"));
+        assert!(plan(&["hidden.example/api/*"])
+            .unwrap_err()
+            .starts_with("the token does not show the zone of hidden.example"));
         let why = plan(&["closed.example/api/*"]).unwrap_err();
-        assert!(why.contains("the zone closed.example could not be read") && why.contains("Workers Routes: Edit"), "{why}");
-        assert!(plan(&["odd.example/api/*"]).unwrap_err().contains("not in the expected form"));
+        assert!(
+            why.contains("the zone closed.example could not be read")
+                && why.contains("Workers Routes: Edit"),
+            "{why}"
+        );
+        assert!(plan(&["odd.example/api/*"])
+            .unwrap_err()
+            .contains("not in the expected form"));
         assert_eq!(written().len(), 1);
 
         // A token that may only read passes the plan and is refused at the write: what was added before it is said
         let part = plan(&["example.com/new/*", "read.example/a", "read.example/b"]).unwrap();
         let why = routes::apply(&api, "app", &part).unwrap_err();
-        assert!(why.starts_with("read.example/a: HTTP 403") && why.contains("Workers Routes: Edit"), "{why}");
+        assert!(
+            why.starts_with("read.example/a: HTTP 403") && why.contains("Workers Routes: Edit"),
+            "{why}"
+        );
         assert!(why.ends_with("Done before it, and it stays: example.com/new/* added. Not done: read.example/a (to add), read.example/b (to add)"), "{why}");
 
         // Made since the list was read: this Worker's is as declared, and another Worker's is not taken
-        let why = routes::apply(&api, "app", &plan(&["late.example/a", "late.example/b"]).unwrap()).unwrap_err();
-        assert!(why.starts_with("late.example/b: HTTP 409") && why.contains("late.example/a added"), "{why}");
+        let why = routes::apply(
+            &api,
+            "app",
+            &plan(&["late.example/a", "late.example/b"]).unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            why.starts_with("late.example/b: HTTP 409") && why.contains("late.example/a added"),
+            "{why}"
+        );
 
         // Given up: this Worker's is removed, after what is added. One that is not there is no failure, and one that is
         // another Worker's stops before anything is written
         log.lock().unwrap().clear();
-        let detach = |names: &[&str], gone: &[&str]| routes::plan(&api, "app", &list(names), &list(gone));
-        let last = detach(&["example.com/new/*"], &["example.com/old/*", "example.com/never/*"]).unwrap();
-        assert_eq!((last.removed(), last.gone.clone(), last.undeclared.clone()), (list(&["example.com/old/*"]), list(&["example.com/never/*"]), list(&["example.com/api/*"])));
+        let detach =
+            |names: &[&str], gone: &[&str]| routes::plan(&api, "app", &list(names), &list(gone));
+        let last = detach(
+            &["example.com/new/*"],
+            &["example.com/old/*", "example.com/never/*"],
+        )
+        .unwrap();
+        assert_eq!(
+            (last.removed(), last.gone.clone(), last.undeclared.clone()),
+            (
+                list(&["example.com/old/*"]),
+                list(&["example.com/never/*"]),
+                list(&["example.com/api/*"])
+            )
+        );
         routes::apply(&api, "app", &last).unwrap();
-        assert_eq!(written(), ["POST /zones/z1/workers/routes", "DELETE /zones/z1/workers/routes/2"]);
-        assert!(detach(&[], &["example.com/taken/*"]).unwrap_err().starts_with("example.com/taken/* is a route of the Worker other. No route was changed"));
+        assert_eq!(
+            written(),
+            [
+                "POST /zones/z1/workers/routes",
+                "DELETE /zones/z1/workers/routes/2"
+            ]
+        );
+        assert!(detach(&[], &["example.com/taken/*"])
+            .unwrap_err()
+            .starts_with(
+                "example.com/taken/* is a route of the Worker other. No route was changed"
+            ));
         // Given to another Worker, or removed, since the plan was read
         log.lock().unwrap().clear();
-        let why = routes::apply(&api, "app", &detach(&[], &["example.com/api/*"]).unwrap()).unwrap_err();
-        assert!(why.starts_with("example.com/api/*: it is not this Worker's any more") && why.ends_with("Not done: example.com/api/* (to remove)"), "{why}");
+        let why =
+            routes::apply(&api, "app", &detach(&[], &["example.com/api/*"]).unwrap()).unwrap_err();
+        assert!(
+            why.starts_with("example.com/api/*: it is not this Worker's any more")
+                && why.ends_with("Not done: example.com/api/* (to remove)"),
+            "{why}"
+        );
         assert!(written().is_empty(), "{:?}", written());
     }
 
@@ -2757,12 +4034,18 @@ mod tests {
             })
         });
 
-        let me = Resolved::from_config_json(r#"{"mode":"default","wrangler":{"name":"app"}}"#, false).unwrap();
+        let me =
+            Resolved::from_config_json(r#"{"mode":"default","wrangler":{"name":"app"}}"#, false)
+                .unwrap();
         let api = Api::for_test(server.base.clone(), "acc", "tok");
         let (queue_res, keys_res) = preflight(&api, &me, "app", Some("/workers/scripts/app"));
         assert!(queue_res.unwrap().unread.is_none());
         assert!(matches!(keys_res.unwrap(), Some(SessionKeys::Numbers(v)) if v == [1]));
-        assert_eq!(overlap.peak(), 2, "expected plan_queues and session_keys to be in flight at the same time");
+        assert_eq!(
+            overlap.peak(),
+            2,
+            "expected plan_queues and session_keys to be in flight at the same time"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // Error precedence: when both pre-flight calls fail, both errors are returned and matching queue_res first
@@ -2780,7 +4063,8 @@ mod tests {
         )
         .unwrap();
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let (queue_res, keys_res) = preflight(&api, &me_with_queue, "app", Some("/workers/scripts/app"));
+        let (queue_res, keys_res) =
+            preflight(&api, &me_with_queue, "app", Some("/workers/scripts/app"));
         let first_err = match queue_res {
             Err(why) => format!("Failed: queues ({why})"),
             Ok(_) => match keys_res {
@@ -2808,7 +4092,12 @@ mod tests {
 
         let server = MockServer::start(move |method, path| {
             assert_eq!(method, "GET");
-            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            let page: usize = path
+                .split("page=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
             let start = (page - 1) * 100;
             let count = (520usize.saturating_sub(start)).min(100);
             let body = format!(
@@ -2833,14 +4122,23 @@ mod tests {
             assert_eq!(name, &format!("q-{i}"));
             assert_eq!(id, &format!("qid-{i}"));
         }
-        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY page fetches in flight");
+        assert_eq!(
+            overlap.peak(),
+            MAX_API_CONCURRENCY,
+            "expected exactly MAX_API_CONCURRENCY page fetches in flight"
+        );
         assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // result_info with total_count + per_page (without total_pages) also paginates concurrently.
         let overlap = Arc::new(crate::overlap::Overlap::new(2));
         let overlap_srv = Arc::clone(&overlap);
         let server = MockServer::start(move |_method, path| {
-            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            let page: usize = path
+                .split("page=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
             let start = (page - 1) * 100;
             let count = (250usize.saturating_sub(start)).min(100);
             let body = format!(
@@ -2865,7 +4163,12 @@ mod tests {
         let both = Arc::new(crate::overlap::Overlap::new(2));
         let both_srv = Arc::clone(&both);
         let server = MockServer::start(move |_method, path| {
-            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            let page: usize = path
+                .split("page=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
             if page == 1 {
                 return (
                     200,
@@ -2886,7 +4189,10 @@ mod tests {
         });
         let api = Api::for_test(server.base.clone(), "acc", "tok");
         let err = list_queues(&api).unwrap_err();
-        assert!(err.contains("page 2 boom"), "expected lowest-page error, got: {err}");
+        assert!(
+            err.contains("page 2 boom"),
+            "expected lowest-page error, got: {err}"
+        );
         assert!(both.kept());
     }
 
@@ -2903,12 +4209,22 @@ mod tests {
             let calls_srv = Arc::clone(&calls);
             let server = MockServer::start(move |_method, _path| {
                 calls_srv.fetch_add(1, Ordering::SeqCst);
-                (200, format!(r#"{{"success":true,"errors":[],"result":[{}],{result_info}}}"#, queue_items_json(0, 100)))
+                (
+                    200,
+                    format!(
+                        r#"{{"success":true,"errors":[],"result":[{}],{result_info}}}"#,
+                        queue_items_json(0, 100)
+                    ),
+                )
             });
             let api = Api::for_test(server.base.clone(), "acc", "tok");
             let queues = list_queues(&api).expect("exact 100 succeeds");
             assert_eq!(queues.len(), 100);
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "expected 1 request with {result_info}");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "expected 1 request with {result_info}"
+            );
         }
 
         // total_pages > 100 (or total_count > 10000) fails fast after page 1 without fetching pages 2..100.
@@ -2920,12 +4236,25 @@ mod tests {
             let calls_srv = Arc::clone(&calls);
             let server = MockServer::start(move |_method, _path| {
                 calls_srv.fetch_add(1, Ordering::SeqCst);
-                (200, format!(r#"{{"success":true,"errors":[],"result":[{}],{result_info}}}"#, queue_items_json(0, 100)))
+                (
+                    200,
+                    format!(
+                        r#"{{"success":true,"errors":[],"result":[{}],{result_info}}}"#,
+                        queue_items_json(0, 100)
+                    ),
+                )
             });
             let api = Api::for_test(server.base.clone(), "acc", "tok");
             let err = list_queues(&api).unwrap_err();
-            assert_eq!(err, "the account has more queues than hermet deploy reads (10000)");
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "expected fail-fast after page 1 with {result_info}");
+            assert_eq!(
+                err,
+                "the account has more queues than hermet deploy reads (10000)"
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "expected fail-fast after page 1 with {result_info}"
+            );
         }
     }
 
@@ -2936,7 +4265,12 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_srv = Arc::clone(&seen);
         let server = MockServer::start(move |_method, path| {
-            let page: usize = path.split("page=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap();
+            let page: usize = path
+                .split("page=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
             seen_srv.lock().unwrap().push(page);
             let (start, count) = match page {
                 1 => (0, 100),
@@ -2944,7 +4278,13 @@ mod tests {
                 3 => (200, 3),
                 _ => (0, 0),
             };
-            (200, format!(r#"{{"success":true,"errors":[],"result":[{}]}}"#, queue_items_json(start, count)))
+            (
+                200,
+                format!(
+                    r#"{{"success":true,"errors":[],"result":[{}]}}"#,
+                    queue_items_json(start, count)
+                ),
+            )
         });
 
         let api = Api::for_test(server.base.clone(), "acc", "tok");

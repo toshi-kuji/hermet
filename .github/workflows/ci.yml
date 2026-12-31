@@ -114,7 +114,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust (stable)
-        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+        run: rustup toolchain install stable --profile minimal --component rustfmt --target wasm32-unknown-unknown && rustup default stable
+      # website/ is a workspace of its own, and website.yml checks it
+      - name: cargo fmt --check (the root workspace and the CLI)
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path crates/hermet-cli/Cargo.toml
       # The CLI is a separate workspace (crates/hermet-cli/target). Cache that too (2026-11-23. Before, it was not cached, the CLI's dependencies
       # (HTTP and TLS) were rebuilt every time, and the CLI tests took about 68 s)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

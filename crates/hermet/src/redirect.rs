@@ -88,48 +88,99 @@ mod tests {
     use super::*;
 
     fn table<'a>(routes: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Go + 'a {
-        move |path| routes.iter().find(|(from, _)| *from == path).map_or(Go::Stay, |(_, to)| Go::to(*to))
+        move |path| {
+            routes
+                .iter()
+                .find(|(from, _)| *from == path)
+                .map_or(Go::Stay, |(_, to)| Go::to(*to))
+        }
     }
 
     #[test]
     fn stay_and_one_hop() {
         assert_eq!(resolve("/a", Go::Stay, table(&[])), Resolved::Stay);
-        assert_eq!(resolve("/a", Go::to("/b"), table(&[])), Resolved::To("/b".into()));
+        assert_eq!(
+            resolve("/a", Go::to("/b"), table(&[])),
+            Resolved::To("/b".into())
+        );
         // The destination may include a query. Routing looks only at the path
-        assert_eq!(resolve("/a", Go::to("/b?x=1"), table(&[])), Resolved::To("/b?x=1".into()));
+        assert_eq!(
+            resolve("/a", Go::to("/b?x=1"), table(&[])),
+            Resolved::To("/b?x=1".into())
+        );
     }
 
     #[test]
     fn follows_chain_to_the_end() {
         // /a → /b → /c. A single 302 to the final destination
-        assert_eq!(resolve("/a", Go::to("/b"), table(&[("/b", "/c")])), Resolved::To("/c".into()));
-        assert_eq!(resolve("/a", Go::to("/b"), table(&[("/b", "/c"), ("/c", "/d"), ("/d", "/e")])), Resolved::To("/e".into()));
+        assert_eq!(
+            resolve("/a", Go::to("/b"), table(&[("/b", "/c")])),
+            Resolved::To("/c".into())
+        );
+        assert_eq!(
+            resolve(
+                "/a",
+                Go::to("/b"),
+                table(&[("/b", "/c"), ("/c", "/d"), ("/d", "/e")])
+            ),
+            Resolved::To("/e".into())
+        );
     }
 
     #[test]
     fn loops_stay() {
         // Itself
-        assert!(matches!(resolve("/a", Go::to("/a"), table(&[])), Resolved::Loop(_)));
+        assert!(matches!(
+            resolve("/a", Go::to("/a"), table(&[])),
+            Resolved::Loop(_)
+        ));
         // Differing only in the query is still a loop, because the function does not see the query
-        assert!(matches!(resolve("/a", Go::to("/a?x=1"), table(&[])), Resolved::Loop(_)));
+        assert!(matches!(
+            resolve("/a", Go::to("/a?x=1"), table(&[])),
+            Resolved::Loop(_)
+        ));
         // A → B → A
         assert_eq!(
             resolve("/a", Go::to("/b"), table(&[("/b", "/a")])),
             Resolved::Loop(vec!["/a".into(), "/b".into(), "/a".into()])
         );
         // A → B → C → B
-        assert!(matches!(resolve("/a", Go::to("/b"), table(&[("/b", "/c"), ("/c", "/b")])), Resolved::Loop(_)));
+        assert!(matches!(
+            resolve("/a", Go::to("/b"), table(&[("/b", "/c"), ("/c", "/b")])),
+            Resolved::Loop(_)
+        ));
         // Exceeds the hop limit (/a → /b → /c → /d → /e → /f)
         let long = [("/b", "/c"), ("/c", "/d"), ("/d", "/e"), ("/e", "/f")];
-        assert!(matches!(resolve("/a", Go::to("/b"), table(&long)), Resolved::Loop(_)));
+        assert!(matches!(
+            resolve("/a", Go::to("/b"), table(&long)),
+            Resolved::Loop(_)
+        ));
     }
 
     #[test]
     fn invalid_targets_stay() {
-        for bad in ["https://evil.example/", "//evil.example", "/\\evil", "b", "", "/products/", "/a%2fb", "/x\n", "/日本", "/a b"] {
-            assert_eq!(resolve("/a", Go::to(bad), table(&[])), Resolved::Invalid(bad.into()), "{bad:?}");
+        for bad in [
+            "https://evil.example/",
+            "//evil.example",
+            "/\\evil",
+            "b",
+            "",
+            "/products/",
+            "/a%2fb",
+            "/x\n",
+            "/日本",
+            "/a b",
+        ] {
+            assert_eq!(
+                resolve("/a", Go::to(bad), table(&[])),
+                Resolved::Invalid(bad.into()),
+                "{bad:?}"
+            );
         }
         // An invalid destination at an intermediate hop also means no redirect
-        assert_eq!(resolve("/a", Go::to("/b"), table(&[("/b", "//evil")])), Resolved::Invalid("//evil".into()));
+        assert_eq!(
+            resolve("/a", Go::to("/b"), table(&[("/b", "//evil")])),
+            Resolved::Invalid("//evil".into())
+        );
     }
 }

@@ -61,7 +61,18 @@ impl<L: Locale> Here<L> {
     /// What `ctx.set_available_languages` keeps for the Shared Renderer. The last call wins.
     pub(crate) fn set_available(&self, languages: &[L]) {
         self.available.set(Said {
-            languages: languages.iter().map(|l| (L::ALL.iter().position(|of_site| of_site == l).unwrap_or(usize::MAX), l.tag())).collect(),
+            languages: languages
+                .iter()
+                .map(|l| {
+                    (
+                        L::ALL
+                            .iter()
+                            .position(|of_site| of_site == l)
+                            .unwrap_or(usize::MAX),
+                        l.tag(),
+                    )
+                })
+                .collect(),
             path_refused: |path| L::path(path).err().map(|why| why.to_string()),
             write: crate::runtime::name_languages,
         });
@@ -82,17 +93,32 @@ pub(crate) struct Said {
     pub(crate) languages: Vec<(usize, &'static str)>,
     /// Why a path without a language is none ([`Locale::path`])
     pub(crate) path_refused: fn(&str) -> Option<String>,
-    write: for<'a> fn(crate::runtime::RenderedPage<'a>, &Said, String) -> std::result::Result<String, String>,
+    write: for<'a> fn(
+        crate::runtime::RenderedPage<'a>,
+        &Said,
+        String,
+    ) -> std::result::Result<String, String>,
 }
 
 impl Available {
     fn set(&self, said: Said) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(said);
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(said);
     }
 
     /// Writes the languages into the page's HTML; as it is for a page whose `load` said none.
-    pub(crate) fn write(&self, page: crate::runtime::RenderedPage, html: String) -> std::result::Result<String, String> {
-        let said = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    pub(crate) fn write(
+        &self,
+        page: crate::runtime::RenderedPage,
+        html: String,
+    ) -> std::result::Result<String, String> {
+        let said = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         match said {
             Some(said) => (said.write)(page, &said, html),
             None => Ok(html),
@@ -112,7 +138,8 @@ impl<L: Locale> SiteLocale for L {
     const LOCALIZED: bool = true;
     fn current(lang: IslandLang) -> L {
         // The Gate passes a language of the site's, and the manifest refuses an Island of another type
-        lang.and_then(|lang| L::ALL.get(usize::from(lang.index)).copied()).unwrap_or(L::DEFAULT)
+        lang.and_then(|lang| L::ALL.get(usize::from(lang.index)).copied())
+            .unwrap_or(L::DEFAULT)
     }
     fn hooks() -> Option<&'static LocaleHooks> {
         Some(HooksOf::<L>::HOOKS)
@@ -122,14 +149,25 @@ impl<L: Locale> SiteLocale for L {
     }
     fn here() -> Here<L> {
         PAGE.with(|page| match &*page.borrow() {
-            Some((locale, path, available)) => Here { locale: L::ALL[usize::from(locale.index)], url: Url::local(path).unwrap_or_else(|| default_url::<L>()), available: available.clone() },
-            None => Here { locale: L::DEFAULT, url: default_url::<L>(), available: Default::default() },
+            Some((locale, path, available)) => Here {
+                locale: L::ALL[usize::from(locale.index)],
+                url: Url::local(path).unwrap_or_else(|| default_url::<L>()),
+                available: available.clone(),
+            },
+            None => Here {
+                locale: L::DEFAULT,
+                url: default_url::<L>(),
+                available: Default::default(),
+            },
         })
     }
 }
 
 fn default_url<L: Locale>() -> Url {
-    L::DEFAULT.url(&PagePath { path: "/".to_string(), _locale: PhantomData })
+    L::DEFAULT.url(&PagePath {
+        path: "/".to_string(),
+        _locale: PhantomData,
+    })
 }
 
 /// The languages a page is at: every language of the site, the ones of `.only_in(…)` (a bit per language, in the order
@@ -192,7 +230,12 @@ pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
 }
 
 /// [`with_page`], with where the `load` says the languages the page is available in.
-pub(crate) fn with_page_saying(locale: PageLocale, path: &str, available: &std::sync::Arc<Available>, f: &mut dyn FnMut()) {
+pub(crate) fn with_page_saying(
+    locale: PageLocale,
+    path: &str,
+    available: &std::sync::Arc<Available>,
+    f: &mut dyn FnMut(),
+) {
     struct Restore(Option<(PageLocale, std::rc::Rc<str>, std::sync::Arc<Available>)>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -200,7 +243,10 @@ pub(crate) fn with_page_saying(locale: PageLocale, path: &str, available: &std::
             PAGE.with(|page| *page.borrow_mut() = before);
         }
     }
-    let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace((locale, std::rc::Rc::from(path), available.clone()))));
+    let _restore = Restore(PAGE.with(|page| {
+        page.borrow_mut()
+            .replace((locale, std::rc::Rc::from(path), available.clone()))
+    }));
     // What the call writes before it returns its future (static generation polls it here, at once) is in the page's
     // language; what it writes later, the Shared Renderer's future writes in it ([`InLanguage`])
     let _rendering = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(locale))));
@@ -246,8 +292,12 @@ pub(crate) struct InLanguage<'a, T> {
 
 impl<T> std::future::Future for InLanguage<'_, T> {
     type Output = T;
-    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
-        let _restore = RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(self.locale))));
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<T> {
+        let _restore =
+            RestoreRendering(RENDERING.with(|rendering| rendering.replace(Some(self.locale))));
         self.work.as_mut().poll(cx)
     }
 }
@@ -255,12 +305,18 @@ impl<T> std::future::Future for InLanguage<'_, T> {
 /// The work `make` returns, run in `locale`: the call that makes it, and each poll of it ([`InLanguage`]). A handler or
 /// an Island may render a view before it returns its future (a closure that renders, then returns `async move { … }`),
 /// and that view is in the language too. As it is for none.
-pub(crate) fn made_in_language<'a, T: 'a>(locale: Option<PageLocale>, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+pub(crate) fn made_in_language<'a, T: 'a>(
+    locale: Option<PageLocale>,
+    make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
     in_language(locale, render_in(locale, make))
 }
 
 /// `work` run in `locale` ([`InLanguage`]), or as it is for none.
-pub(crate) fn in_language<'a, T: 'a>(locale: Option<PageLocale>, work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+pub(crate) fn in_language<'a, T: 'a>(
+    locale: Option<PageLocale>,
+    work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
     match locale {
         Some(locale) => Box::pin(InLanguage { locale, work }),
         None => work,
@@ -306,7 +362,10 @@ pub(crate) struct InSite<'a, T> {
 
 impl<T> std::future::Future for InSite<'_, T> {
     type Output = T;
-    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<T> {
         let _restore = RestoreSite(SITE_DEFAULT.with(|site| site.replace(Some(self.default))));
         self.work.as_mut().poll(cx)
     }
@@ -316,7 +375,6 @@ impl<T> std::future::Future for InSite<'_, T> {
 pub(crate) fn site_default_is_empty() -> bool {
     SITE_DEFAULT.with(|site| site.get().is_none())
 }
-
 
 /// The language `{hermet:lang}` and `{hermet:dir}` write: the page's, else the default of the site whose work is
 /// running. A site that declares no languages has neither, and its template stops there with the reason. (A page of
@@ -399,7 +457,10 @@ pub(crate) struct Watched<'a, T> {
 
 impl<T> std::future::Future for Watched<'_, T> {
     type Output = (T, bool);
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<(T, bool)> {
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<(T, bool)> {
         let this = self.get_mut();
         let _restore = RestoreRefused(FIELD_REFUSED.with(|refused| refused.replace(this.refused)));
         let poll = this.work.as_mut().poll(cx);
@@ -416,7 +477,9 @@ pub(crate) fn take_recorded() -> bool {
 }
 
 /// The work `make` returns, with its own record ([`Watched`]): what the call that makes it writes is in it too.
-pub(crate) fn watch<'a, T: 'a>(make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> Watched<'a, T> {
+pub(crate) fn watch<'a, T: 'a>(
+    make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+) -> Watched<'a, T> {
     let (work, refused) = watched(make);
     Watched { work, refused }
 }
@@ -510,9 +573,15 @@ impl<L: Locale> HooksOf<L> {
                 Some(read) => read(),
                 None => Ok(None),
             };
-            let routed = route_lazy::<L, _, worker::Error>(path, &|p| crate::runtime::found_at::<L>(app, p), &mut read_accept)?;
+            let routed = route_lazy::<L, _, worker::Error>(
+                path,
+                &|p| crate::runtime::found_at::<L>(app, p),
+                &mut read_accept,
+            )?;
             Ok(match routed {
-                Routed::Matched(_, (route, params), locale) => crate::runtime::ResolvedGet::Matched(route, params, locale),
+                Routed::Matched(_, (route, params), locale) => {
+                    crate::runtime::ResolvedGet::Matched(route, params, locale)
+                }
                 Routed::Unmatched(_) => crate::runtime::ResolvedGet::Unmatched,
                 Routed::NotFound => crate::runtime::ResolvedGet::LocaleNotFound,
                 Routed::Redirect(to) => crate::runtime::ResolvedGet::Redirect(to),
@@ -529,7 +598,12 @@ impl<L: Locale> HooksOf<L> {
     };
 
     pub(crate) const LOGIN: &'static LoginHooks = &LoginHooks {
-        listed_url: |path, langs, index| match listed_by::<L, ()>(path, langs, |written| [index, default_index::<L>()].into_iter().chain(0..L::ALL.len()).find(|i| written.has(*i))) {
+        listed_url: |path, langs, index| match listed_by::<L, ()>(path, langs, |written| {
+            [index, default_index::<L>()]
+                .into_iter()
+                .chain(0..L::ALL.len())
+                .find(|i| written.has(*i))
+        }) {
             Routed::Redirect(url) => Some(url),
             _ => None,
         },
@@ -543,7 +617,11 @@ pub(crate) fn locale_index<L: Locale>(locale: L) -> PageLocale {
 
 pub(crate) fn locale_of<L: Locale>(index: usize) -> PageLocale {
     let l = L::ALL[index];
-    PageLocale { index: index as u8, tag: l.tag(), dir: l.dir().as_str() }
+    PageLocale {
+        index: index as u8,
+        tag: l.tag(),
+        dir: l.dir().as_str(),
+    }
 }
 
 fn default_index<L: Locale>() -> usize {
@@ -560,7 +638,10 @@ fn route_lazy<'a, L: Locale, T, E>(
 ) -> Result<Routed<'a, T>, E> {
     let end = path[1..].find('/').map_or(path.len(), |i| i + 1);
     let first = &path[1..end];
-    if let Some(index) = L::ALL.iter().position(|l| l.prefix().is_some_and(|p| p.as_str() == first)) {
+    if let Some(index) = L::ALL
+        .iter()
+        .position(|l| l.prefix().is_some_and(|p| p.as_str() == first))
+    {
         let rest = if end == path.len() { "/" } else { &path[end..] };
         return Ok(match found(rest) {
             Found::Page(langs, matched) | Found::Listed(langs, matched) if langs.has(index) => {
@@ -582,9 +663,11 @@ fn route_lazy<'a, L: Locale, T, E>(
         #[cfg(feature = "markdown")]
         Found::Folder => Ok(Routed::Unmatched(path)),
         // One page at its path: written in the default language ({hermet:lang})
-        Found::Page(PageLangs::UNLOCALIZED, matched) => {
-            Ok(Routed::Matched(path, matched, Some(locale_of::<L>(default_index::<L>()))))
-        }
+        Found::Page(PageLangs::UNLOCALIZED, matched) => Ok(Routed::Matched(
+            path,
+            matched,
+            Some(locale_of::<L>(default_index::<L>())),
+        )),
         Found::Page(langs, matched) | Found::Listed(langs, matched) => {
             if L::DEFAULT.prefix().is_some() {
                 let accept = accept()?;
@@ -607,7 +690,11 @@ fn route_lazy<'a, L: Locale, T, E>(
 }
 
 #[cfg(test)]
-fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Option<&str>) -> Routed<'a> {
+fn route<'a, L: Locale>(
+    path: &'a str,
+    found: &dyn Fn(&str) -> Found,
+    accept: Option<&str>,
+) -> Routed<'a> {
     let mut read = || Ok::<Option<String>, std::convert::Infallible>(accept.map(str::to_string));
     match route_lazy::<L, (), std::convert::Infallible>(path, found, &mut read) {
         Ok(routed) => routed,
@@ -623,12 +710,20 @@ fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Op
 /// to the path without it (`crate::page_path`), so both spellings are looked up, the language is chosen among the
 /// languages of both, and the redirect is to the URL that was written in that language: the spelling without a `/`
 /// at its end when the list wrote both.
-fn listed<'a, L: Locale, T>(path: &'a str, langs: PageLangs, accept: Option<&str>) -> Routed<'a, T> {
+fn listed<'a, L: Locale, T>(
+    path: &'a str,
+    langs: PageLangs,
+    accept: Option<&str>,
+) -> Routed<'a, T> {
     listed_by::<L, T>(path, langs, |written| choose::<L>(accept, written))
 }
 
 /// [`listed`], with the language chosen by `pick` among the languages the URL was written in (and the page is in)
-fn listed_by<'a, L: Locale, T>(path: &'a str, langs: PageLangs, pick: impl Fn(PageLangs) -> Option<usize>) -> Routed<'a, T> {
+fn listed_by<'a, L: Locale, T>(
+    path: &'a str,
+    langs: PageLangs,
+    pick: impl Fn(PageLangs) -> Option<usize>,
+) -> Routed<'a, T> {
     // `/` itself is the top page, written at `/en` (the empty path) or `/en/`
     let spellings: [String; 2] = match path {
         "/" => [String::new(), "/".to_string()],
@@ -641,7 +736,9 @@ fn listed_by<'a, L: Locale, T>(path: &'a str, langs: PageLangs, pick: impl Fn(Pa
             Ok(found) => *mask = found.unwrap_or(0),
         }
     }
-    let Some(index) = pick(langs.and(PageLangs::only(written[0] | written[1]))) else { return Routed::NotFound };
+    let Some(index) = pick(langs.and(PageLangs::only(written[0] | written[1]))) else {
+        return Routed::NotFound;
+    };
     let spelling = match written[0] >> index & 1 {
         1 => &spellings[0],
         _ => &spellings[1],
@@ -661,7 +758,9 @@ fn listed_by<'a, L: Locale, T>(path: &'a str, langs: PageLangs, pick: impl Fn(Pa
 /// width of the mask and its bits are checked again here, on what the lookup gives.
 fn written_in<L: Locale>(path: &str) -> Result<Option<u64>, String> {
     let languages = L::ALL.len();
-    let Some(mask) = record_lookup(path, languages)? else { return Ok(None) };
+    let Some(mask) = record_lookup(path, languages)? else {
+        return Ok(None);
+    };
     let width = hermet_syntax::langs_record::mask_bytes(languages);
     let mut bits = [0u8; 8];
     if mask.len() != width {
@@ -682,18 +781,34 @@ fn written_in<L: Locale>(path: &str) -> Result<Option<u64>, String> {
 fn record_lookup(path: &str, languages: usize) -> Result<Option<Vec<u8>>, String> {
     use worker::js_sys::{Function, Reflect, Uint8Array};
     use worker::wasm_bindgen::{JsCast, JsValue};
-    let find = Reflect::get(&worker::js_sys::global(), &JsValue::from_str("__hermetLangsOf")).map_err(|_| "the global object cannot be read".to_string())?;
+    let find = Reflect::get(
+        &worker::js_sys::global(),
+        &JsValue::from_str("__hermetLangsOf"),
+    )
+    .map_err(|_| "the global object cannot be read".to_string())?;
     let Some(find) = find.dyn_ref::<Function>() else {
         return Err(format!("the Worker has no record of the languages its generated pages were written in ({}): build and deploy it with hermet build", hermet_syntax::langs_record::JS_MODULE));
     };
-    let found = find.call2(&JsValue::NULL, &JsValue::from_str(path), &JsValue::from(languages as u32)).map_err(|e| {
-        let why = e.dyn_ref::<worker::js_sys::Error>().map(|e| String::from(e.message())).unwrap_or_else(|| "it failed".to_string());
-        format!("the record of languages cannot be read: {why}")
-    })?;
+    let found = find
+        .call2(
+            &JsValue::NULL,
+            &JsValue::from_str(path),
+            &JsValue::from(languages as u32),
+        )
+        .map_err(|e| {
+            let why = e
+                .dyn_ref::<worker::js_sys::Error>()
+                .map(|e| String::from(e.message()))
+                .unwrap_or_else(|| "it failed".to_string());
+            format!("the record of languages cannot be read: {why}")
+        })?;
     if found.is_null() {
         return Ok(None);
     }
-    found.dyn_into::<Uint8Array>().map(|mask| Some(mask.to_vec())).map_err(|_| "the record of languages gave no mask".to_string())
+    found
+        .dyn_into::<Uint8Array>()
+        .map(|mask| Some(mask.to_vec()))
+        .map_err(|_| "the record of languages gave no mask".to_string())
 }
 
 std::thread_local! {
@@ -752,18 +867,27 @@ fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
     fn primary(tag: &str) -> &str {
         tag.split('-').next().unwrap_or("")
     }
-    let exactly = |range: &str| (0..L::ALL.len()).filter(allowed).find(|&i| L::ALL[i].tag().eq_ignore_ascii_case(range));
+    let exactly = |range: &str| {
+        (0..L::ALL.len())
+            .filter(allowed)
+            .find(|&i| L::ALL[i].tag().eq_ignore_ascii_case(range))
+    };
 
     let mut best_index: Option<usize> = None;
     let mut best_weight = 0_u16;
 
     for item in accept.unwrap_or("").split(',') {
         let mut parts = item.split(';');
-        let Some(range) = parts.next().map(str::trim) else { continue };
+        let Some(range) = parts.next().map(str::trim) else {
+            continue;
+        };
         if range.is_empty() || range == "*" {
             continue;
         }
-        let Some(weight) = parts.find_map(|p| p.trim().strip_prefix("q=")).map_or(Some(1000), quality) else {
+        let Some(weight) = parts
+            .find_map(|p| p.trim().strip_prefix("q="))
+            .map_or(Some(1000), quality)
+        else {
             continue;
         };
         if weight == 0 || weight <= best_weight {
@@ -776,7 +900,9 @@ fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
             if let Some(i) = exactly(lookup) {
                 break Some(i);
             }
-            let Some(at) = lookup.rfind('-') else { break None };
+            let Some(at) = lookup.rfind('-') else {
+                break None;
+            };
             lookup = &lookup[..at];
             if lookup.rfind('-').is_some_and(|at| lookup.len() - at == 2) {
                 lookup = &lookup[..lookup.len() - 2];
@@ -786,7 +912,9 @@ fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
         // order of the enum
         let found = found.or_else(|| {
             let range_primary = primary(range);
-            (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()).eq_ignore_ascii_case(range_primary))
+            (0..L::ALL.len())
+                .filter(allowed)
+                .find(|&i| primary(L::ALL[i].tag()).eq_ignore_ascii_case(range_primary))
         });
         if let Some(i) = found {
             if weight == 1000 {
@@ -834,15 +962,28 @@ fn fingerprint<L: Locale>() -> String {
     // FNV-1a over what the declaration decides: each language's tag, prefix and direction in order, and the default
     let mut text = String::new();
     for l in L::ALL {
-        text.push_str(&format!("{}|{}|{};", l.tag(), l.prefix().map_or("", |p| p.0), l.dir().as_str()));
+        text.push_str(&format!(
+            "{}|{}|{};",
+            l.tag(),
+            l.prefix().map_or("", |p| p.0),
+            l.dir().as_str()
+        ));
     }
     text.push_str(L::DEFAULT.tag());
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
     format!("{hash:016x}")
 }
 
 fn prefix_of<L: Locale>(segment: &str) -> Option<&'static str> {
-    L::ALL.iter().find(|l| l.prefix().is_some_and(|p| p.0.eq_ignore_ascii_case(segment))).map(|l| l.tag())
+    L::ALL
+        .iter()
+        .find(|l| {
+            l.prefix()
+                .is_some_and(|p| p.0.eq_ignore_ascii_case(segment))
+        })
+        .map(|l| l.tag())
 }
 
 #[cfg(test)]
@@ -905,10 +1046,17 @@ mod tests {
         assert_eq!(at::<L>("/pt-br/about", None), page::<L>("/about", 2));
         // The top page of a language is /ja; the Gate has already sent /ja/ there
         assert_eq!(at::<L>("/ja", None), page::<L>("/", 1));
-        assert_eq!(at::<L>("/", Some("ja")), page::<L>("/", 0), "no redirect when the default language has no prefix");
+        assert_eq!(
+            at::<L>("/", Some("ja")),
+            page::<L>("/", 0),
+            "no redirect when the default language has no prefix"
+        );
         // A prefix is matched as URLs are written: /JA/about is no language's path, and no page's
         assert_eq!(at::<L>("/JA/about", None), Routed::Unmatched("/JA/about"));
-        assert_eq!(at::<L>("/japan/about", None), Routed::Unmatched("/japan/about"));
+        assert_eq!(
+            at::<L>("/japan/about", None),
+            Routed::Unmatched("/japan/about")
+        );
         // A page in Japanese only: its English path is a 404, without its load
         assert_eq!(at::<L>("/ja/campaign", None), page::<L>("/campaign", 1));
         assert_eq!(at::<L>("/campaign", Some("ja")), Routed::NotFound);
@@ -917,7 +1065,10 @@ mod tests {
         assert_eq!(at::<L>("/status", None), page::<L>("/status", 0));
         assert_eq!(at::<L>("/ja/status", None), Routed::NotFound);
         // What is not a page is at its path only
-        assert_eq!(at::<L>("/feed.xml", None), Routed::Matched("/feed.xml", (), None));
+        assert_eq!(
+            at::<L>("/feed.xml", None),
+            Routed::Matched("/feed.xml", (), None)
+        );
         assert_eq!(at::<L>("/ja/feed.xml", None), Routed::NotFound);
         assert_eq!(at::<L>("/ja/unknown", None), Routed::NotFound);
         assert_eq!(at::<L>("/unknown", None), Routed::Unmatched("/unknown"));
@@ -927,21 +1078,47 @@ mod tests {
     fn with_a_prefix_on_every_language_a_path_without_one_redirects() {
         assert_eq!(at::<All>("/en/about", None), page::<All>("/about", 0));
         assert_eq!(at::<All>("/ja/about", None), page::<All>("/about", 1));
-        assert_eq!(at::<All>("/about", Some("ja-JP,ja;q=0.9,en;q=0.8")), Routed::Redirect("/ja/about".into()));
-        assert_eq!(at::<All>("/about", Some("en-US,en;q=0.9")), Routed::Redirect("/en/about".into()));
-        assert_eq!(at::<All>("/about", Some("fr")), Routed::Redirect("/en/about".into()), "a language the site does not have: the default");
-        assert_eq!(at::<All>("/about", None), Routed::Redirect("/en/about".into()));
+        assert_eq!(
+            at::<All>("/about", Some("ja-JP,ja;q=0.9,en;q=0.8")),
+            Routed::Redirect("/ja/about".into())
+        );
+        assert_eq!(
+            at::<All>("/about", Some("en-US,en;q=0.9")),
+            Routed::Redirect("/en/about".into())
+        );
+        assert_eq!(
+            at::<All>("/about", Some("fr")),
+            Routed::Redirect("/en/about".into()),
+            "a language the site does not have: the default"
+        );
+        assert_eq!(
+            at::<All>("/about", None),
+            Routed::Redirect("/en/about".into())
+        );
         assert_eq!(at::<All>("/", Some("ja")), Routed::Redirect("/ja".into()));
         // The table of the decision (#302): a page in Japanese only
         assert_eq!(at::<All>("/ja/campaign", None), page::<All>("/campaign", 1));
         assert_eq!(at::<All>("/en/campaign", None), Routed::NotFound);
-        assert_eq!(at::<All>("/campaign", Some("ja")), Routed::Redirect("/ja/campaign".into()));
-        assert_eq!(at::<All>("/campaign", Some("en")), Routed::Redirect("/ja/campaign".into()));
-        assert_eq!(at::<All>("/unknown", Some("ja")), Routed::Unmatched("/unknown"), "no page: no redirect (the Gate answers 404)");
+        assert_eq!(
+            at::<All>("/campaign", Some("ja")),
+            Routed::Redirect("/ja/campaign".into())
+        );
+        assert_eq!(
+            at::<All>("/campaign", Some("en")),
+            Routed::Redirect("/ja/campaign".into())
+        );
+        assert_eq!(
+            at::<All>("/unknown", Some("ja")),
+            Routed::Unmatched("/unknown"),
+            "no page: no redirect (the Gate answers 404)"
+        );
         // An unlocalized page and what is not a page stay at their paths
         assert_eq!(at::<All>("/status", Some("ja")), page::<All>("/status", 0));
         assert_eq!(at::<All>("/en/status", None), Routed::NotFound);
-        assert_eq!(at::<All>("/feed.xml", Some("ja")), Routed::Matched("/feed.xml", (), None));
+        assert_eq!(
+            at::<All>("/feed.xml", Some("ja")),
+            Routed::Matched("/feed.xml", (), None)
+        );
     }
 
     #[test]
@@ -980,7 +1157,12 @@ mod tests {
     fn listed_site(path: &str) -> Found {
         match path {
             "/" => Found::Listed(PageLangs::EVERY, ()),
-            _ if path.strip_prefix("/posts/").is_some_and(|slug| !slug.is_empty() && !slug.contains('/')) => Found::Listed(PageLangs::EVERY, ()),
+            _ if path
+                .strip_prefix("/posts/")
+                .is_some_and(|slug| !slug.is_empty() && !slug.contains('/')) =>
+            {
+                Found::Listed(PageLangs::EVERY, ())
+            }
             "/only-ja" => Found::Listed(PageLangs::only(1 << 1), ()),
             _ => Found::Nothing,
         }
@@ -991,71 +1173,150 @@ mod tests {
     }
 
     fn record(languages: usize, entries: &[(&str, u64)]) -> Vec<u8> {
-        hermet_syntax::langs_record::write(languages, &entries.iter().map(|(p, m)| (p.to_string(), *m)).collect()).unwrap()
+        hermet_syntax::langs_record::write(
+            languages,
+            &entries.iter().map(|(p, m)| (p.to_string(), *m)).collect(),
+        )
+        .unwrap()
     }
 
     #[test]
     fn a_page_of_a_list_is_redirected_among_the_languages_its_url_was_written_in() {
-        set_record(Some(record(2, &[("/posts/a", 0b11), ("/posts/b", 0b01), ("/posts/c/", 0b10), ("", 0b11), ("/only-ja", 0b11)])));
+        set_record(Some(record(
+            2,
+            &[
+                ("/posts/a", 0b11),
+                ("/posts/b", 0b01),
+                ("/posts/c/", 0b10),
+                ("", 0b11),
+                ("/only-ja", 0b11),
+            ],
+        )));
         // Written in both: the visitor's language
-        assert_eq!(listed_at::<All>("/posts/a", Some("ja")), Routed::Redirect("/ja/posts/a".into()));
-        assert_eq!(listed_at::<All>("/posts/a", None), Routed::Redirect("/en/posts/a".into()));
+        assert_eq!(
+            listed_at::<All>("/posts/a", Some("ja")),
+            Routed::Redirect("/ja/posts/a".into())
+        );
+        assert_eq!(
+            listed_at::<All>("/posts/a", None),
+            Routed::Redirect("/en/posts/a".into())
+        );
         // Written in English only: English, whatever the visitor asks for
-        assert_eq!(listed_at::<All>("/posts/b", Some("ja")), Routed::Redirect("/en/posts/b".into()));
+        assert_eq!(
+            listed_at::<All>("/posts/b", Some("ja")),
+            Routed::Redirect("/en/posts/b".into())
+        );
         // Written in no language: a 404, with no redirect
         assert_eq!(listed_at::<All>("/posts/x", Some("ja")), Routed::NotFound);
         assert_eq!(listed_at::<All>("/posts/x", None), Routed::NotFound);
         // Written as a folder: to the URL that was written
-        assert_eq!(listed_at::<All>("/posts/c", Some("en")), Routed::Redirect("/ja/posts/c/".into()));
+        assert_eq!(
+            listed_at::<All>("/posts/c", Some("en")),
+            Routed::Redirect("/ja/posts/c/".into())
+        );
         // The top page, written at /en and /ja
-        assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/ja".into()));
+        assert_eq!(
+            listed_at::<All>("/", Some("ja")),
+            Routed::Redirect("/ja".into())
+        );
         // The record does not add a language the page is not in
-        assert_eq!(listed_at::<All>("/only-ja", Some("en")), Routed::Redirect("/ja/only-ja".into()));
+        assert_eq!(
+            listed_at::<All>("/only-ja", Some("en")),
+            Routed::Redirect("/ja/only-ja".into())
+        );
         // The path of a language is routed as before: the Gate answers 404 for a URL that was not generated
-        assert_eq!(listed_at::<All>("/ja/posts/b", None), page::<All>("/posts/b", 1));
+        assert_eq!(
+            listed_at::<All>("/ja/posts/b", None),
+            page::<All>("/posts/b", 1)
+        );
         assert_eq!(listed_at::<All>("/ja/nothing/here", None), Routed::NotFound);
         // The top page written as a folder, at /en/ only
         set_record(Some(record(2, &[("/", 0b01)])));
-        assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/en/".into()));
+        assert_eq!(
+            listed_at::<All>("/", Some("ja")),
+            Routed::Redirect("/en/".into())
+        );
         set_record(None);
     }
 
     #[test]
-    fn a_url_written_in_one_spelling_in_one_language_and_in_the_other_in_another_is_found_in_both() {
+    fn a_url_written_in_one_spelling_in_one_language_and_in_the_other_in_another_is_found_in_both()
+    {
         // /en/posts/a and /ja/posts/a/: the language is chosen among both, and the redirect is to the URL written in it
-        set_record(Some(record(2, &[("/posts/a", 0b01), ("/posts/a/", 0b10), ("", 0b10), ("/", 0b01), ("/posts/both", 0b11), ("/posts/both/", 0b10)])));
-        assert_eq!(listed_at::<All>("/posts/a", Some("ja")), Routed::Redirect("/ja/posts/a/".into()));
-        assert_eq!(listed_at::<All>("/posts/a", Some("en")), Routed::Redirect("/en/posts/a".into()));
-        assert_eq!(listed_at::<All>("/posts/a", Some("fr")), Routed::Redirect("/en/posts/a".into()));
+        set_record(Some(record(
+            2,
+            &[
+                ("/posts/a", 0b01),
+                ("/posts/a/", 0b10),
+                ("", 0b10),
+                ("/", 0b01),
+                ("/posts/both", 0b11),
+                ("/posts/both/", 0b10),
+            ],
+        )));
+        assert_eq!(
+            listed_at::<All>("/posts/a", Some("ja")),
+            Routed::Redirect("/ja/posts/a/".into())
+        );
+        assert_eq!(
+            listed_at::<All>("/posts/a", Some("en")),
+            Routed::Redirect("/en/posts/a".into())
+        );
+        assert_eq!(
+            listed_at::<All>("/posts/a", Some("fr")),
+            Routed::Redirect("/en/posts/a".into())
+        );
         // The top page: /ja and /en/
-        assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/ja".into()));
-        assert_eq!(listed_at::<All>("/", Some("en")), Routed::Redirect("/en/".into()));
+        assert_eq!(
+            listed_at::<All>("/", Some("ja")),
+            Routed::Redirect("/ja".into())
+        );
+        assert_eq!(
+            listed_at::<All>("/", Some("en")),
+            Routed::Redirect("/en/".into())
+        );
         // Written in both spellings in one language: the one without a / at its end
-        assert_eq!(listed_at::<All>("/posts/both", Some("ja")), Routed::Redirect("/ja/posts/both".into()));
+        assert_eq!(
+            listed_at::<All>("/posts/both", Some("ja")),
+            Routed::Redirect("/ja/posts/both".into())
+        );
         set_record(None);
     }
 
     #[test]
     fn a_missing_or_broken_record_is_an_error_and_not_a_page_with_no_translation() {
         set_record(None);
-        assert!(matches!(listed_at::<All>("/posts/a", Some("ja")), Routed::Broken(why) if why.contains("has no record")));
+        assert!(
+            matches!(listed_at::<All>("/posts/a", Some("ja")), Routed::Broken(why) if why.contains("has no record"))
+        );
         let mut broken = record(2, &[("/posts/a", 0b11)]);
         broken[4] = 9;
         set_record(Some(broken));
-        assert!(matches!(listed_at::<All>("/posts/a", None), Routed::Broken(why) if why.contains("is broken") && why.contains("version is 9")));
+        assert!(
+            matches!(listed_at::<All>("/posts/a", None), Routed::Broken(why) if why.contains("is broken") && why.contains("version is 9"))
+        );
         // A record of other languages than the site's (2): an error for a path it has and for one it does not have,
         // whatever the width of its masks and whatever bits they have
         for (languages, mask) in [(3, 0b001), (3, 0b100), (9, 0b1), (1, 0b1)] {
             set_record(Some(record(languages, &[("/posts/a", mask)])));
             for path in ["/posts/a", "/posts/zzz"] {
                 let said = format!("it was written for {languages} languages, and the site has 2");
-                assert!(matches!(listed_at::<All>(path, None), Routed::Broken(why) if why.contains(&said)), "{languages} {mask:#b} {path}");
+                assert!(
+                    matches!(listed_at::<All>(path, None), Routed::Broken(why) if why.contains(&said)),
+                    "{languages} {mask:#b} {path}"
+                );
             }
         }
         // What does not read the record is not stopped by it: the path of a language, and a page that is not listed
         set_record(None);
-        assert_eq!(listed_at::<All>("/ja/posts/a", None), page::<All>("/posts/a", 1));
-        assert_eq!(at::<All>("/about", Some("ja")), Routed::Redirect("/ja/about".into()));
+        assert_eq!(
+            listed_at::<All>("/ja/posts/a", None),
+            page::<All>("/posts/a", 1)
+        );
+        assert_eq!(
+            at::<All>("/about", Some("ja")),
+            Routed::Redirect("/ja/about".into())
+        );
     }
 
     /// A login's language is one the visitor chose: that language exactly, else the default language, else the first
@@ -1064,12 +1325,31 @@ mod tests {
     fn the_url_of_a_list_in_a_language_is_that_language_exactly() {
         let url = HooksOf::<Pt>::LOGIN.listed_url;
         // en, pt-PT: from pt-BR, the default language (not the first in the enum), not the other region
-        set_record(Some(record(3, &[("/posts/a", 0b101), ("/posts/b", 0b001), ("/posts/c", 0b011)])));
-        assert_eq!(url("/posts/a", PageLangs::EVERY, 1), Some("/en/posts/a".to_string()));
+        set_record(Some(record(
+            3,
+            &[
+                ("/posts/a", 0b101),
+                ("/posts/b", 0b001),
+                ("/posts/c", 0b011),
+            ],
+        )));
+        assert_eq!(
+            url("/posts/a", PageLangs::EVERY, 1),
+            Some("/en/posts/a".to_string())
+        );
         // pt-PT only: the first it was written in. Both regions: the one chosen
-        assert_eq!(url("/posts/b", PageLangs::EVERY, 1), Some("/pt-pt/posts/b".to_string()));
-        assert_eq!(url("/posts/c", PageLangs::EVERY, 1), Some("/pt-br/posts/c".to_string()));
-        assert_eq!(url("/posts/c", PageLangs::EVERY, 0), Some("/pt-pt/posts/c".to_string()));
+        assert_eq!(
+            url("/posts/b", PageLangs::EVERY, 1),
+            Some("/pt-pt/posts/b".to_string())
+        );
+        assert_eq!(
+            url("/posts/c", PageLangs::EVERY, 1),
+            Some("/pt-br/posts/c".to_string())
+        );
+        assert_eq!(
+            url("/posts/c", PageLangs::EVERY, 0),
+            Some("/pt-pt/posts/c".to_string())
+        );
         // Written in none, and no record: None
         assert_eq!(url("/posts/z", PageLangs::EVERY, 1), None);
         set_record(None);
@@ -1113,18 +1393,36 @@ mod tests {
     fn without_a_prefix_on_the_default_language_no_record_is_read() {
         set_record(None);
         // The default language's URL is the path itself: Static Assets answers it, or the Gate answers 404
-        assert_eq!(listed_at::<L>("/posts/b", Some("ja")), page::<L>("/posts/b", 0));
-        assert_eq!(listed_at::<L>("/ja/posts/b", None), page::<L>("/posts/b", 1));
+        assert_eq!(
+            listed_at::<L>("/posts/b", Some("ja")),
+            page::<L>("/posts/b", 0)
+        );
+        assert_eq!(
+            listed_at::<L>("/ja/posts/b", None),
+            page::<L>("/posts/b", 1)
+        );
     }
 
     /// A login flow's `then` in a list, on such a site: the URL in the default language is the path itself
     #[test]
     fn without_a_prefix_on_the_default_language_the_url_of_a_list_in_it_is_the_path() {
         let url = HooksOf::<L>::LOGIN.listed_url;
-        set_record(Some(record(3, &[("/posts/a", 0b011), ("/posts/b/", 0b001), ("/", 0b001)])));
-        assert_eq!(url("/posts/a", PageLangs::EVERY, 0), Some("/posts/a".to_string()));
-        assert_eq!(url("/posts/a", PageLangs::EVERY, 1), Some("/ja/posts/a".to_string()));
-        assert_eq!(url("/posts/b", PageLangs::EVERY, 1), Some("/posts/b/".to_string()));
+        set_record(Some(record(
+            3,
+            &[("/posts/a", 0b011), ("/posts/b/", 0b001), ("/", 0b001)],
+        )));
+        assert_eq!(
+            url("/posts/a", PageLangs::EVERY, 0),
+            Some("/posts/a".to_string())
+        );
+        assert_eq!(
+            url("/posts/a", PageLangs::EVERY, 1),
+            Some("/ja/posts/a".to_string())
+        );
+        assert_eq!(
+            url("/posts/b", PageLangs::EVERY, 1),
+            Some("/posts/b/".to_string())
+        );
         assert_eq!(url("/", PageLangs::EVERY, 1), Some("/".to_string()));
         set_record(None);
     }
@@ -1162,11 +1460,31 @@ mod tests {
     #[test]
     fn accept_language_takes_off_one_subtag_at_a_time() {
         let every = PageLangs::EVERY;
-        assert_eq!(choose::<Zh>(Some("zh-Hant-TW"), every), Some(2), "zh-Hant before zh");
-        assert_eq!(choose::<Zh>(Some("sr-Latn-RS"), every), Some(4), "sr-Latn before sr");
-        assert_eq!(choose::<Zh>(Some("zh-Hant-x-private"), every), Some(2), "a private use subtag goes with its x");
-        assert_eq!(choose::<Zh>(Some("zh-HK"), every), Some(1), "the same primary subtag, else: the first in the enum");
-        assert_eq!(choose::<Zh>(Some("zh-Hant-TW"), PageLangs::only(0b00011)), Some(1), "a page in zh-Hans only");
+        assert_eq!(
+            choose::<Zh>(Some("zh-Hant-TW"), every),
+            Some(2),
+            "zh-Hant before zh"
+        );
+        assert_eq!(
+            choose::<Zh>(Some("sr-Latn-RS"), every),
+            Some(4),
+            "sr-Latn before sr"
+        );
+        assert_eq!(
+            choose::<Zh>(Some("zh-Hant-x-private"), every),
+            Some(2),
+            "a private use subtag goes with its x"
+        );
+        assert_eq!(
+            choose::<Zh>(Some("zh-HK"), every),
+            Some(1),
+            "the same primary subtag, else: the first in the enum"
+        );
+        assert_eq!(
+            choose::<Zh>(Some("zh-Hant-TW"), PageLangs::only(0b00011)),
+            Some(1),
+            "a page in zh-Hans only"
+        );
         assert_eq!(choose::<Zh>(Some("zh-Hant-TW, sr-Latn"), every), Some(2));
     }
 
@@ -1174,14 +1492,34 @@ mod tests {
     fn accept_language_is_read_by_weight() {
         let every = PageLangs::EVERY;
         assert_eq!(choose::<L>(Some("pt-BR"), every), Some(2));
-        assert_eq!(choose::<L>(Some("pt"), every), Some(2), "a primary subtag matches a tag with a region");
-        assert_eq!(choose::<L>(Some("ja-JP"), every), Some(1), "a region matches the language");
+        assert_eq!(
+            choose::<L>(Some("pt"), every),
+            Some(2),
+            "a primary subtag matches a tag with a region"
+        );
+        assert_eq!(
+            choose::<L>(Some("ja-JP"), every),
+            Some(1),
+            "a region matches the language"
+        );
         assert_eq!(choose::<L>(Some("en;q=0.5, ja"), every), Some(1));
-        assert_eq!(choose::<L>(Some("ja;q=0.5, en;q=0.5"), every), Some(1), "equal weights: the order of the header");
-        assert_eq!(choose::<L>(Some("ja;q=0, fr"), every), Some(0), "q=0 is not wanted");
+        assert_eq!(
+            choose::<L>(Some("ja;q=0.5, en;q=0.5"), every),
+            Some(1),
+            "equal weights: the order of the header"
+        );
+        assert_eq!(
+            choose::<L>(Some("ja;q=0, fr"), every),
+            Some(0),
+            "q=0 is not wanted"
+        );
         assert_eq!(choose::<L>(Some("ja;q=2"), every), Some(0), "not a weight");
         assert_eq!(choose::<L>(Some("*"), every), Some(0));
-        assert_eq!(choose::<L>(Some("en"), PageLangs::only(1 << 2)), Some(2), "the page's own language when the default is not one");
+        assert_eq!(
+            choose::<L>(Some("en"), PageLangs::only(1 << 2)),
+            Some(2),
+            "the page's own language when the default is not one"
+        );
         assert_eq!(choose::<L>(Some("ja"), PageLangs::UNLOCALIZED), None);
         assert_eq!(quality("0.875"), Some(875));
         assert_eq!(quality("1.000"), Some(1000));
@@ -1229,12 +1567,21 @@ mod tests {
     fn accept_language_preserves_order_and_exits_early_at_weight_1000() {
         let every = PageLangs::EVERY;
         // Equal weights preserve header order, including across non-matching entries
-        assert_eq!(choose::<L>(Some("fr;q=0.7, pt-BR;q=0.7, ja;q=0.7, en;q=0.7"), every), Some(2));
+        assert_eq!(
+            choose::<L>(Some("fr;q=0.7, pt-BR;q=0.7, ja;q=0.7, en;q=0.7"), every),
+            Some(2)
+        );
         // Higher weight later in the header wins over lower earlier match
-        assert_eq!(choose::<L>(Some("en;q=0.5, ja;q=0.8, pt-BR;q=0.8"), every), Some(1));
+        assert_eq!(
+            choose::<L>(Some("en;q=0.5, ja;q=0.8, pt-BR;q=0.8"), every),
+            Some(1)
+        );
         // Weight 1000 exits immediately on the first matching entry
         assert_eq!(choose::<L>(Some("fr, ja, en"), every), Some(1));
-        assert_eq!(choose::<L>(Some("en;q=0.5, ja;q=1.0, pt-BR"), every), Some(1));
+        assert_eq!(
+            choose::<L>(Some("en;q=0.5, ja;q=1.0, pt-BR"), every),
+            Some(1)
+        );
         // Case-insensitive primary subtag fallback
         assert_eq!(choose::<Zh>(Some("ZH-hk"), every), Some(1));
         assert_eq!(choose::<L>(Some("PT"), every), Some(2));
@@ -1273,11 +1620,26 @@ mod tests {
         assert_eq!(choose::<Zh>(Some(&over_64_zh), every), Some(2));
 
         // Parameter count around and beyond 8 parameters: q= is still respected
-        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;q=0,en;q=0.7"), every), Some(0));
-        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=0,en;q=0.7"), every), Some(0));
-        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=0.5,en;q=0.7"), every), Some(0));
-        assert_eq!(choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=2,en;q=0.7"), every), Some(0));
-        assert_eq!(choose::<L>(Some("en;q=0.5,ja;x;x;x;x;x;x;x;x;q=0.8"), every), Some(1));
+        assert_eq!(
+            choose::<L>(Some("ja;x;x;x;x;x;x;x;q=0,en;q=0.7"), every),
+            Some(0)
+        );
+        assert_eq!(
+            choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=0,en;q=0.7"), every),
+            Some(0)
+        );
+        assert_eq!(
+            choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=0.5,en;q=0.7"), every),
+            Some(0)
+        );
+        assert_eq!(
+            choose::<L>(Some("ja;x;x;x;x;x;x;x;x;q=2,en;q=0.7"), every),
+            Some(0)
+        );
+        assert_eq!(
+            choose::<L>(Some("en;q=0.5,ja;x;x;x;x;x;x;x;x;q=0.8"), every),
+            Some(1)
+        );
     }
 
     #[test]
@@ -1315,13 +1677,20 @@ mod tests {
         declared!(NoPrefixOnTheDefault, default 0, [0 => ("en", None, Ltr), 1 => ("ja", Some("ja"), Ltr)]);
         declared!(OtherTag, default 0, [0 => ("en", Some("en"), Ltr), 1 => ("ja-JP", Some("ja"), Ltr)]);
         declared!(OtherDirection, default 0, [0 => ("en", Some("en"), Ltr), 1 => ("ja", Some("ja"), Rtl)]);
-        assert_eq!(fingerprint::<Before>(), fingerprint::<Same>(), "the same declaration in another type keeps the pages");
+        assert_eq!(
+            fingerprint::<Before>(),
+            fingerprint::<Same>(),
+            "the same declaration in another type keeps the pages"
+        );
         for (changed, after) in [
             ("the default language", fingerprint::<OtherDefault>()),
             ("a language added", fingerprint::<OneMore>()),
             ("a language taken out", fingerprint::<OneLess>()),
             ("the order of the languages", fingerprint::<OtherOrder>()),
-            ("the form of the prefix", fingerprint::<NoPrefixOnTheDefault>()),
+            (
+                "the form of the prefix",
+                fingerprint::<NoPrefixOnTheDefault>(),
+            ),
             ("a tag", fingerprint::<OtherTag>()),
             ("a direction", fingerprint::<OtherDirection>()),
         ] {
@@ -1340,7 +1709,10 @@ mod tests {
     struct Once(bool);
     impl std::future::Future for Once {
         type Output = ();
-        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<()> {
             if std::mem::replace(&mut self.0, true) {
                 std::task::Poll::Ready(())
             } else {
@@ -1350,8 +1722,11 @@ mod tests {
         }
     }
 
-    fn poll<T>(work: &mut std::pin::Pin<Box<dyn std::future::Future<Output = T> + '_>>) -> std::task::Poll<T> {
-        work.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    fn poll<T>(
+        work: &mut std::pin::Pin<Box<dyn std::future::Future<Output = T> + '_>>,
+    ) -> std::task::Poll<T> {
+        work.as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
     }
 
     /// The field `{hermet:lang-field}` writes now
@@ -1371,15 +1746,29 @@ mod tests {
         let mut ja = in_language(Some(locale_of::<L>(1)), Box::pin(work()));
         let mut pt = in_language(Some(locale_of::<L>(2)), Box::pin(work()));
         assert!(poll(&mut ja).is_pending());
-        assert!(rendering_is_empty(), "nothing is left set between two polls");
+        assert!(
+            rendering_is_empty(),
+            "nothing is left set between two polls"
+        );
         assert!(poll(&mut pt).is_pending());
         assert!(rendering_is_empty());
-        let std::task::Poll::Ready(pt) = poll(&mut pt) else { panic!("pt is ready") };
-        let std::task::Poll::Ready(ja) = poll(&mut ja) else { panic!("ja is ready") };
+        let std::task::Poll::Ready(pt) = poll(&mut pt) else {
+            panic!("pt is ready")
+        };
+        let std::task::Poll::Ready(ja) = poll(&mut ja) else {
+            panic!("ja is ready")
+        };
         let ja_field = r#"<input type="hidden" name="hermet-lang" value="ja">"#.to_string();
         let pt_field = r#"<input type="hidden" name="hermet-lang" value="pt-BR">"#.to_string();
-        assert_eq!(ja, ((Some("ja"), ja_field.clone()), (Some("ja"), ja_field)), "the language is kept across an await");
-        assert_eq!(pt, ((Some("pt-BR"), pt_field.clone()), (Some("pt-BR"), pt_field)));
+        assert_eq!(
+            ja,
+            ((Some("ja"), ja_field.clone()), (Some("ja"), ja_field)),
+            "the language is kept across an await"
+        );
+        assert_eq!(
+            pt,
+            ((Some("pt-BR"), pt_field.clone()), (Some("pt-BR"), pt_field))
+        );
         assert!(rendering_is_empty());
     }
 
@@ -1388,18 +1777,27 @@ mod tests {
         let mut outer = in_language(
             Some(locale_of::<L>(1)),
             Box::pin(async {
-                let inner = in_language(Some(locale_of::<L>(2)), Box::pin(async {
-                    Once(false).await;
-                    now()
-                }))
+                let inner = in_language(
+                    Some(locale_of::<L>(2)),
+                    Box::pin(async {
+                        Once(false).await;
+                        now()
+                    }),
+                )
                 .await;
                 (inner, now())
             }),
         );
         assert!(poll(&mut outer).is_pending());
-        assert_eq!(poll(&mut outer), std::task::Poll::Ready((Some("pt-BR"), Some("ja"))));
+        assert_eq!(
+            poll(&mut outer),
+            std::task::Poll::Ready((Some("pt-BR"), Some("ja")))
+        );
         // None leaves the language as it is: a page's work with none, inside another's
-        let mut none = in_language(Some(locale_of::<L>(1)), Box::pin(async { in_language(None, Box::pin(async { now() })).await }));
+        let mut none = in_language(
+            Some(locale_of::<L>(1)),
+            Box::pin(async { in_language(None, Box::pin(async { now() })).await }),
+        );
         assert_eq!(poll(&mut none), std::task::Poll::Ready(Some("ja")));
         assert!(rendering_is_empty());
     }
@@ -1409,9 +1807,15 @@ mod tests {
         let mut dropped = in_language(Some(locale_of::<L>(1)), Box::pin(Once(false)));
         assert!(poll(&mut dropped).is_pending());
         drop(dropped);
-        assert!(rendering_is_empty(), "a work dropped before it finishes (a timeout) leaves nothing");
+        assert!(
+            rendering_is_empty(),
+            "a work dropped before it finishes (a timeout) leaves nothing"
+        );
         let panicked = std::panic::catch_unwind(|| {
-            let mut work = in_language(Some(locale_of::<L>(1)), Box::pin(async { panic!("a load that panics") }));
+            let mut work = in_language(
+                Some(locale_of::<L>(1)),
+                Box::pin(async { panic!("a load that panics") }),
+            );
             let _ = poll::<()>(&mut work);
         });
         assert!(panicked.is_err());
@@ -1428,9 +1832,17 @@ mod tests {
             assert_eq!(__page_lang(), "en");
             assert_eq!(watched(field), (String::new(), true));
         });
-        assert_eq!(watched(|| render_in(Some(locale_of::<L>(1)), field)), (r#"<input type="hidden" name="hermet-lang" value="ja">"#.to_string(), false));
+        assert_eq!(
+            watched(|| render_in(Some(locale_of::<L>(1)), field)),
+            (
+                r#"<input type="hidden" name="hermet-lang" value="ja">"#.to_string(),
+                false
+            )
+        );
         // Static generation calls the load and polls it inside with_page: the language is set there
-        with_page(locale_of::<L>(2), "/pt-br/about", &mut || assert_eq!(now(), Some("pt-BR")));
+        with_page(locale_of::<L>(2), "/pt-br/about", &mut || {
+            assert_eq!(now(), Some("pt-BR"))
+        });
         assert!(rendering_is_empty());
     }
 
@@ -1442,17 +1854,26 @@ mod tests {
         render_in(Some(ja), || {
             assert_eq!(__page_lang(), "ja");
             render_in(Some(pt), || assert_eq!(__page_lang(), "pt-BR"));
-            assert_eq!(__page_lang(), "ja", "a rendering inside another puts the outer language back");
-            render_in(None, || assert_eq!(__page_lang(), "ja", "None leaves the language as it is"));
+            assert_eq!(
+                __page_lang(),
+                "ja",
+                "a rendering inside another puts the outer language back"
+            );
+            render_in(None, || {
+                assert_eq!(__page_lang(), "ja", "None leaves the language as it is")
+            });
         });
         assert!(rendering_is_empty());
-        let panicked = std::panic::catch_unwind(|| render_in(Some(ja), || panic!("a template that panics")));
+        let panicked =
+            std::panic::catch_unwind(|| render_in(Some(ja), || panic!("a template that panics")));
         assert!(panicked.is_err());
         assert!(rendering_is_empty(), "put back when the rendering panics");
 
         with_page(ja, "/ja/about", &mut || {
             assert_eq!(page_locale(), Some(ja));
-            with_page(pt, "/pt-br/about", &mut || assert_eq!(page_locale(), Some(pt)));
+            with_page(pt, "/pt-br/about", &mut || {
+                assert_eq!(page_locale(), Some(pt))
+            });
             assert_eq!(page_locale(), Some(ja));
         });
         assert_eq!(page_locale(), None);
@@ -1464,7 +1885,10 @@ mod tests {
     }
 
     /// A work that writes the field without a language before an await (`before`) and after it (`after`)
-    fn writing(before: bool, after: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+    fn writing(
+        before: bool,
+        after: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
         Box::pin(async move {
             if before {
                 field();
@@ -1477,7 +1901,10 @@ mod tests {
     }
 
     fn poll_watched<T>(work: &mut Watched<'_, T>) -> std::task::Poll<(T, bool)> {
-        std::future::Future::poll(std::pin::Pin::new(work), &mut std::task::Context::from_waker(std::task::Waker::noop()))
+        std::future::Future::poll(
+            std::pin::Pin::new(work),
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+        )
     }
 
     #[test]
@@ -1498,8 +1925,16 @@ mod tests {
         // Found after the await, in the work that wrote it, and in no other
         assert_eq!(poll_watched(&mut none), std::task::Poll::Ready(((), false)));
         assert_eq!(poll_watched(&mut after), std::task::Poll::Ready(((), true)));
-        assert_eq!(poll_watched(&mut before), std::task::Poll::Ready(((), true)), "written before the await, found after it");
-        assert_eq!(poll_watched(&mut at_call), std::task::Poll::Ready(((), true)), "written when it was made, found at its end");
+        assert_eq!(
+            poll_watched(&mut before),
+            std::task::Poll::Ready(((), true)),
+            "written before the await, found after it"
+        );
+        assert_eq!(
+            poll_watched(&mut at_call),
+            std::task::Poll::Ready(((), true)),
+            "written when it was made, found at its end"
+        );
         assert!(!recorded());
     }
 
@@ -1514,11 +1949,18 @@ mod tests {
             })
         });
         assert!(poll_watched(&mut outer).is_pending());
-        assert_eq!(poll_watched(&mut outer), std::task::Poll::Ready(((true, true), true)), "the outer one's record is still there after the inner one");
+        assert_eq!(
+            poll_watched(&mut outer),
+            std::task::Poll::Ready(((true, true), true)),
+            "the outer one's record is still there after the inner one"
+        );
         // An outer work that writes nothing is not marked by an inner one that does
         let mut clean = watch(|| Box::pin(async { watch(|| writing(true, false)).await.1 }));
         assert!(poll_watched(&mut clean).is_pending());
-        assert_eq!(poll_watched(&mut clean), std::task::Poll::Ready((true, false)));
+        assert_eq!(
+            poll_watched(&mut clean),
+            std::task::Poll::Ready((true, false))
+        );
         // The same without futures
         assert_eq!(watched(|| watched(field).1), (true, false));
         assert!(!recorded());
@@ -1531,7 +1973,11 @@ mod tests {
         assert!(poll_watched(&mut dropped).is_pending());
         drop(dropped);
         assert!(!recorded());
-        assert_eq!(watched(|| ()), ((), false), "the next work starts with nothing");
+        assert_eq!(
+            watched(|| ()),
+            ((), false),
+            "the next work starts with nothing"
+        );
         // A poll that panics after it wrote
         let mut panics = watch(|| {
             Box::pin(async {
@@ -1539,7 +1985,10 @@ mod tests {
                 panic!("the work panics");
             })
         });
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll_watched(&mut panics))).is_err());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll_watched(&mut panics)))
+                .is_err()
+        );
         assert!(!recorded());
         assert!(std::panic::catch_unwind(|| watched(|| {
             field();
@@ -1554,8 +2003,10 @@ mod tests {
         let mut later = watch(|| writing(false, false));
         assert!(poll_watched(&mut later).is_pending());
         assert!(recorded(), "put back as it was");
-        assert_eq!(poll_watched(&mut later), std::task::Poll::Ready(((), false)));
+        assert_eq!(
+            poll_watched(&mut later),
+            std::task::Poll::Ready(((), false))
+        );
         FIELD_REFUSED.with(|refused| refused.set(false));
     }
-
 }

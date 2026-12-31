@@ -15,5 +15,7 @@ pub struct Layout {
 hermet::template!(Layout, "components/layout.html", islands { "hello": hello });
 
 pub fn layout<V: hermet::Template>(main: hermet::PageMain<V>) -> Layout {
-    Layout { main: main.into_markup() }
+    Layout {
+        main: main.into_markup(),
+    }
 }

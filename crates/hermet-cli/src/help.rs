@@ -58,7 +58,14 @@ const TOPICS: [(&str, &str); 18] = [
 fn topic(args: &[String]) -> Option<&'static (&'static str, &'static str)> {
     let first = args.first()?;
     let both = args.get(1).map(|second| format!("{first} {second}"));
-    TOPICS.iter().find(|(name, _)| both.as_deref() == Some(*name)).or_else(|| TOPICS.iter().find(|(name, _)| name.split(' ').next() == Some(first.as_str())))
+    TOPICS
+        .iter()
+        .find(|(name, _)| both.as_deref() == Some(*name))
+        .or_else(|| {
+            TOPICS
+                .iter()
+                .find(|(name, _)| name.split(' ').next() == Some(first.as_str()))
+        })
 }
 
 /// The help of the command, when the arguments ask for it (`--help` or `-h`, not after a `--`). The command is then not
@@ -66,8 +73,16 @@ fn topic(args: &[String]) -> Option<&'static (&'static str, &'static str)> {
 /// that value, so it counts only where the first one would be.
 pub(crate) fn asked(args: &[String]) -> Option<&'static str> {
     let (name, text) = topic(args)?;
-    let own: Vec<&str> = args.iter().map(String::as_str).take_while(|arg| *arg != "--").collect();
-    let short = if name.starts_with("dev ") { own.get(2) == Some(&"-h") } else { own.contains(&"-h") };
+    let own: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .take_while(|arg| *arg != "--")
+        .collect();
+    let short = if name.starts_with("dev ") {
+        own.get(2) == Some(&"-h")
+    } else {
+        own.contains(&"-h")
+    };
     (short || own.contains(&"--help")).then_some(*text)
 }
 
@@ -352,7 +367,9 @@ After upgrading, stop and restart hermet dev with the same CLI."#;
 
 macro_rules! with_auth {
     ($command:literal) => {
-        concat!($command, r#"
+        concat!(
+            $command,
+            r#"
 
 Cloudflare API token (choose one):
   CLOUDFLARE_API_TOKEN    Environment variable (default)
@@ -363,11 +380,13 @@ Cloudflare API token (choose one):
 
 Both options request the token after local checks. Unset CLOUDFLARE_API_TOKEN
 and CF_API_TOKEN first. The account comes from Config::account_id, then
-CLOUDFLARE_ACCOUNT_ID, then the single account visible to the token."#)
+CLOUDFLARE_ACCOUNT_ID, then the single account visible to the token."#
+        )
     };
 }
 
-const DEPLOY: &str = with_auth!(r#"Usage: hermet deploy [options]
+const DEPLOY: &str = with_auth!(
+    r#"Usage: hermet deploy [options]
 
 Run the checks of check --deploy, build, and deploy the Worker of one mode
 through the Cloudflare REST API.
@@ -395,9 +414,11 @@ removes the class's objects and their data.
 Session keys: when the manifest uses App::sessions, a Worker without a key
 gets HERMET_SESSION_KEY_1 with the upload (32 random bytes made here).
 Earlier builds that do not report session use also get a key. A Worker
-that has one keeps it, even when the site stops using sessions."#);
+that has one keeps it, even when the site stops using sessions."#
+);
 
-const SECRET_PUT: &str = with_auth!(r#"Usage: hermet secret put <KEY> [options]
+const SECRET_PUT: &str = with_auth!(
+    r#"Usage: hermet secret put <KEY> [options]
 
 Set one secret on the Worker of one mode. The value is read from standard input.
 Deploy first.
@@ -407,9 +428,11 @@ Options:
   --dir <folder>  Site folder (default: the current folder)
 
 The names of Hermet's session keys (HERMET_SESSION_KEY_<number>) are refused:
-those are made by deploy and session-key add."#);
+those are made by deploy and session-key add."#
+);
 
-const SESSION_KEY: &str = with_auth!(r#"Usage: hermet session-key add [options]
+const SESSION_KEY: &str = with_auth!(
+    r#"Usage: hermet session-key add [options]
        hermet session-key remove <number> [options]
 
 Change the key used to sign session cookies. No manual deploy is needed.
@@ -430,9 +453,11 @@ key. To remove the key used for new sessions, add the next one first.
 
 Check this Worker's preview URLs in Cloudflare before rotating keys and after
 removing one. Older versions keep their keys. To disable previews, set
-.preview_urls(false) in cloudflare.rs and run hermet deploy for the same mode."#);
+.preview_urls(false) in cloudflare.rs and run hermet deploy for the same mode."#
+);
 
-const D1_MIGRATE: &str = with_auth!(r#"Usage: hermet d1 migrate <BINDING> [options]
+const D1_MIGRATE: &str = with_auth!(
+    r#"Usage: hermet d1 migrate <BINDING> [options]
 
 Apply the numbered SQL files that are not applied yet to the D1 database that
 cloudflare.rs binds to <BINDING> in one mode, in order. The database must exist
@@ -467,7 +492,8 @@ are compared with the database:
     without the ones it drops.
   - A table whose foreign keys name what a later statement renames is compared
     under the new names.
-  - Rows, and changes to a table that no file makes, are not checked."#);
+  - Rows, and changes to a table that no file makes, are not checked."#
+);
 
 #[cfg(test)]
 mod tests {
@@ -481,26 +507,45 @@ mod tests {
     /// terminal of 80 columns, and a template that is added is named.
     #[test]
     fn every_command_has_its_help() {
-        let listed: Vec<&str> = COMMANDS.lines().filter_map(|line| line.strip_prefix("  ")).filter(|line| !line.starts_with([' ', '-'])).map(|line| line.split("  ").next().unwrap()).collect();
+        let listed: Vec<&str> = COMMANDS
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter(|line| !line.starts_with([' ', '-']))
+            .map(|line| line.split("  ").next().unwrap())
+            .collect();
         assert_eq!(listed.len(), 11, "{listed:?}");
         for name in &listed {
-            assert!(asked(&args(&format!("{name} --help"))).is_some_and(|text| text.starts_with(&format!("Usage: hermet {name}"))), "{name}");
+            assert!(
+                asked(&args(&format!("{name} --help")))
+                    .is_some_and(|text| text.starts_with(&format!("Usage: hermet {name}"))),
+                "{name}"
+            );
         }
         for (name, text) in TOPICS.iter().chain([&("--help", COMMANDS)]) {
-            assert!(name.starts_with("dev ") || *name == "--help" || listed.contains(name), "{name}");
+            assert!(
+                name.starts_with("dev ") || *name == "--help" || listed.contains(name),
+                "{name}"
+            );
             for line in text.lines() {
                 assert!(line.chars().count() <= 80, "{name}: {line}");
             }
         }
         for template in &crate::new::TEMPLATES {
-            assert!(NEW.contains(&format!("\n  {}  ", template.name)), "{}", template.name);
+            assert!(
+                NEW.contains(&format!("\n  {}  ", template.name)),
+                "{}",
+                template.name
+            );
         }
     }
 
     #[test]
     fn only_remote_commands_offer_token_input() {
         for (command, help) in TOPICS {
-            let remote = matches!(command, "deploy" | "d1 migrate" | "secret put" | "session-key");
+            let remote = matches!(
+                command,
+                "deploy" | "d1 migrate" | "secret put" | "session-key"
+            );
             for option in ["--token-prompt", "--token-helper"] {
                 assert_eq!(help.contains(option), remote, "{command}: {option}");
             }
@@ -509,7 +554,12 @@ mod tests {
 
     #[test]
     fn help_is_asked_for_by_a_flag_and_not_by_a_value() {
-        for line in ["deploy --help", "deploy --mode preview --help", "deploy -h", "new my-site -h"] {
+        for line in [
+            "deploy --help",
+            "deploy --mode preview --help",
+            "deploy -h",
+            "new my-site -h",
+        ] {
             assert!(asked(&args(line)).is_some(), "{line}");
         }
         assert_eq!(asked(&args("secret --help")), Some(SECRET_PUT));
@@ -517,12 +567,30 @@ mod tests {
         assert_eq!(asked(&args("dev kv -h")), Some(DEV_DATA));
         assert_eq!(asked(&args("dev exec --help")), Some(DEV_EXEC));
         // A value of the site's own
-        for line in ["dev kv SESSIONS put key -h", "dev kv SESSIONS put key -- --help", "dev exec -- cargo test --help", "deploy", "no-such --help"] {
+        for line in [
+            "dev kv SESSIONS put key -h",
+            "dev kv SESSIONS put key -- --help",
+            "dev exec -- cargo test --help",
+            "deploy",
+            "no-such --help",
+        ] {
             assert_eq!(asked(&args(line)), None, "{line}");
         }
-        assert_eq!(hint(&args("d1 apply")), "Run \"hermet d1 migrate --help\" for its options.");
-        assert_eq!(hint(&args("dev queue NOTIFY")), "Run \"hermet dev queue --help\" for its options.");
-        assert_eq!(hint(&args("dev --prot 1")), "Run \"hermet dev --help\" for its options.");
-        assert_eq!(hint(&args("chek")), "Run \"hermet --help\" for the list of commands.");
+        assert_eq!(
+            hint(&args("d1 apply")),
+            "Run \"hermet d1 migrate --help\" for its options."
+        );
+        assert_eq!(
+            hint(&args("dev queue NOTIFY")),
+            "Run \"hermet dev queue --help\" for its options."
+        );
+        assert_eq!(
+            hint(&args("dev --prot 1")),
+            "Run \"hermet dev --help\" for its options."
+        );
+        assert_eq!(
+            hint(&args("chek")),
+            "Run \"hermet --help\" for the list of commands."
+        );
     }
 }

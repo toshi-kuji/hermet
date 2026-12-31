@@ -25,25 +25,112 @@ impl Rng {
 
 /// Template fragments. `{F}` marks an insertion point (replaced with f0, f1, ...).
 const FRAGMENTS: &[&str] = &[
-    "<p>", "</p>", "<div>", "</div>", "<span>", "</span>", "text ", " ", "\n", "日本語",
-    "{F}", "{F}{F}", "a{F}b",
-    "<div class=\"{F}\">", "<div class='{F}'>", "<div class={F}>", "<div class=\"a {F} b\">", "<p title=\"{F}\" lang=\"{F}\">",
-    "<a href=\"{F}\">", "<a href='{F}'>", "<a href=\"x{F}\">", "<a href=\" {F}\">", "<img src=\"{F}\" alt=\"{F}\">", "<form action=\"{F}\">",
-    "<img srcset=\"{F} 1x, {F} 2x\">", "<source srcset='{F}, {F} 2x'>",
-    "<base href=\"{F}\">", "<meta content=\"{F}\">", "<input value=\"{F}\">", "<option label=\"{F}\">",
-    "<p onclick=\"{F}\">", "<p style=\"{F}\">", "<p {F}>", "<{F}>", "</{F}>", "<p title=\"x\" {F}=\"y\">", "<p data-x=\"{F}\">",
-    "<p =\"{F} \">", "<p a=\"1\"=\"{F} \">", "<p/=\"{F} \">", "<p.=\"a {F} \">", "<p:a=\"x {F} \">",
-    "<title>{F}</title>", "<textarea>{F}</textarea>", "<xmp>{F}</xmp>", "<noscript>{F}</noscript>", "<iframe>{F}</iframe>",
-    "<noembed>{F}</noembed>", "<noframes>{F}</noframes>", "<plaintext>",
+    "<p>",
+    "</p>",
+    "<div>",
+    "</div>",
+    "<span>",
+    "</span>",
+    "text ",
+    " ",
+    "\n",
+    "日本語",
+    "{F}",
+    "{F}{F}",
+    "a{F}b",
+    "<div class=\"{F}\">",
+    "<div class='{F}'>",
+    "<div class={F}>",
+    "<div class=\"a {F} b\">",
+    "<p title=\"{F}\" lang=\"{F}\">",
+    "<a href=\"{F}\">",
+    "<a href='{F}'>",
+    "<a href=\"x{F}\">",
+    "<a href=\" {F}\">",
+    "<img src=\"{F}\" alt=\"{F}\">",
+    "<form action=\"{F}\">",
+    "<img srcset=\"{F} 1x, {F} 2x\">",
+    "<source srcset='{F}, {F} 2x'>",
+    "<base href=\"{F}\">",
+    "<meta content=\"{F}\">",
+    "<input value=\"{F}\">",
+    "<option label=\"{F}\">",
+    "<p onclick=\"{F}\">",
+    "<p style=\"{F}\">",
+    "<p {F}>",
+    "<{F}>",
+    "</{F}>",
+    "<p title=\"x\" {F}=\"y\">",
+    "<p data-x=\"{F}\">",
+    "<p =\"{F} \">",
+    "<p a=\"1\"=\"{F} \">",
+    "<p/=\"{F} \">",
+    "<p.=\"a {F} \">",
+    "<p:a=\"x {F} \">",
+    "<title>{F}</title>",
+    "<textarea>{F}</textarea>",
+    "<xmp>{F}</xmp>",
+    "<noscript>{F}</noscript>",
+    "<iframe>{F}</iframe>",
+    "<noembed>{F}</noembed>",
+    "<noframes>{F}</noframes>",
+    "<plaintext>",
     // RCDATA elements that only open or only close (mixed with other fragments, they produce shapes where comments and attributes are read differently. Added 2026-11-18)
-    "<textarea>", "</textarea>", "<title>", "</title>", "<noscript>", "</noscript>", "<svg><script/>", "</script >", "<template>", "</template>",
-    "<script>var a = 1;</script>", "<script>{F}</script>", "<style>p{}</style>", "<style>{F}</style>",
-    "<!-- c -->", "<!-- {F} -->", "<!--", "-->", "<!---->", "<!-->",
-    "<template>", "</template>", "<template shadowrootmode=\"open\">",
-    "<svg>", "</svg>", "<svg><title>{F}</title></svg>", "<svg><style>{F}</style></svg>", "<math><mi>{F}</mi></math>", "<svg><desc>{F}</desc></svg>",
-    "<![CDATA[{F}]]>", "<table><tr><td>{F}</td></tr></table>", "<table>{F}<tr>", "<select>{F}<option>{F}</select>",
-    "<br/>", "<p/>", "</", "<", ">", "&", "&amp;", "&lt;", "&#60;", "&#x3c;", "\"", "'", "{", "}", "{{F}}", "{ f }", "{F-x}",
-    "<!DOCTYPE html>", "<?xml?>", "<ul><li>{F}</ul>", "<pre>{F}</pre>", "<listing>{F}</listing>",
+    "<textarea>",
+    "</textarea>",
+    "<title>",
+    "</title>",
+    "<noscript>",
+    "</noscript>",
+    "<svg><script/>",
+    "</script >",
+    "<template>",
+    "</template>",
+    "<script>var a = 1;</script>",
+    "<script>{F}</script>",
+    "<style>p{}</style>",
+    "<style>{F}</style>",
+    "<!-- c -->",
+    "<!-- {F} -->",
+    "<!--",
+    "-->",
+    "<!---->",
+    "<!-->",
+    "<template>",
+    "</template>",
+    "<template shadowrootmode=\"open\">",
+    "<svg>",
+    "</svg>",
+    "<svg><title>{F}</title></svg>",
+    "<svg><style>{F}</style></svg>",
+    "<math><mi>{F}</mi></math>",
+    "<svg><desc>{F}</desc></svg>",
+    "<![CDATA[{F}]]>",
+    "<table><tr><td>{F}</td></tr></table>",
+    "<table>{F}<tr>",
+    "<select>{F}<option>{F}</select>",
+    "<br/>",
+    "<p/>",
+    "</",
+    "<",
+    ">",
+    "&",
+    "&amp;",
+    "&lt;",
+    "&#60;",
+    "&#x3c;",
+    "\"",
+    "'",
+    "{",
+    "}",
+    "{{F}}",
+    "{ f }",
+    "{F-x}",
+    "<!DOCTYPE html>",
+    "<?xml?>",
+    "<ul><li>{F}</ul>",
+    "<pre>{F}</pre>",
+    "<listing>{F}</listing>",
 ];
 
 /// A marker. Used to find where in the DOM an inserted value ended up.
@@ -65,7 +152,9 @@ fn render(parts: &[Part], value: &dyn Fn(usize) -> String) -> String {
             Part::Head => out.push_str("<script src=\"/assets/hermet-patch.js\"></script>"),
             Part::PageLang => out.push_str("ja"),
             Part::PageDir => out.push_str("ltr"),
-            Part::LangField => out.push_str("<input type=\"hidden\" name=\"hermet-lang\" value=\"ja\">"),
+            Part::LangField => {
+                out.push_str("<input type=\"hidden\" name=\"hermet-lang\" value=\"ja\">")
+            }
             Part::Text(_) => {
                 escape_text(&value(field), &mut out);
                 field += 1;
@@ -119,7 +208,10 @@ fn json_str(s: &str) -> String {
 
 #[test]
 fn fuzz_templates() {
-    let n: usize = std::env::var("HERMET_V11_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
+    let n: usize = std::env::var("HERMET_V11_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20_000);
     let out_path = std::env::var("HERMET_V11_OUT").ok();
     let mut out = String::new();
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
@@ -150,7 +242,10 @@ fn fuzz_templates() {
             }
             parse_template(&html).ok()
         });
-        assert!(t.elapsed().as_millis() < 200, "parsing took too long: {src:?}");
+        assert!(
+            t.elapsed().as_millis() < 200,
+            "parsing took too long: {src:?}"
+        );
         let Some(parts) = parsed else {
             rejected += 1;
             continue;
@@ -169,8 +264,14 @@ fn fuzz_templates() {
             ));
         }
     }
-    eprintln!("v11: {n} cases, accepted {accepted}, rejected {rejected}, {:?}", started.elapsed());
-    assert!(accepted > n / 10, "too few templates were accepted for the test to mean anything ({accepted})");
+    eprintln!(
+        "v11: {n} cases, accepted {accepted}, rejected {rejected}, {:?}",
+        started.elapsed()
+    );
+    assert!(
+        accepted > n / 10,
+        "too few templates were accepted for the test to mean anything ({accepted})"
+    );
     if let Some(path) = out_path {
         std::fs::write(&path, out).expect("cannot write the material");
     }

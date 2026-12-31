@@ -1,6 +1,11 @@
 //! The private connection from the CLI to the workerd started for this mode.
 use super::{json_string, Admin, Json, ADMIN_FILE};
-use std::{fs, io, net::TcpListener, path::{Path, PathBuf}, time::Duration};
+use std::{
+    fs, io,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const RESTART: &str = "stop the previous hermet dev and restart it with this CLI";
 const LOCAL: &str = "127.0.0.1";
@@ -15,7 +20,8 @@ fn port(json: &Json) -> Option<u16> {
 impl Admin {
     fn new(port: u16, token: &str, certificate: &str) -> Result<Self, String> {
         let invalid = || format!("invalid local certificate: {RESTART}");
-        let certs = reqwest::Certificate::from_pem_bundle(certificate.as_bytes()).map_err(|_| invalid())?;
+        let certs =
+            reqwest::Certificate::from_pem_bundle(certificate.as_bytes()).map_err(|_| invalid())?;
         if certs.len() != 1 {
             return Err(invalid());
         }
@@ -28,33 +34,62 @@ impl Admin {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| format!("cannot set up the local HTTPS client ({e}): {RESTART}"))?;
-        Ok(Self { client, base: format!("https://{LOCAL}:{port}"), token: token.to_owned() })
+        Ok(Self {
+            client,
+            base: format!("https://{LOCAL}:{port}"),
+            token: token.to_owned(),
+        })
     }
 
     pub(super) fn read(text: &str) -> Result<Self, String> {
         let invalid = || format!("invalid or old {ADMIN_FILE}: {RESTART}");
         let json = Json::parse(text).ok_or_else(invalid)?;
         let port = port(&json).ok_or_else(invalid)?;
-        let token = json.get("token").and_then(Json::str).filter(|s| !s.is_empty()).ok_or_else(invalid)?;
-        let certificate = json.get("certificate").and_then(Json::str).ok_or_else(invalid)?;
+        let token = json
+            .get("token")
+            .and_then(Json::str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        let certificate = json
+            .get("certificate")
+            .and_then(Json::str)
+            .ok_or_else(invalid)?;
         Self::new(port, token, certificate)
     }
 
-    pub(super) fn request(&self, method: reqwest::Method, path: &str, wait: Duration) -> reqwest::blocking::RequestBuilder {
-        self.client.request(method, format!("{}{path}", self.base)).timeout(wait).header("x-hermet-dev-token", &self.token)
+    pub(super) fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        wait: Duration,
+    ) -> reqwest::blocking::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.base))
+            .timeout(wait)
+            .header("x-hermet-dev-token", &self.token)
     }
 }
 
 // The lock is outside the directory that --fresh replaces. Never unlink a lock file:
 // a second opener might otherwise lock a different inode. Hold it across watch restarts.
 pub(super) fn lock_mode(dir: &Path, mode: &str) -> Result<fs::File, String> {
-    if mode.is_empty() || !mode.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+    if mode.is_empty()
+        || !mode
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
         return Err("invalid hermet dev mode name".into());
     }
     let dev = dir.join(".hermet").join("dev");
     let problem = |e| format!("cannot lock mode {mode} ({e})");
     fs::create_dir_all(&dev).map_err(problem)?;
-    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dev.join(format!(".{mode}.lock"))).map_err(problem)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dev.join(format!(".{mode}.lock")))
+        .map_err(problem)?;
     lock.try_lock().map_err(|e| match e {
         fs::TryLockError::WouldBlock => format!("a hermet dev is already running for mode {mode} here. Stop it first, or run the other one with another --mode"),
         fs::TryLockError::Error(e) => problem(e),
@@ -70,12 +105,21 @@ pub(super) fn check_previous(file: &Path) -> Result<(), String> {
         Err(e) => return Err(format!("cannot read {} ({e})", file.display())),
         Ok(text) => text,
     };
-    let unknown = || format!("cannot confirm that the previous hermet dev stopped. Remove {} and retry only after confirming that neither hermet dev nor its workerd is running for this site and mode", file.display());
-    let port = Json::parse(&text).as_ref().and_then(port).ok_or_else(unknown)?;
+    let unknown = || {
+        format!("cannot confirm that the previous hermet dev stopped. Remove {} and retry only after confirming that neither hermet dev nor its workerd is running for this site and mode", file.display())
+    };
+    let port = Json::parse(&text)
+        .as_ref()
+        .and_then(port)
+        .ok_or_else(unknown)?;
     if TcpListener::bind((LOCAL, port)).is_err() {
         let admin = Admin::read(&text).map_err(|_| unknown())?;
         match admin.post_within("/whoami", String::new(), Duration::from_secs(5)) {
-            Ok((200, body)) if body.trim() == "hermet dev" => return Err(format!("a hermet dev is already running on admin port {port}. Stop it first")),
+            Ok((200, body)) if body.trim() == "hermet dev" => {
+                return Err(format!(
+                    "a hermet dev is already running on admin port {port}. Stop it first"
+                ))
+            }
             _ => return Err(unknown()),
         }
     }
@@ -107,15 +151,28 @@ pub(super) struct StartupFiles {
 }
 
 impl StartupFiles {
-    pub(super) fn prepare(folder: &Path, port: u16, token: &str) -> Result<(Self, Admin, String), String> {
-        let pair = rcgen::generate_simple_self_signed(vec![LOCAL.to_owned()]).map_err(|e| format!("cannot create the local certificate ({e})"))?;
+    pub(super) fn prepare(
+        folder: &Path,
+        port: u16,
+        token: &str,
+    ) -> Result<(Self, Admin, String), String> {
+        let pair = rcgen::generate_simple_self_signed(vec![LOCAL.to_owned()])
+            .map_err(|e| format!("cannot create the local certificate ({e})"))?;
         let pem = pair.cert.pem();
         let admin = Admin::new(port, token, &pem)?;
-        let files = Self { key: folder.join("admin-key.pem"), cert: folder.join("admin-cert.pem") };
+        let files = Self {
+            key: folder.join("admin-key.pem"),
+            cert: folder.join("admin-cert.pem"),
+        };
         super::write_private(&files.key, &pair.signing_key.serialize_pem())
             .and_then(|_| super::write_private(&files.cert, &pem))
             .map_err(|e| format!("cannot write the local TLS files ({e})"))?;
-        let text = format!("{{\"port\":{port},\"token\":{},\"pid\":{},\"certificate\":{}}}\n", json_string(token), std::process::id(), json_string(&pem));
+        let text = format!(
+            "{{\"port\":{port},\"token\":{},\"pid\":{},\"certificate\":{}}}\n",
+            json_string(token),
+            std::process::id(),
+            json_string(&pem)
+        );
         Ok((files, admin, text))
     }
 
@@ -139,7 +196,8 @@ pub(super) struct AdminFile {
 
 impl AdminFile {
     pub(super) fn publish(path: PathBuf, text: String) -> Result<Self, String> {
-        super::write_private(&path, &text).map_err(|e| format!("cannot write {} ({e})", path.display()))?;
+        super::write_private(&path, &text)
+            .map_err(|e| format!("cannot write {} ({e})", path.display()))?;
         Ok(Self { path, text })
     }
 }
@@ -158,7 +216,8 @@ mod tests {
     use std::io::{Read, Write};
 
     fn folder() -> PathBuf {
-        let path = std::env::temp_dir().join(format!("hermet-admin-{}", super::super::token().unwrap()));
+        let path =
+            std::env::temp_dir().join(format!("hermet-admin-{}", super::super::token().unwrap()));
         super::super::private_dir(&path).unwrap();
         path
     }
@@ -170,7 +229,9 @@ mod tests {
         let storage = site.join(".hermet/dev/default");
         fs::create_dir(&storage).unwrap();
         fs::remove_dir(&storage).unwrap();
-        assert!(lock_mode(&site, "default").unwrap_err().contains("already running"));
+        assert!(lock_mode(&site, "default")
+            .unwrap_err()
+            .contains("already running"));
         drop(lock_mode(&site, "other").unwrap());
         drop(first);
         drop(lock_mode(&site, "default").unwrap());
@@ -204,7 +265,10 @@ mod tests {
             assert!(file.exists());
         }
         listener.set_nonblocking(true).unwrap();
-        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         drop(listener);
         check_previous(&file).unwrap();
         assert!(!file.exists());
@@ -220,7 +284,12 @@ mod tests {
         assert!(!text.contains("PRIVATE KEY"));
         assert!(Admin::read(&text).is_ok());
         assert!(Admin::new(44000, "test", "invalid").is_err());
-        assert!(Admin::new(44000, "test", &fs::read_to_string(&startup.cert).unwrap().repeat(2)).is_err());
+        assert!(Admin::new(
+            44000,
+            "test",
+            &fs::read_to_string(&startup.cert).unwrap().repeat(2)
+        )
+        .is_err());
         assert!(!file.exists());
         let old = AdminFile::publish(file.clone(), text.clone()).unwrap();
         #[cfg(unix)]
@@ -250,17 +319,33 @@ mod tests {
             let pem = if same_certificate {
                 pair.cert.pem()
             } else {
-                rcgen::generate_simple_self_signed(vec![LOCAL.to_owned()]).unwrap().cert.pem()
+                rcgen::generate_simple_self_signed(vec![LOCAL.to_owned()])
+                    .unwrap()
+                    .cert
+                    .pem()
             };
             let admin = Admin::new(port, "fixture", &pem).unwrap();
-            let config = rustls::ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
-                .with_safe_default_protocol_versions().unwrap()
-                .with_no_client_auth()
-                .with_single_cert(vec![pair.cert.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der()).into()).unwrap();
+            let config = rustls::ServerConfig::builder_with_provider(
+                rustls::crypto::aws_lc_rs::default_provider().into(),
+            )
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![pair.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der())
+                    .into(),
+            )
+            .unwrap();
             let server = std::thread::spawn(move || {
                 let (socket, _) = listener.accept().unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config.into()).unwrap(), socket);
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut tls = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(config.into()).unwrap(),
+                    socket,
+                );
                 let mut buf = [0; 2048];
                 if !same_certificate {
                     assert!(matches!(tls.read(&mut buf), Err(_) | Ok(0)));
@@ -274,13 +359,20 @@ mod tests {
                 }
                 let headers = std::str::from_utf8(&buf[..n]).unwrap().to_ascii_lowercase();
                 assert!(headers.contains("x-hermet-dev-token: fixture"));
-                let response = if redirect { "307 Temporary Redirect\r\nLocation: /again" } else { "200 OK" };
+                let response = if redirect {
+                    "307 Temporary Redirect\r\nLocation: /again"
+                } else {
+                    "200 OK"
+                };
                 write!(tls, "HTTP/1.1 {response}\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhermet dev\n").unwrap();
                 tls.flush().unwrap();
             });
             let response = admin.post_within("/whoami", String::new(), Duration::from_secs(5));
             if same_certificate {
-                assert_eq!(response.unwrap(), (if redirect { 307 } else { 200 }, "hermet dev\n".to_string()));
+                assert_eq!(
+                    response.unwrap(),
+                    (if redirect { 307 } else { 200 }, "hermet dev\n".to_string())
+                );
             } else {
                 assert!(response.is_err());
             }

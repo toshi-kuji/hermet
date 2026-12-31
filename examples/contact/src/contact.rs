@@ -34,8 +34,12 @@ pub fn wording(field: &str, reason: &hermet::Reason) -> Option<String> {
     Some(match (field, reason) {
         ("name", Reason::Missing) => "Enter your name (spaces alone do not count).".to_string(),
         ("message", Reason::Missing) => "Enter a message (spaces alone do not count).".to_string(),
-        ("name", Reason::TooLong { max }) => format!("The name is too long: at most {max} characters."),
-        ("message", Reason::TooLong { max }) => format!("The message is too long: at most {max} characters."),
+        ("name", Reason::TooLong { max }) => {
+            format!("The name is too long: at most {max} characters.")
+        }
+        ("message", Reason::TooLong { max }) => {
+            format!("The message is too long: at most {max} characters.")
+        }
         _ => return None,
     })
 }
@@ -44,7 +48,11 @@ impl Contact {
     /// The body of the email, plain text: the name on one line (its line breaks and other control characters become
     /// spaces, so that the line stays one line), then the message as written.
     pub fn text(&self) -> String {
-        let name: String = self.name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let name: String = self
+            .name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
         format!("Name: {name}\n\n{}\n", self.message)
     }
 }
@@ -61,28 +69,52 @@ impl Contact {
 ///    never the visitor's text) and the answer is 500; the place taken stays used, so a failure that repeats cannot
 ///    be driven without limit either.
 #[cfg(target_arch = "wasm32")]
-pub async fn receive(ctx: hermet::context::Form, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+pub async fn receive(
+    ctx: hermet::context::Form,
+    form: hermet::FormData,
+) -> Result<hermet::Redirect, hermet::Reject> {
     use hermet::Reject;
     use worker::wasm_bindgen::JsValue;
 
     let contact = match form.read::<Contact>()? {
         Ok(contact) => contact,
-        Err(state) => return Err(Reject::Invalid(hermet::InvalidPage::of(&crate::pages::home::HomeView::of(&state.worded(wording))))),
+        Err(state) => {
+            return Err(Reject::Invalid(hermet::InvalidPage::of(
+                &crate::pages::home::HomeView::of(&state.worded(wording)),
+            )))
+        }
     };
 
     let bindings = ctx.bindings();
     let (from, to) = (bindings.var("MAIL_FROM")?, bindings.var("MAIL_TO")?);
     // After the checks, so that input answered with 422 uses none of the number; before the send, so that the number
     // holds whatever happens to the send. Counted per recipient: the inbox is what the number protects
-    ctx.limit_exact(hermet::Limit::exact(crate::bindings::LIMITS, SENDS_PER_WINDOW, hermet::Per::Hour), &to).await?;
+    ctx.limit_exact(
+        hermet::Limit::exact(crate::bindings::LIMITS, SENDS_PER_WINDOW, hermet::Per::Hour),
+        &to,
+    )
+    .await?;
 
-    let email = worker::SendEmailBuilder::builder(&from, &to, SUBJECT).text(&contact.text()).build();
-    if let Err(error) = ctx.email(crate::bindings::MAIL)?.send_with_builder(&email).await {
-        let code = worker::js_sys::Reflect::get(&error, &JsValue::from("code")).ok().and_then(|c| c.as_string()).unwrap_or_else(|| "no code".to_string());
-        return Err(Reject::Internal(worker::Error::RustError(format!("contact form: the email was not sent ({code})"))));
+    let email = worker::SendEmailBuilder::builder(&from, &to, SUBJECT)
+        .text(&contact.text())
+        .build();
+    if let Err(error) = ctx
+        .email(crate::bindings::MAIL)?
+        .send_with_builder(&email)
+        .await
+    {
+        let code = worker::js_sys::Reflect::get(&error, &JsValue::from("code"))
+            .ok()
+            .and_then(|c| c.as_string())
+            .unwrap_or_else(|| "no code".to_string());
+        return Err(Reject::Internal(worker::Error::RustError(format!(
+            "contact form: the email was not sent ({code})"
+        ))));
     }
     worker::console_log!("contact form: a message was sent to the owner");
-    Ok(hermet::Redirect::to(hermet::LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?))
+    Ok(hermet::Redirect::to(
+        hermet::LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?,
+    ))
 }
 
 #[cfg(test)]
@@ -90,14 +122,29 @@ mod tests {
     use super::*;
 
     fn read(name: &str, message: &str) -> Result<Contact, hermet::FormState> {
-        let encode = |v: &str| v.replace(' ', "+").replace('\r', "%0D").replace('\n', "%0A").replace('\t', "%09");
+        let encode = |v: &str| {
+            v.replace(' ', "+")
+                .replace('\r', "%0D")
+                .replace('\n', "%0A")
+                .replace('\t', "%09")
+        };
         let body = format!("name={}&message={}", encode(name), encode(message));
-        hermet::FormData::parse(&body).unwrap().read::<Contact>().unwrap().map_err(|state| state.worded(wording))
+        hermet::FormData::parse(&body)
+            .unwrap()
+            .read::<Contact>()
+            .unwrap()
+            .map_err(|state| state.worded(wording))
     }
 
     #[test]
     fn a_name_and_a_message_pass() {
-        assert_eq!(read("  Ada  ", "Hello\n"), Ok(Contact { name: "Ada".into(), message: "Hello".into() }));
+        assert_eq!(
+            read("  Ada  ", "Hello\n"),
+            Ok(Contact {
+                name: "Ada".into(),
+                message: "Hello".into()
+            })
+        );
         // At the limits exactly, in characters (Japanese text counts one per character)
         assert!(read(&"あ".repeat(NAME_MAX), &"x".repeat(MESSAGE_MAX)).is_ok());
     }
@@ -106,29 +153,60 @@ mod tests {
     fn a_missing_or_blank_field_is_refused() {
         use hermet::Reason;
         let state = read(" \t\n", "Hello").unwrap_err();
-        assert_eq!((state.reason("name"), state.reason("message")), (Some(&Reason::Missing), None));
-        assert_eq!(state.message("name"), Some("Enter your name (spaces alone do not count)."));
+        assert_eq!(
+            (state.reason("name"), state.reason("message")),
+            (Some(&Reason::Missing), None)
+        );
+        assert_eq!(
+            state.message("name"),
+            Some("Enter your name (spaces alone do not count).")
+        );
         // Both fields are checked, and each reason has the form's name in its ID
         let state = read("", "   ").unwrap_err();
-        assert_eq!((state.message("name").is_some(), state.message("message")), (true, Some("Enter a message (spaces alone do not count).")));
+        assert_eq!(
+            (state.message("name").is_some(), state.message("message")),
+            (true, Some("Enter a message (spaces alone do not count)."))
+        );
         assert_eq!(state.error_id("message"), "contact-message-error");
     }
 
     #[test]
     fn a_field_over_its_limit_is_refused() {
         let state = read(&"a".repeat(NAME_MAX + 1), "Hello").unwrap_err();
-        assert_eq!(state.message("name"), Some("The name is too long: at most 100 characters."));
+        assert_eq!(
+            state.message("name"),
+            Some("The name is too long: at most 100 characters.")
+        );
         let state = read("Ada", &"あ".repeat(MESSAGE_MAX + 1)).unwrap_err();
-        assert_eq!(state.message("message"), Some("The message is too long: at most 2000 characters."));
+        assert_eq!(
+            state.message("message"),
+            Some("The message is too long: at most 2000 characters.")
+        );
     }
 
     #[test]
     fn the_limits_match_the_rules_and_the_forms_maxlength() {
         let rules = include_str!("contact.rs");
-        assert!(rules.contains(&format!("#[field(required, max = {NAME_MAX})]\n    pub name")) && rules.contains(&format!("#[field(required, max = {MESSAGE_MAX})]\n    pub message")));
+        assert!(
+            rules.contains(&format!(
+                "#[field(required, max = {NAME_MAX})]\n    pub name"
+            )) && rules.contains(&format!(
+                "#[field(required, max = {MESSAGE_MAX})]\n    pub message"
+            ))
+        );
         let html = include_str!("pages/home.html");
-        assert!(html.contains(&format!("name=\"name\" value=\"{{name}}\" required maxlength=\"{NAME_MAX}\"")), "pages/home.html: the name field's maxlength");
-        assert!(html.contains(&format!("name=\"message\" required maxlength=\"{MESSAGE_MAX}\"")), "pages/home.html: the message field's maxlength");
+        assert!(
+            html.contains(&format!(
+                "name=\"name\" value=\"{{name}}\" required maxlength=\"{NAME_MAX}\""
+            )),
+            "pages/home.html: the name field's maxlength"
+        );
+        assert!(
+            html.contains(&format!(
+                "name=\"message\" required maxlength=\"{MESSAGE_MAX}\""
+            )),
+            "pages/home.html: the message field's maxlength"
+        );
     }
 
     /// The visitor's text is in the body only, and a line break in the name cannot start a line of its own there
@@ -136,7 +214,10 @@ mod tests {
     fn the_email_text() {
         // (Hermet reads a line end as \n, so the two characters a browser sends for one are one here)
         let contact = read("Ada\r\nSubject: other", "Hello\nsecond line").unwrap();
-        assert_eq!(contact.text(), "Name: Ada Subject: other\n\nHello\nsecond line\n");
+        assert_eq!(
+            contact.text(),
+            "Name: Ada Subject: other\n\nHello\nsecond line\n"
+        );
         assert!(!SUBJECT.contains(['\r', '\n']));
     }
 
@@ -144,6 +225,9 @@ mod tests {
     #[test]
     fn the_migration_makes_the_table_of_the_exact_limit() {
         let migration = include_str!("../db/migrations/LIMITS/0002_hermet_limits.sql");
-        assert!(migration.contains(hermet::LIMITS_TABLE_SQL.trim()), "{migration}");
+        assert!(
+            migration.contains(hermet::LIMITS_TABLE_SQL.trim()),
+            "{migration}"
+        );
     }
 }

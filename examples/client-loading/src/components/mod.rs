@@ -13,7 +13,11 @@ hermet::template!(ChartView, "components/chart.html");
 impl ChartView {
     /// The points are fixed: the checks are about how the JS loads, not about the data
     pub fn sample() -> Self {
-        ChartView { label: "Requests per day", x: "1,2,3,4,5,6,7", y: "12,19,8,24,17,30,22" }
+        ChartView {
+            label: "Requests per day",
+            x: "1,2,3,4,5,6,7",
+            y: "12,19,8,24,17,30,22",
+        }
     }
 }
 
@@ -40,7 +44,9 @@ hermet::template!(SeenView, "components/seen.html");
 /// Server Island "late-seen": returns an `<x-seen>` after the page was sent, so the loader meets an element it did not
 /// find in the page.
 pub async fn late_seen(_ctx: hermet::context::ServerIsland) -> hermet::Result<SeenView> {
-    Ok(SeenView { text: "This element came from a Server Island." })
+    Ok(SeenView {
+        text: "This element came from a Server Island.",
+    })
 }
 
 /// Client Island "narrow": its JS is loaded when a media query matches (`load="media (max-width: 600px)"` on its

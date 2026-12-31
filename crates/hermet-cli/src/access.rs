@@ -34,12 +34,24 @@ pub(crate) const WORKERS_EDIT: &str = "Workers Scripts: Edit";
 
 /// Whether an answer says that the token may not make the call. A status of 403 alone does not: other things answer it too.
 pub(crate) fn refused(reply: &Reply) -> bool {
-    reply.status == 401 || (reply.status == 403 && reply.codes().iter().any(|code| [REFUSED, UNAUTHORIZED].contains(code)))
+    reply.status == 401
+        || (reply.status == 403
+            && reply
+                .codes()
+                .iter()
+                .any(|code| [REFUSED, UNAUTHORIZED].contains(code)))
 }
 
 /// `why`, with the permission the call takes when the token was refused.
 pub(crate) fn described(reply: &Reply, permission: &str) -> String {
-    if refused(reply) { format!("{}. This takes the token permission {permission}", reply.describe()) } else { reply.describe() }
+    if refused(reply) {
+        format!(
+            "{}. This takes the token permission {permission}",
+            reply.describe()
+        )
+    } else {
+        reply.describe()
+    }
 }
 
 /// What the token may do with the Worker, as far as a read tells.
@@ -54,7 +66,14 @@ pub(crate) enum Worker {
 
 /// Reads the Worker's workers.dev setting with the token. `Err`: the token cannot deploy the Worker, and why.
 pub(crate) fn worker(api: &Api, name: &str) -> Result<Worker, String> {
-    let Ok(reply) = api.call("GET", &format!("/workers/scripts/{name}/subdomain"), &[], Body::None) else { return Ok(Worker::Unknown) };
+    let Ok(reply) = api.call(
+        "GET",
+        &format!("/workers/scripts/{name}/subdomain"),
+        &[],
+        Body::None,
+    ) else {
+        return Ok(Worker::Unknown);
+    };
     if reply.ok() {
         return Ok(Worker::Exists);
     }
@@ -89,16 +108,27 @@ enum Token {
 /// Asks Cloudflare about the token itself: a user's token at one address, a token of the account at another. Asked only
 /// once a call was refused, to say which of the two is wrong, the token or its permissions.
 fn verify(api: &Api) -> Token {
-    let answers = [api.call_root("/user/tokens/verify"), api.call("GET", "/tokens/verify", &[], Body::None)];
+    let answers = [
+        api.call_root("/user/tokens/verify"),
+        api.call("GET", "/tokens/verify", &[], Body::None),
+    ];
     for reply in answers.iter().flatten().filter(|reply| reply.ok()) {
-        match reply.result().and_then(|r| r.get("status")).and_then(Json::str) {
+        match reply
+            .result()
+            .and_then(|r| r.get("status"))
+            .and_then(Json::str)
+        {
             Some("active") => return Token::Active,
             Some("disabled") => return Token::Status("disabled"),
             Some("expired") => return Token::Status("expired"),
             _ => return Token::Unknown,
         }
     }
-    let turned_away = |answer: &Result<Reply, String>| answer.as_ref().is_ok_and(|reply| [400, 401, 403].contains(&reply.status));
+    let turned_away = |answer: &Result<Reply, String>| {
+        answer
+            .as_ref()
+            .is_ok_and(|reply| [400, 401, 403].contains(&reply.status))
+    };
     if !answers.iter().all(turned_away) {
         return Token::Unknown;
     }
@@ -114,7 +144,8 @@ fn verify(api: &Api) -> Token {
 /// What to say about the token and the zones of the domains a deploy adds, one line per zone or per domain whose zone
 /// the token does not see. Empty when it may read the Workers routes of every zone. Never a reason to stop.
 pub(crate) fn zones(api: &Api, hosts: &[String]) -> Vec<String> {
-    const NEEDED: &str = "Adding a custom domain takes the permission Workers Routes: Edit on its zone";
+    const NEEDED: &str =
+        "Adding a custom domain takes the permission Workers Routes: Edit on its zone";
     let mut zones = Zones::default();
     let mut checked: Vec<String> = Vec::new();
     let mut lines = Vec::new();
@@ -145,21 +176,38 @@ impl Zones {
     /// one of its parents, the longest first; a last label is no zone.
     pub(crate) fn of(&mut self, api: &Api, host: &str) -> Option<(String, String)> {
         let labels: Vec<&str> = host.split('.').collect();
-        (0..labels.len().saturating_sub(1)).map(|i| labels[i..].join(".")).find_map(|name| {
-            let id = self.0.entry(name.clone()).or_insert_with(|| zone_id(api, &name)).clone()?;
-            Some((name, id))
-        })
+        (0..labels.len().saturating_sub(1))
+            .map(|i| labels[i..].join("."))
+            .find_map(|name| {
+                let id = self
+                    .0
+                    .entry(name.clone())
+                    .or_insert_with(|| zone_id(api, &name))
+                    .clone()?;
+                Some((name, id))
+            })
     }
 }
 
 /// The ID of the zone of exactly this name, if the token shows it.
 fn zone_id(api: &Api, name: &str) -> Option<String> {
     // The name goes into the address: a host name, and nothing that means something else there
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
         return None;
     }
-    let reply = api.call_root(&format!("/zones?name={name}&account.id={}", api.account)).ok().filter(Reply::ok)?;
+    let reply = api
+        .call_root(&format!("/zones?name={name}&account.id={}", api.account))
+        .ok()
+        .filter(Reply::ok)?;
     let zones = reply.result().map(Json::list).unwrap_or_default();
-    let zone = zones.iter().find(|zone| zone.get("name").and_then(Json::str) == Some(name))?;
-    zone.get("id").and_then(Json::str).filter(|id| crate::api::account_id_ok(id)).map(str::to_string)
+    let zone = zones
+        .iter()
+        .find(|zone| zone.get("name").and_then(Json::str) == Some(name))?;
+    zone.get("id")
+        .and_then(Json::str)
+        .filter(|id| crate::api::account_id_ok(id))
+        .map(str::to_string)
 }

@@ -150,7 +150,14 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Security>> {
         heading: text.title,
         intro: text.intro,
         mechanisms_title: text.mechanisms_title,
-        mechanisms: Markup::each(text.mechanisms.into_iter().map(|(id, title, words, more)| Mechanism { id, title, text: inline(lang, words), more: text::more(lang, more) })),
+        mechanisms: Markup::each(text.mechanisms.into_iter().map(|(id, title, words, more)| {
+            Mechanism {
+                id,
+                title,
+                text: inline(lang, words),
+                more: text::more(lang, more),
+            }
+        })),
         application_title: text.application_title,
         application: text.application,
         points: text::list(lang, &text.points),
@@ -159,7 +166,10 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Security>> {
         reviews: text.reviews,
         report_title: text.report_title,
         report: inline(lang, text.report),
-        foot: lang.pick("Hermet: Security · The sources are the README and samples of ", "Hermet: セキュリティ · "),
+        foot: lang.pick(
+            "Hermet: Security · The sources are the README and samples of ",
+            "Hermet: セキュリティ · ",
+        ),
         foot_end: lang.pick(".", "のREADMEとサンプルをもとに書いています。"),
     }))
 }

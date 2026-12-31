@@ -21,7 +21,11 @@ pub trait PageView: Template {
 /// `.layout` gives the view as a `PageMain`: its title is read from it, and `into_markup` renders it as the main content
 /// (`Markup::of` refuses a view with Server Island placeholders, such as the article's favorite).
 pub fn layout<V: PageView>(main: PageMain<V>) -> Layout {
-    Layout { title: main.view().title(), main: main.into_markup(), mark: hermet::static_url!("img/mark.png") }
+    Layout {
+        title: main.view().title(),
+        main: main.into_markup(),
+        mark: hermet::static_url!("img/mark.png"),
+    }
 }
 
 /// Puts a page into the common frame. `.layout` wires the page's Islands (its view's template's `islands { … }`) and the
@@ -40,8 +44,8 @@ hermet::template!(LinkRow, "components/link_row.html");
 
 // ---- Server Islands (wired in the templates' islands { … }) and the views of components with client JS ----
 
-pub mod header;
 pub mod favorite;
+pub mod header;
 pub mod my_favorites;
 
 /// Client Island: puts the page to return to after login into the form.

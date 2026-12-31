@@ -12,7 +12,11 @@ pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
 pub const DB: D1 = D1::binding("DB");
 
 pub fn site() -> Site {
-    Site::new(default).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid).mode("record", record)
+    Site::new(default)
+        .mode("stopped", stopped)
+        .mode("deleted", deleted)
+        .mode("unsaid", unsaid)
+        .mode("record", record)
 }
 
 fn worker(name: &str) -> Worker {
@@ -20,8 +24,16 @@ fn worker(name: &str) -> Worker {
     Worker::new(name)
         .compatibility_date("2026-11-13")
         .env(SESSIONS, bindings::kv().id("local-sessions"))
-        .env(BRAKE, bindings::rate_limit().namespace("1004").simple(3, 60))
-        .env(DB, bindings::d1().id("websocket-checks-db").name("hermet-websocket-checks"))
+        .env(
+            BRAKE,
+            bindings::rate_limit().namespace("1004").simple(3, 60),
+        )
+        .env(
+            DB,
+            bindings::d1()
+                .id("websocket-checks-db")
+                .name("hermet-websocket-checks"),
+        )
 }
 
 /// The routes are on: the Worker exports Hermet's two classes
@@ -32,12 +44,14 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 /// The routes are stopped and their data stays: the Worker still exports the two classes and keeps its bindings to
 /// them, so that the end of a session still closes the connections a room holds
 fn stopped(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(worker("hermet-websocket-checks-stopped").websockets(WebSockets::DisabledKeepData)))
+    Ok(Config::new()
+        .worker(worker("hermet-websocket-checks-stopped").websockets(WebSockets::DisabledKeepData)))
 }
 
 /// The data is deleted at the next deploy: the Worker exports neither class
 fn deleted(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(worker("hermet-websocket-checks-deleted").websockets(WebSockets::DeleteData)))
+    Ok(Config::new()
+        .worker(worker("hermet-websocket-checks-deleted").websockets(WebSockets::DeleteData)))
 }
 
 /// A mode that says nothing of WebSocket routes: the Worker is the one of a site without them
@@ -48,5 +62,7 @@ fn unsaid(_: &Ctx) -> Result<Config, ConfigError> {
 /// A mode without WebSocket routes that has the record of each user's revocations: the Worker exports the record's
 /// class alone (tests/record.py)
 fn record(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(worker("hermet-websocket-checks-record").revocation_record(RevocationRecord::Enabled)))
+    Ok(Config::new().worker(
+        worker("hermet-websocket-checks-record").revocation_record(RevocationRecord::Enabled),
+    ))
 }

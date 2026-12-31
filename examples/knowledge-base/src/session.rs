@@ -19,7 +19,11 @@ pub const EDITOR_SESSION_VALUES: &[(&str, &str)] = &[(NAME, EDITOR_LABEL)];
 
 /// Accepted form of a demo user name (letters, digits, - and _, up to 32 characters).
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 32 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 /// Checks a login name against the configured `EDITOR_NAME` secret in constant time (fixed-length digests, so
@@ -61,33 +65,50 @@ mod tests {
     #[test]
     fn editor_display_name_never_shows_stored_secret() {
         let legacy = Session {
-            user: User { id: "editor".into() },
+            user: User {
+                id: "editor".into(),
+            },
             member: EDITOR,
             values: vec![(NAME.into(), "my-secret-editor-name".into())],
         };
         assert_eq!(display_name(&legacy), EDITOR_LABEL);
 
-        let empty = Session { user: User { id: "editor".into() }, member: EDITOR, values: vec![] };
+        let empty = Session {
+            user: User {
+                id: "editor".into(),
+            },
+            member: EDITOR,
+            values: vec![],
+        };
         assert_eq!(display_name(&empty), EDITOR_LABEL);
     }
 
     #[test]
     fn non_editor_display_name_uses_stored_name_or_user_id() {
         let writer = Session {
-            user: User { id: "w-0123".into() },
+            user: User {
+                id: "w-0123".into(),
+            },
             member: WRITER,
             values: vec![(NAME.into(), "hanako".into())],
         };
         assert_eq!(display_name(&writer), "hanako");
 
-        let demo = Session { user: User { id: "alice".into() }, member: DEMO, values: vec![] };
+        let demo = Session {
+            user: User { id: "alice".into() },
+            member: DEMO,
+            values: vec![],
+        };
         assert_eq!(display_name(&demo), "alice");
     }
 
     #[test]
     fn editor_secret_matching() {
         assert!(matches_editor("secret-editor-value", "secret-editor-value"));
-        assert!(!matches_editor("secret-editor-value", "secret-editor-other"));
+        assert!(!matches_editor(
+            "secret-editor-value",
+            "secret-editor-other"
+        ));
         assert!(!matches_editor("secret-editor-value", "short"));
         assert!(!matches_editor("", ""));
         assert!(!matches_editor("", "anything"));

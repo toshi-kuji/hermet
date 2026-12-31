@@ -124,9 +124,18 @@ pub enum HeaderRefused {
 impl std::fmt::Display for HeaderRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HeaderRefused::Invalid(n) => write!(f, "header {n:?} has a character that is not allowed in its name or value"),
-            HeaderRefused::Owned(n) => write!(f, "header {n} is set by Hermet and cannot be added from middleware"),
-            HeaderRefused::NotAllowed(n) => write!(f, "header {n} is not on the list of headers that middleware may add"),
+            HeaderRefused::Invalid(n) => write!(
+                f,
+                "header {n:?} has a character that is not allowed in its name or value"
+            ),
+            HeaderRefused::Owned(n) => write!(
+                f,
+                "header {n} is set by Hermet and cannot be added from middleware"
+            ),
+            HeaderRefused::NotAllowed(n) => write!(
+                f,
+                "header {n} is not on the list of headers that middleware may add"
+            ),
         }
     }
 }
@@ -139,8 +148,13 @@ impl ExtraHeaders {
     }
 
     pub fn add(&mut self, name: &str, value: &str) -> Result<(), HeaderRefused> {
-        let name_ok = !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c));
-        let value_ok = value.bytes().all(|c| c == b'\t' || (0x20..0x7f).contains(&c));
+        let name_ok = !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c));
+        let value_ok = value
+            .bytes()
+            .all(|c| c == b'\t' || (0x20..0x7f).contains(&c));
         if !name_ok || !value_ok {
             return Err(HeaderRefused::Invalid(name.to_string()));
         }
@@ -168,22 +182,70 @@ mod tests {
         let mut h = ExtraHeaders::new();
         assert!(h.add("permissions-policy", "camera=()").is_ok());
         assert!(h.add("X-Site-Version", "42").is_ok());
-        for name in ["Content-Security-Policy", "cache-control", "Set-Cookie", "location", "content-type", "cf-cache-status", "x-hermet-shared-renderer-cache", "cache-tag"] {
-            assert_eq!(h.add(name, "x"), Err(HeaderRefused::Owned(name.to_ascii_lowercase())), "{name}");
+        for name in [
+            "Content-Security-Policy",
+            "cache-control",
+            "Set-Cookie",
+            "location",
+            "content-type",
+            "cf-cache-status",
+            "x-hermet-shared-renderer-cache",
+            "cache-tag",
+        ] {
+            assert_eq!(
+                h.add(name, "x"),
+                Err(HeaderRefused::Owned(name.to_ascii_lowercase())),
+                "{name}"
+            );
         }
         // Not on the allow list: CORS, anything that changes caching or body handling, unknown headers
-        for name in ["Access-Control-Allow-Origin", "access-control-allow-credentials", "link", "refresh", "clear-site-data", "content-disposition", "something-new"] {
-            assert_eq!(h.add(name, "x"), Err(HeaderRefused::NotAllowed(name.to_ascii_lowercase())), "{name}");
+        for name in [
+            "Access-Control-Allow-Origin",
+            "access-control-allow-credentials",
+            "link",
+            "refresh",
+            "clear-site-data",
+            "content-disposition",
+            "something-new",
+        ] {
+            assert_eq!(
+                h.add(name, "x"),
+                Err(HeaderRefused::NotAllowed(name.to_ascii_lowercase())),
+                "{name}"
+            );
         }
-        for name in ["Strict-Transport-Security", "server-timing", "x-robots-tag", "X-Frame-Options"] {
+        for name in [
+            "Strict-Transport-Security",
+            "server-timing",
+            "x-robots-tag",
+            "X-Frame-Options",
+        ] {
             assert!(h.clone().add(name, "x").is_ok(), "{name}");
         }
         // Even if it starts with x-, a header owned by Hermet cannot be added
-        assert_eq!(h.add("X-Content-Type-Options", "x"), Err(HeaderRefused::Owned("x-content-type-options".into())));
-        for (name, value) in [("", "x"), ("a b", "x"), ("a:b", "x"), ("x-a", "1\r\nset-cookie: a=1"), ("x-a", "あ")] {
-            assert!(matches!(h.add(name, value), Err(HeaderRefused::Invalid(_))), "{name:?} {value:?}");
+        assert_eq!(
+            h.add("X-Content-Type-Options", "x"),
+            Err(HeaderRefused::Owned("x-content-type-options".into()))
+        );
+        for (name, value) in [
+            ("", "x"),
+            ("a b", "x"),
+            ("a:b", "x"),
+            ("x-a", "1\r\nset-cookie: a=1"),
+            ("x-a", "あ"),
+        ] {
+            assert!(
+                matches!(h.add(name, value), Err(HeaderRefused::Invalid(_))),
+                "{name:?} {value:?}"
+            );
         }
-        assert_eq!(h.iter().collect::<Vec<_>>(), vec![("permissions-policy", "camera=()"), ("x-site-version", "42")]);
+        assert_eq!(
+            h.iter().collect::<Vec<_>>(),
+            vec![
+                ("permissions-policy", "camera=()"),
+                ("x-site-version", "42")
+            ]
+        );
     }
 
     #[test]

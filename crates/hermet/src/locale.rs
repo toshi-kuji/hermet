@@ -149,7 +149,10 @@ pub trait Locale: Copy + Eq + 'static {
     /// The language of a tag from outside (a row, a queue's message), in any case (`pt-br` is `pt-BR`). `None` for a tag
     /// that is no language of the site.
     fn from_tag(tag: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|l| l.tag().eq_ignore_ascii_case(tag))
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|l| l.tag().eq_ignore_ascii_case(tag))
     }
 
     /// A page's path without a language (`/articles/1`), checked: it starts with one `/`, has no query string and no
@@ -160,7 +163,12 @@ pub trait Locale: Copy + Eq + 'static {
     /// `-._~` decoded ([`normalize_path`](crate::normalize_path)): `/%2e%2E/about` is `/../about`, which a browser would
     /// resolve to `/about` and so lose the language, and `/%6Aa/about` is `/ja/about`. The path is kept as it was written.
     fn path(path: &str) -> Result<PagePath<Self>, PagePathRefused> {
-        let refused = |reason| Err(PagePathRefused { path: path.to_string(), reason });
+        let refused = |reason| {
+            Err(PagePathRefused {
+                path: path.to_string(),
+                reason,
+            })
+        };
         if !path.starts_with('/') || path.starts_with("//") {
             return refused(Refusal::NotAPath);
         }
@@ -171,14 +179,23 @@ pub trait Locale: Copy + Eq + 'static {
             return refused(Refusal::QueryOrFragment);
         }
         let read = crate::normalize_path(path);
-        if read.split('/').any(|segment| segment == "." || segment == "..") {
+        if read
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
+        {
             return refused(Refusal::DotSegment);
         }
         let first = read[1..].split('/').next().unwrap_or("");
-        if let Some(l) = Self::ALL.iter().find(|l| l.prefix().is_some_and(|p| p.0.eq_ignore_ascii_case(first))) {
+        if let Some(l) = Self::ALL
+            .iter()
+            .find(|l| l.prefix().is_some_and(|p| p.0.eq_ignore_ascii_case(first)))
+        {
             return refused(Refusal::HasPrefix(l.tag()));
         }
-        Ok(PagePath { path: path.to_string(), _locale: PhantomData })
+        Ok(PagePath {
+            path: path.to_string(),
+            _locale: PhantomData,
+        })
     }
 
     /// The URL of the page in this language: the path with the language's prefix (`/ja/articles/1`), or the path itself
@@ -209,7 +226,10 @@ pub trait Locale: Copy + Eq + 'static {
     /// alone: `Purge::Page(Lang::Ja.url(&path))`. A 404 cached at a URL of a language the page was not in yet is purged
     /// with it.
     fn purges(path: &PagePath<Self>) -> Vec<crate::Purge> {
-        Self::urls(path).into_iter().map(crate::Purge::Page).collect()
+        Self::urls(path)
+            .into_iter()
+            .map(crate::Purge::Page)
+            .collect()
     }
 }
 
@@ -273,7 +293,10 @@ impl<L> PagePath<L> {
 
 impl<L> Clone for PagePath<L> {
     fn clone(&self) -> Self {
-        PagePath { path: self.path.clone(), _locale: PhantomData }
+        PagePath {
+            path: self.path.clone(),
+            _locale: PhantomData,
+        }
     }
 }
 
@@ -341,14 +364,18 @@ pub type IslandLang = ();
 #[inline(always)]
 pub(crate) fn island_in<'a>(
     lang: IslandLang,
-    make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>>,
+    make: impl FnOnce() -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>,
+    >,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>> {
     island_answer(watch(|| made_in_language(lang, make)))
 }
 
 /// What a Server Island answers once it is done ([`island_in`]).
 #[cfg(feature = "locales")]
-fn island_answer<'a>(work: Watched<'a, worker::Result<Option<String>>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>> {
+fn island_answer<'a>(
+    work: Watched<'a, worker::Result<Option<String>>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = worker::Result<Option<String>>> + 'a>> {
     Box::pin(async move {
         match work.await {
             (_, true) => Err(worker::Error::RustError(FIELD_WITHOUT_LANGUAGE.into())),
@@ -367,7 +394,10 @@ pub(crate) fn rendering_lang() -> IslandLang {
 /// Without the feature `locales`, an Island's work is as it is.
 #[cfg(not(feature = "locales"))]
 #[inline(always)]
-pub(crate) fn island_in<'a, T: 'a>((): IslandLang, make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+pub(crate) fn island_in<'a, T: 'a>(
+    (): IslandLang,
+    make: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
     make()
 }
 
@@ -523,8 +553,25 @@ pub(in crate::locale) mod tests {
     /// The table of Issue #302: what `Lang::path` accepts and refuses
     #[test]
     fn a_path_is_a_page_without_a_language() {
-        for ok in ["/articles/1", "/docs/setup/", "/", "/japan/", "/jab", "/%E6%97%A5", "/.well-known/x", "/a..b/", "/.../", "/%2E%2E%2E/", "/%6Aapan/", "/%2Fja/x"] {
-            assert_eq!(L::path(ok).map(|p| p.as_str().to_string()), Ok(ok.to_string()), "{ok}");
+        for ok in [
+            "/articles/1",
+            "/docs/setup/",
+            "/",
+            "/japan/",
+            "/jab",
+            "/%E6%97%A5",
+            "/.well-known/x",
+            "/a..b/",
+            "/.../",
+            "/%2E%2E%2E/",
+            "/%6Aapan/",
+            "/%2Fja/x",
+        ] {
+            assert_eq!(
+                L::path(ok).map(|p| p.as_str().to_string()),
+                Ok(ok.to_string()),
+                "{ok}"
+            );
         }
         for (bad, says) in [
             ("/ja/articles/1", "prefix of the language ja"),
@@ -566,7 +613,10 @@ pub(in crate::locale) mod tests {
         assert_eq!(L::Ja.url(&article).as_str(), "/ja/articles/1");
         assert_eq!(L::PtBr.url(&article).as_str(), "/pt-br/articles/1");
         let root = L::path("/").unwrap();
-        assert_eq!(L::urls(&root).iter().map(Url::as_str).collect::<Vec<_>>(), ["/", "/ja", "/pt-br"]);
+        assert_eq!(
+            L::urls(&root).iter().map(Url::as_str).collect::<Vec<_>>(),
+            ["/", "/ja", "/pt-br"]
+        );
         let docs = L::path("/docs/setup/").unwrap();
         assert_eq!(L::Ja.url(&docs).as_str(), "/ja/docs/setup/");
         assert_eq!(L::from_tag("pt-br"), Some(L::PtBr));
@@ -574,6 +624,4 @@ pub(in crate::locale) mod tests {
         assert_eq!(L::from_tag("fr"), None);
         assert_eq!((Dir::Ltr.as_str(), Dir::Rtl.as_str()), ("ltr", "rtl"));
     }
-
-
 }

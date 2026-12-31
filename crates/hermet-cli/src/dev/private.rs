@@ -1,6 +1,10 @@
 //! Private files are fully written under a new name before replacing the previous file.
 //! In particular, readers of admin.json never see a partial run description.
-use std::{fs, io::{self, Write}, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 pub(super) fn write_private(path: &Path, content: &str) -> io::Result<()> {
     let temp = path.with_file_name(format!(".hermet-{}.tmp", super::token()?));
@@ -39,8 +43,12 @@ fn owner_only(file: &fs::File) -> io::Result<()> {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::{
-            Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT},
-            GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo,
+                SDDL_REVISION_1, SE_FILE_OBJECT,
+            },
+            GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION,
         },
     };
     // Protected DACL (no inheritance), full control for the owner alone.
@@ -50,19 +58,34 @@ fn owner_only(file: &fs::File) -> io::Result<()> {
     // SAFETY: the descriptor is allocated by Windows. Its ACL remains valid until
     // LocalFree below. The borrowed handle stays open for this whole operation.
     unsafe {
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(windows_sys::core::w!("D:P(A;;FA;;;OW)"), SDDL_REVISION_1, &mut descriptor, null_mut()) == 0 {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            windows_sys::core::w!("D:P(A;;FA;;;OW)"),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
-        let result = if GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) == 0 {
-            Err(io::Error::last_os_error())
-        } else if present == 0 || acl.is_null() {
-            Err(io::Error::other("missing owner-only file ACL"))
-        } else {
-            match SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), acl, null_mut()) {
-                0 => Ok(()),
-                code => Err(io::Error::from_raw_os_error(code as i32)),
-            }
-        };
+        let result =
+            if GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) == 0 {
+                Err(io::Error::last_os_error())
+            } else if present == 0 || acl.is_null() {
+                Err(io::Error::other("missing owner-only file ACL"))
+            } else {
+                match SetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    acl,
+                    null_mut(),
+                ) {
+                    0 => Ok(()),
+                    code => Err(io::Error::from_raw_os_error(code as i32)),
+                }
+            };
         LocalFree(descriptor);
         result
     }
@@ -74,7 +97,8 @@ mod tests {
 
     #[test]
     fn exclusive_writer_closes_before_publish_and_failed_publish_cleanup() {
-        let dir = std::env::temp_dir().join(format!("hermet-private-{}", crate::dev::token().unwrap()));
+        let dir =
+            std::env::temp_dir().join(format!("hermet-private-{}", crate::dev::token().unwrap()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("entry");
         write_private(&path, "first").unwrap();
