@@ -604,8 +604,8 @@ impl Url {
 /// can be inserted into `srcset` of `<img>` and `<source>`.
 ///
 /// ```ignore
-/// logo_1x: SrcsetUrl::new(hermet::static_url!("img/logo.png"))?,
-/// logo_2x: SrcsetUrl::new(hermet::static_url!("img/logo-2x.png"))?,
+/// logo_1x: SrcsetUrl::new(hermet::asset_url!("img/logo.png"))?,
+/// logo_2x: SrcsetUrl::new(hermet::asset_url!("img/logo-2x.png"))?,
 /// ```
 ///
 /// ```html
@@ -625,7 +625,7 @@ pub struct SrcsetUrl(Url);
 impl SrcsetUrl {
     /// `Err` when the URL contains ASCII whitespace or a comma, which separate the candidates of a `srcset`. Such a URL is
     /// refused and not encoded: a server may answer `%2C` with another resource than `,`. With `?` in a page's `load`, the
-    /// page is answered 500 and not cached, and static generation stops. A URL of `hermet::static_url!` has neither.
+    /// page is answered 500 and not cached, and static generation stops. A URL of `hermet::asset_url!` has neither.
     pub fn new(url: Url) -> crate::Result<SrcsetUrl> {
         if url
             .0

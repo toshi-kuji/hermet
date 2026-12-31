@@ -57,7 +57,7 @@ pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, 
 pub use form::{
     FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules,
 };
-pub use hermet_macros::{build_time, html, static_url, template, FormInput, Locale};
+pub use hermet_macros::{asset_url, build_time, html, static_url, template, FormInput, Locale};
 pub use http::{
     allow_header, cookie_value, island_query, names_status_429, origin_allowed,
     same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX,
@@ -231,6 +231,32 @@ pub fn set_head(head: &'static str) {
     let _ = HEAD.set(head);
 }
 
+/// A file of `assets/` that code on the build machine names (`asset_url!`): told to the build when this is the render
+/// program of static generation, which publishes it ([`hermet_syntax::PRERENDER_ASSETS_ENV`]). Not an API.
+#[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn __asset_named(package: &str, rel: &str, url: &str) {
+    use std::{collections::BTreeSet, io::Write, sync::Mutex};
+    static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let Some(list) = std::env::var_os(hermet_syntax::PRERENDER_ASSETS_ENV) else {
+        return;
+    };
+    let line = format!("{package}\t{rel}\t{url}\n");
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    if told.contains(&line) {
+        return;
+    }
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&list)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+    if let Err(e) = written {
+        panic!("cannot write {}: {e}", list.to_string_lossy());
+    }
+    told.insert(line);
+}
+
 /// Loads the file that the site's build.rs created with `hermet_build::run_site` (or `run_static` for a native rendering package).
 #[macro_export]
 macro_rules! generated {
@@ -242,6 +268,13 @@ macro_rules! generated {
             #[used]
             #[unsafe(link_section = "hermet_public_files")]
             static FILES: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/hermet_public_files")).len()] = *include_bytes!(concat!(env!("OUT_DIR"), "/hermet_public_files"));
+        };
+        // What the site's CSS names in assets/, beside what each asset_url! writes (hermet_syntax::ASSETS_SECTION)
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            #[used]
+            #[unsafe(link_section = "hermet_assets")]
+            static NAMED: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets")).len()] = *include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets"));
         };
         static GENERATED: $crate::Generated = include!(concat!(env!("OUT_DIR"), "/hermet_gen.rs"));
         &GENERATED

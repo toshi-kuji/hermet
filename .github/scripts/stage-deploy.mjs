@@ -17,8 +17,8 @@ function allowed(name, isDir, fonts) {
   if (["build", ".hermet", ".hermet/public"].includes(name)) return isDir;
   if (name.startsWith("build/") || name.startsWith(".hermet/public/")) return true;
   if (fonts) {
-    if (["static", "static/fonts"].includes(name)) return isDir;
-    if (path.posix.dirname(name) === "static/fonts" && path.posix.extname(name) === ".woff2") return !isDir;
+    if (["assets", "assets/fonts"].includes(name)) return isDir;
+    if (path.posix.dirname(name) === "assets/fonts" && path.posix.extname(name) === ".woff2") return !isDir;
   }
   return name === ".hermet/build-record.json" && !isDir;
 }
@@ -60,10 +60,10 @@ function stage(download, fonts) {
   const trees = ["build"];
   if (is("isDirectory", path.join(download, ".hermet/public"))) trees.push(".hermet/public");
   if (fonts) {
-    if (isLink("static") || !is("isDirectory", path.join(download, "static/fonts"))) {
-      refuse("Expected a static/fonts directory for the law sample");
+    if (isLink("assets") || !is("isDirectory", path.join(download, "assets/fonts"))) {
+      refuse("Expected a assets/fonts directory for the law sample");
     }
-    trees.push("static/fonts");
+    trees.push("assets/fonts");
   }
 
   mkdirSync(".hermet");

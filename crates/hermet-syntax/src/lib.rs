@@ -159,7 +159,7 @@ fn has_placeholder(s: &str) -> bool {
         .any(|(i, c)| c == '{' && placeholder(s, i).is_some())
 }
 
-/// Kinds of public files that can be put in the site's `static/` (2026-11-18. plan 11.2).
+/// Kinds of files of the site's `assets/` (or the deprecated `static/`) that can be served (2026-11-18. plan 11.2).
 /// Only images and fonts, served without authentication. Nothing that could become a document running on the same origin, such as HTML or JS.
 /// SVG is allowed as an image (2026-11-23). Opened directly, it can run script, so Hermet adds an SVG CSP rule to `_headers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +168,7 @@ pub enum StaticKind {
     Image,
 }
 
-/// Decides the kind and Content-Type from the extension of a path relative to `static/`. `None` if the kind is not allowed.
+/// Decides the kind and Content-Type from the extension of a path relative to `assets/` (or `static/`). `None` if the kind is not allowed.
 pub fn static_kind(rel: &str) -> Option<(StaticKind, &'static str)> {
     let ext = rel.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
@@ -187,7 +187,7 @@ pub fn static_kind(rel: &str) -> Option<(StaticKind, &'static str)> {
     })
 }
 
-/// Whether this is a valid path relative to `static/` (`fonts/serif-1.woff2`). Segments use only alphanumerics and `- _ .`, and do not start with `.`.
+/// Whether this is a valid path relative to `assets/` (or `static/`) (`fonts/serif-1.woff2`). Segments use only alphanumerics and `- _ .`, and do not start with `.`.
 pub fn static_rel_ok(rel: &str) -> bool {
     !rel.is_empty()
         && rel.len() <= 200
@@ -4124,6 +4124,22 @@ pub const MANIFEST_CHECK_SECTION: &str = "hermet_manifest_check";
 /// directory: one URL per line (`/assets/cart.60db8f7648e9d30d.js`). `hermet::generated!()` writes it, and the commands that
 /// build or send the Worker compare it with the public directory (Issue #495).
 pub const PUBLIC_FILES_SECTION: &str = "hermet_public_files";
+
+/// The custom section of a built Worker's Wasm that says what the site names in `assets/` (Issue #730). The commands that
+/// build the site read it after the compiler, and publish those files and no other. One line each:
+/// - `rust <rel>\t<url>`: written by each `hermet::asset_url!` where it is expanded, so the compiler decides which there
+///   are (an alias, `cfg`, a call from another macro). One in a function that is never called is there too
+/// - `css <rel>\t<url>`: a `url(…)` of the site's CSS, from the build script (`hermet::generated!()` writes it)
+/// - `allows image`, `allows font`: what the Content-Security-Policy allows, from the build script
+/// - `key <html_key>`: the value the build script gave `Generated::html_key`, before the references were known
+///
+/// Empty, so not there, on a site that does not use `assets/`.
+pub const ASSETS_SECTION: &str = "hermet_assets";
+
+/// The environment variable with the file in which the render program of static generation writes the files of `assets/`
+/// it named (`hermet::asset_url!`), one line each: the package's folder, the path in `assets/`, and the URL, separated
+/// by tabs. Code compiled only for the build machine is not in the Worker's Wasm ([`ASSETS_SECTION`]).
+pub const PRERENDER_ASSETS_ENV: &str = "HERMET_PRERENDER_ASSETS";
 
 /// The version of the check that [`MANIFEST_CHECK_PATH`] and [`MANIFEST_CHECK_SECTION`] are for. Version 1 was asked of
 /// the entry point when it was named `Renderer` (Issue #318): a Worker that answers it has no `SharedRenderer` to ask.

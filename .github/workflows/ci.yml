@@ -297,7 +297,14 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test public_files -- --nocapture
-      # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; only CI caches the tarball)
+      # assets/ and the deprecated static/, by building a real site: what asset_url! names is published (under an alias, in
+      # another macro, in code only the render program has) and nothing else, the Worker is the same after a change to a file
+      # nobody names, and a site with static/ is served as before beside a folder of its own named assets/
+      - name: Only the files of assets/ that the site names are published (crates/hermet-cli/tests/assets.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test assets -- --nocapture
+      # The law sample needs its serif font in assets/fonts/ to build (tools/fonts.sh; only CI caches the tarball)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/fonts

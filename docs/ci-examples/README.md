@@ -78,7 +78,7 @@ Copy [stage-deploy.mjs](../../.github/scripts/stage-deploy.mjs) to `.github/scri
 later, which GitHub's runners have. The deploy job downloads
 the artifact to `$RUNNER_TEMP/site-build`. Before any step uses the Cloudflare token, the script checks the
 download and copies only `build/`, `.hermet/build-record.json` and, when present, `.hermet/public/` into the
-fresh site checkout. The law sample also needs `static/fonts/*.woff2` for its CSS checks (`--fonts`).
+fresh site checkout. The law sample also needs `assets/fonts/*.woff2` for its CSS checks (`--fonts`).
 The configuration stays with the checkout. `hermet deploy --no-build` checks it and the outputs against the
 build record. That check assumes a trusted build job, since the job produces both the files and the record.
 

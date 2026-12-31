@@ -50,8 +50,8 @@ impl SiteHeader {
                 code: language.0,
                 name: language.1,
             })),
-            logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
-            logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
+            logo_dark: hermet::asset_url!("img/hermet-logo-dark.webp"),
+            logo_light: hermet::asset_url!("img/hermet-logo-light.webp"),
             theme_toggle: ThemeToggle::markup(lang),
             home_url: lang.link("/"),
             skip: lang.pick("Skip to main content", "本文へスキップ"),
@@ -84,7 +84,7 @@ hermet::template!(FontPreload, "components/font_preload.html");
 impl FontPreload {
     pub fn markup() -> Markup {
         Markup::of(&FontPreload {
-            geist: hermet::static_url!("fonts/geist-latin-wght-normal.woff2"),
+            geist: hermet::asset_url!("fonts/geist-latin-wght-normal.woff2"),
         })
     }
 }

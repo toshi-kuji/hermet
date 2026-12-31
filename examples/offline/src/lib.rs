@@ -1,7 +1,7 @@
 //! A test site, not a sample (Issue #39): the site's Service Worker, for tests/offline.cjs.
 //!
 //! - `/`, `/docs/a/` and `/docs/b/` are generated at build time. The Service Worker stores them and what they need:
-//!   the font CSS file and its font (`font_css = "external"`), an image of `static/`, two images of `public/` at fixed URLs (one only
+//!   the font CSS file and its font (`font_css = "external"`), an image of `assets/`, two images of `public/` at fixed URLs (one only
 //!   in `srcset`), and the JS of a Client Island that is loaded later (`load="hover"`).
 //! - `/notes/` and `/blog/` are pages of two folders of Markdown (`content/`), in the standard layout, each folder
 //!   with a `style.css` (Issue #347): the CSS of a folder is part of its stored pages.

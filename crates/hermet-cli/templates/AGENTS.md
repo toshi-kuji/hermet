@@ -31,6 +31,10 @@ Hermet is a Rust web framework for Cloudflare Workers.
   per HTML file. Use `textContent` for text. Do not use `innerHTML`.
 - Use `<style>` for scoped CSS and `src/global.css` for site-wide rules.
   Hermet renames scoped classes. Toggle `data-*` attributes from JS instead.
+- Images and fonts go in `assets/`. The build publishes, to everyone, the ones
+  named by `hermet::asset_url!("img/a.png")`, or `url("img/a.png")` in CSS.
+  Every file in `public/` is published, at a fixed URL. A site that still has
+  `static/` uses that and not `assets/`, with `static_url!`.
 - `.form(…)` takes forms, `.api(…)` the pages' APIs, `.program_api(…)` APIs for
   other programs. POST paths are fixed: send IDs in the body.
 - Configure Cloudflare in `cloudflare.rs`. Adding `wrangler.toml` stops the CLI.

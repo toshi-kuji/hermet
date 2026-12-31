@@ -384,6 +384,10 @@ fn steps(
         .chain(crate::tool_backtrace_off().map(|(k, v)| (k, std::ffi::OsStr::new(v))))
         .collect();
     command(root, build, &build_env, Some(lock)).map_err(at(Step::Build))?;
+    // The files of assets/ that the built Worker names (crate::assets). The Wasm is beside the main module
+    if let Some(main) = resolved.main() {
+        crate::assets::publish(root, main).map_err(at(Step::Build))?;
+    }
     // With no files to serve, hermet-build does not create .hermet/public
     fs::create_dir_all(public)
         .map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", public.display())))?;
@@ -408,6 +412,8 @@ fn steps(
     // The render program writes the record of the languages each URL of a list was written in here, when the site needs
     // one (#302)
     let langs_record = staging.join("langs-record");
+    // and the files of assets/ it comes across, which code compiled for the Worker may not name
+    let assets_list = staging.join("assets");
     let render_env: Vec<(&str, &std::ffi::OsStr)> = mode
         .iter()
         .copied()
@@ -415,9 +421,13 @@ fn steps(
             (hermet_syntax::PAGE_SCRIPTS_ENV, scripts_list.as_os_str()),
             (hermet_syntax::PAGE_STYLES_ENV, styles_list.as_os_str()),
             (hermet_syntax::langs_record::ENV, langs_record.as_os_str()),
+            (hermet_syntax::PRERENDER_ASSETS_ENV, assets_list.as_os_str()),
         ])
         .collect();
     command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
+    if let Some(main) = resolved.main() {
+        crate::assets::publish_rendered(root, main, &assets_list).map_err(at(Step::Render))?;
+    }
 
     // 4. Assemble the site
     if let Some(assemble) = &cfg.assemble {
@@ -704,9 +714,12 @@ fn lock_and_recover(hermet: &Path, public: &Path, opts: &Options) -> Result<Site
 
 /// Run a Worker build without static generation. A prerender adds pages and rules after
 /// Cargo finishes, so a cached build alone cannot bring the shared public directory up to date.
+/// `main` is the Worker's main module, relative to `root`: when the build succeeds, the files of `assets/` that the
+/// Worker names are published ([`crate::assets::publish`]).
 pub fn run_worker_build(
     root: &Path,
     mut command: Command,
+    main: Option<&str>,
     opts: &Options,
 ) -> Result<std::process::ExitStatus, String> {
     let hermet = root.join(".hermet");
@@ -716,12 +729,16 @@ pub fn run_worker_build(
     crate::rebuild_if_public_is_stale(root)
         .map_err(|e| format!("cannot write {}: {e}", crate::REBUILD_STAMP))?;
     inherit_lock(&mut command, &lock.file);
-    command.status().map_err(|e| {
+    let status = command.status().map_err(|e| {
         format!(
             "cannot start {}: {e}",
             command.get_program().to_string_lossy()
         )
-    })
+    })?;
+    if let (true, Some(main)) = (status.success(), main) {
+        crate::assets::publish(root, main)?;
+    }
+    Ok(status)
 }
 
 /// Takes the site's build lock (`.hermet/prerender.lock`, an OS file lock). If someone else holds it, waits up to `wait` for it to be

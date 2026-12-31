@@ -1343,6 +1343,42 @@ pub fn public_files_in_wasm(wasm: &[u8]) -> Result<std::collections::BTreeSet<St
     Ok(files)
 }
 
+/// The lines of the section [`hermet_syntax::ASSETS_SECTION`] of a built Worker's Wasm: what the site names in
+/// `assets/`. Empty for a site that does not use the folder.
+pub(crate) fn assets_lines(wasm: &[u8]) -> Result<std::collections::BTreeSet<String>, String> {
+    let sections =
+        custom_sections(wasm).ok_or("the built Worker's Wasm cannot be read for its assets")?;
+    let mut lines = std::collections::BTreeSet::new();
+    for (_, content) in sections
+        .into_iter()
+        .filter(|(name, _)| *name == hermet_syntax::ASSETS_SECTION.as_bytes())
+    {
+        let text = std::str::from_utf8(content).map_err(|_| {
+            format!(
+                "the built Worker's section {} is not one this version of Hermet reads",
+                hermet_syntax::ASSETS_SECTION
+            )
+        })?;
+        lines.extend(text.lines().map(String::from));
+    }
+    Ok(lines)
+}
+
+/// Where the data of a Wasm module is in its bytes (the data sections): what [`crate::assets`] may write in.
+pub(crate) fn data_ranges(wasm: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
+    let start = wasm.as_ptr() as usize;
+    Some(
+        wasm_sections(wasm)?
+            .into_iter()
+            .filter(|(kind, _)| *kind == 11)
+            .map(|(_, section)| {
+                let at = section.as_ptr() as usize - start;
+                at..at + section.len()
+            })
+            .collect(),
+    )
+}
+
 /// Whether the site receives email: the built Worker has a handler of it (`#[event(email)]`), read from what its Wasm
 /// exports without running it.
 pub fn receives_email_in_wasm(wasm: &[u8]) -> Result<bool, String> {

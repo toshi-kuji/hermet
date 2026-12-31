@@ -256,7 +256,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             })
         }));
         Markup::of(&Cover {
-            illustration: hermet::static_url!("img/hidamari.svg"),
+            illustration: hermet::asset_url!("img/hidamari.svg"),
             start: url(entries[0].url()),
             label: tr("Start reading", "最初から読む"),
             lead: description,
@@ -375,13 +375,13 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
         code: tr("ja", "en"),
         language: tr("日本語", "English"),
         skip: tr("Skip to content", "本文へ"),
-        dark: hermet::static_url!("img/hermet-logo-dark.webp"),
-        light: hermet::static_url!("img/hermet-logo-light.webp"),
+        dark: hermet::asset_url!("img/hermet-logo-dark.webp"),
+        light: hermet::asset_url!("img/hermet-logo-light.webp"),
         theme: ThemeToggle::markup(p.locale()),
         preload: FontPreload::markup(),
         cover_preload: if cover {
             Markup::of(&CoverPreload {
-                illustration: hermet::static_url!("img/hidamari.svg"),
+                illustration: hermet::asset_url!("img/hidamari.svg"),
             })
         } else {
             Markup::empty()

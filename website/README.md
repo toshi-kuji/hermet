@@ -47,7 +47,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/components/guide/`, `guide.rs` | The guide's contents list and the links between chapters |
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
-| `static/` | The logo (two rasters, one per theme), illustrations and fonts |
+| `assets/` | The logo (two rasters, one per theme), illustrations and fonts |
 | `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og-en.png`, `og-ja.png`, `og-book-en.png` and `og-book-ja.png`). Keep `og.png` for existing links |
 | `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. Open either file for English or append `#ja` for Japanese with Noto Sans CJK JP installed. The illustrations are `art/desk.svg` and `static/img/hidamari.svg`. |
 
@@ -200,7 +200,7 @@ the only script on the site that is not the site's own.
 
 ## Fonts
 
-`static/fonts/` holds the latin subsets of Geist (variable) and IBM Plex Mono (400 and 500), taken from the
+`assets/fonts/` holds the latin subsets of Geist (variable) and IBM Plex Mono (400 and 500), taken from the
 `@fontsource-variable/geist` 5.3.0 and `@fontsource/ibm-plex-mono` 5.3.0 packages. Both are under the SIL Open Font
 License 1.1: `licenses/Geist-OFL.txt` and `licenses/IBM-Plex-Mono-OFL.txt`.
 

@@ -24,6 +24,7 @@ use hermet_syntax::client::{self, Later};
 #[cfg(test)]
 use hermet_syntax::client::{Loading, When};
 
+pub mod assets;
 pub mod credentials;
 pub mod diag;
 pub mod entry_point;
@@ -313,7 +314,8 @@ fn check_only(root: &Path, out: &Path, config: &str) -> Result<target::Resolved,
         Err(_) => GENERATED_FOR_CHECK.to_string(),
     };
     let target = resolved.expect("a resolved configuration gives a resolved environment");
-    write_generated(out, &code, &[])?;
+    // Nothing is said of assets/: a check of this kind leaves the files of the last build as they are
+    write_generated(out, &code, &[], "")?;
     fs::write(out.join(BINDINGS_RS), bindings_code(&target))
         .map_err(|e| format!("cannot write {BINDINGS_RS}: {e}"))?;
     Ok(target)
@@ -322,11 +324,21 @@ fn check_only(root: &Path, out: &Path, config: &str) -> Result<target::Resolved,
 /// Where Cloudflare Web Analytics' script is served from: the one host `Config::web_analytics()` adds to `script-src`.
 pub const WEB_ANALYTICS_SCRIPT_HOST: &str = "https://static.cloudflareinsights.com";
 
-/// The two files in `$OUT_DIR` that `hermet::generated!()` reads: the generated code, and the URLs of the JS and CSS files
-/// this build writes to the public directory, one per line ([`hermet_syntax::PUBLIC_FILES_SECTION`]).
-fn write_generated(out: &Path, code: &str, public_files: &[&str]) -> Result<(), String> {
+/// The three files in `$OUT_DIR` that `hermet::generated!()` reads: the generated code, the URLs of the JS and CSS files
+/// this build writes to the public directory, one per line ([`hermet_syntax::PUBLIC_FILES_SECTION`]), and what is known
+/// of `assets/` before the site is compiled ([`assets::section`]; empty on a site that does not use the folder).
+fn write_generated(
+    out: &Path,
+    code: &str,
+    public_files: &[&str],
+    assets: &str,
+) -> Result<(), String> {
     let list: String = public_files.iter().map(|url| format!("{url}\n")).collect();
-    for (name, text) in [("hermet_gen.rs", code), ("hermet_public_files", &list)] {
+    for (name, text) in [
+        ("hermet_gen.rs", code),
+        ("hermet_public_files", &list),
+        ("hermet_assets", assets),
+    ] {
         fs::write(out.join(name), text).map_err(|e| format!("cannot write {name}: {e}"))?;
     }
     Ok(())
@@ -464,7 +476,14 @@ fn build(
         .chain(font_css.iter().map(|(url, _)| url))
         .map(String::as_str)
         .collect();
-    write_generated(out, &parts.code, &public_files)?;
+    write_generated(out, &parts.code, &public_files, &parts.assets)?;
+    // The files of assets/ that the CSS names, one by one: the folder is not watched, so that a file nobody names
+    // compiles nothing again. Cargo watches the ones asset_url! names by itself (include_bytes!)
+    if !parts.assets.is_empty() {
+        for file in &parts.statics {
+            println!("cargo:rerun-if-changed={}/{}", assets::ASSETS_DIR, file.rel);
+        }
+    }
     // The typed constants of the storage bindings (read by `hermet::bindings!()`): from the Rust configuration. Without a
     // configuration the file is still there (so the macro never fails on a missing file), and empty
     let bindings = match (&config, &resolved) {
@@ -482,9 +501,14 @@ fn build(
     watch_rebuild_stamp(root);
     let contents = public_contents(&parts.statics, &parts.fixed, &public_files);
     forget_public_contents(root)?;
-    // Write the public files to .hermet/public/ (served by Static Assets): static/ under hashed names, public/ under their own names
-    write_static(root, &parts.statics, &parts.fixed)
-        .map_err(|e| format!("cannot write the static/ and {FIXED_DIR}/ files: {e}"))?;
+    // Write the public files to .hermet/public/ (served by Static Assets): static/ under hashed names, public/ under their own names.
+    // On a site with assets/, the files its CSS names. The ones its Rust names are known, and written, once it is compiled (assets::publish)
+    write_static(root, &parts.statics, &parts.fixed).map_err(|e| {
+        format!(
+            "cannot write the {}/ and {FIXED_DIR}/ files: {e}",
+            assets::folder(root)
+        )
+    })?;
     fs::write(root.join(PUBLIC_BUILT_WITH), &folders)
         .map_err(|e| format!("cannot write {PUBLIC_BUILT_WITH}: {e}"))?;
     // If @font-face is configured to go in a separate file, write that too
@@ -494,7 +518,10 @@ fn build(
             .and_then(|_| fs::write(&to, css))
             .map_err(|e| format!("cannot write the font CSS: {e}"))?;
         if parts.statics.is_empty() {
-            return Err("a separate font CSS file requires fonts under static/".to_string());
+            return Err(format!(
+                "a separate font CSS file requires fonts under {}/",
+                assets::folder(root)
+            ));
         }
     }
     // Write the Client Island JS so it is served from Static Assets (the default since 2026-11-21; plan 9.2).
@@ -524,10 +551,10 @@ fn write_island_js(root: &Path, files: &[(String, String)]) -> std::io::Result<(
     fs::write(headers, text)
 }
 
-/// A public file (one file in `static/`). Plan 11.2.
+/// A public file (one file in `static/`, or one the site names in `assets/`). Plan 11.2.
 #[derive(Debug, Clone)]
 pub struct StaticFile {
-    /// Path relative to `static/` (`fonts/serif-1.woff2`)
+    /// Path relative to the folder (`fonts/serif-1.woff2`)
     pub rel: String,
     /// Served path (`/static/fonts/serif-1.3fa9c1e20b7d4a55.woff2`)
     pub url: String,
@@ -852,6 +879,21 @@ fn static_url_from_hash(rel: &str, hash: &[u8; 32]) -> String {
     )
 }
 
+/// Why a file cannot be served from `static/` or `assets/` (`folder`), by its path in the folder. `None` if it can.
+fn static_problem(folder: &str, rel: &str) -> Option<String> {
+    if !static_rel_ok(rel) {
+        return Some(format!("{folder}/{rel}: names may contain only alphanumeric characters, -, _, and ., and must not start with ."));
+    }
+    if static_kind(rel).is_none() {
+        return Some(format!("{folder}/{rel}: only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed (nothing that could act as a document on the same site, such as HTML; for SVG, Hermet adds a dedicated CSP)"));
+    }
+    // The SVG rule (/*.svg) is case-sensitive, so it does not match .SVG
+    if rel.to_ascii_lowercase().ends_with(".svg") && !rel.ends_with(".svg") {
+        return Some(format!("{folder}/{rel}: use a lowercase .svg extension (otherwise the CSP rule for SVG does not match)"));
+    }
+    None
+}
+
 fn collect_static_with_hashes(root: &Path) -> Result<Vec<(StaticFile, [u8; 32])>, String> {
     #[cfg(test)]
     build_counters::inc_static_read_pass();
@@ -865,19 +907,11 @@ fn collect_static_with_hashes(root: &Path) -> Result<Vec<(StaticFile, [u8; 32])>
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if !static_rel_ok(&rel) {
-            problems.push(format!("static/{rel}: names may contain only alphanumeric characters, -, _, and ., and must not start with ."));
+        if let Some(problem) = static_problem("static", &rel) {
+            problems.push(problem);
             continue;
         }
-        let Some((kind, _)) = static_kind(&rel) else {
-            problems.push(format!("static/{rel}: only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed (nothing that could act as a document on the same site, such as HTML; for SVG, Hermet adds a dedicated CSP)"));
-            continue;
-        };
-        // The SVG rule (/*.svg) is case-sensitive, so it does not match .SVG
-        if rel.to_ascii_lowercase().ends_with(".svg") && !rel.ends_with(".svg") {
-            problems.push(format!("static/{rel}: use a lowercase .svg extension (otherwise the CSP rule for SVG does not match)"));
-            continue;
-        }
+        let (kind, _) = static_kind(&rel).expect("checked by static_problem");
         let bytes = fs::read(&path).map_err(|e| format!("cannot read static/{rel}: {e}"))?;
         let hash = sha256(&bytes);
         #[cfg(test)]
@@ -937,7 +971,7 @@ pub fn collect_fixed(root: &Path) -> Result<Vec<FixedFile>, String> {
             continue;
         }
         let Some(kind) = fixed_kind(&rel) else {
-            problems.push(format!("{FIXED_DIR}/{rel}: only images (png, jpg, jpeg, webp, avif, gif, ico, svg), a web app manifest (webmanifest), text (txt) and XML (xml) are allowed, with a lowercase extension (nothing a browser opens as a page or runs, such as HTML, JS or CSS; fonts go in static/)"));
+            problems.push(format!("{FIXED_DIR}/{rel}: only images (png, jpg, jpeg, webp, avif, gif, ico, svg), a web app manifest (webmanifest), text (txt) and XML (xml) are allowed, with a lowercase extension (nothing a browser opens as a page or runs, such as HTML, JS or CSS; fonts go in assets/)"));
             continue;
         };
         let bytes = fs::read(&path).map_err(|e| format!("cannot read {FIXED_DIR}/{rel}: {e}"))?;
@@ -957,7 +991,7 @@ pub fn collect_fixed(root: &Path) -> Result<Vec<FixedFile>, String> {
         });
     }
     if files.len() > FIXED_MAX_FILES {
-        problems.push(format!("{FIXED_DIR}/: {} files, and at most {FIXED_MAX_FILES} are allowed (each takes a _headers rule, of which Cloudflare reads 100). Files that need no fixed URL go in static/", files.len()));
+        problems.push(format!("{FIXED_DIR}/: {} files, and at most {FIXED_MAX_FILES} are allowed (each takes a _headers rule, of which Cloudflare reads 100). Files that need no fixed URL go in assets/", files.len()));
     }
     if !problems.is_empty() {
         return Err(problems.join("\n"));
@@ -1039,7 +1073,7 @@ pub fn write_static(root: &Path, files: &[StaticFile], fixed: &[FixedFile]) -> s
         fs::write(to, &f.bytes)?;
     }
     if !files.is_empty() {
-        headers.push_str("/static/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n");
+        headers.push_str(assets::HEADERS_RULE);
     }
     for f in fixed {
         let to = public.join(&f.rel);
@@ -1111,8 +1145,8 @@ fn check_assets_table(table: &toml::Table, has_static: bool) -> Vec<Diagnostic> 
         Some(toml::Value::String(d)) if d == PUBLIC_DIR => {}
         // If a directory to serve is set, stop when it is not where Hermet writes, even if static/ is empty (2026-11-20, fixed in review.
         // Previously it was checked only when static/ had files, so for an empty site another folder's contents could be served without authentication, bypassing the Gate)
-        Some(other) => problems.push(w("wrangler.assets_directory", "assets.directory", format!("[assets] directory is {}. Put public files in static/ or public/ and set directory to \"{PUBLIC_DIR}\" (any other folder would be served without authentication)", other))),
-        None if has_static => problems.push(w("wrangler.assets_missing", "assets.directory", format!("static/ or public/ contains public files, but the configuration does not serve {PUBLIC_DIR}"))),
+        Some(other) => problems.push(w("wrangler.assets_directory", "assets.directory", format!("[assets] directory is {}. Put public files in assets/ or public/ and set directory to \"{PUBLIC_DIR}\" (any other folder would be served without authentication)", other))),
+        None if has_static => problems.push(w("wrangler.assets_missing", "assets.directory", format!("the site has public files, but the configuration does not serve {PUBLIC_DIR}"))),
         None => {}
     }
     if assets.is_some_and(|a| !a.is_table()) {
@@ -1342,7 +1376,7 @@ enum Site {
 /// Client Island JS and the modules of `src/modules/` have no public folder to go to here, so they are written into `hermet_gen.rs`
 /// (`Generated::files`) and the render program writes them with its pages (`hermet::write_prerendered`; Issue #125).
 ///
-/// Current limitation (not yet supported on the generator side): public files in `static/` have nowhere to be written,
+/// Current limitation (not yet supported on the generator side): public files in `static/`, and the ones the CSS names in `assets/`, have nowhere to be written,
 /// so they stop the build. Server Island placeholders (`data-island`) do not work in generated pages (no Gate runs), so they stop the build.
 pub fn run_static() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -1350,10 +1384,11 @@ pub fn run_static() {
     watch_sources(true);
     let (parts, _) = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable)
         .unwrap_or_else(|problems| panic!("hermet: {}", problems_text(&problems)));
-    write_generated(&out, &parts.code, &[]).unwrap_or_else(|e| panic!("hermet: {e}"));
+    write_generated(&out, &parts.code, &[], "").unwrap_or_else(|e| panic!("hermet: {e}"));
 }
 
-/// The site folders whose files are served without going through the Worker.
+/// The site folders whose files are all served without going through the Worker. `assets/` is not one: only the files the
+/// site names are served ([`assets`]).
 const PUBLIC_FOLDERS: [&str; 2] = ["static", FIXED_DIR];
 
 /// Tells cargo when to rerun the build script (shared by [`run_site`] and [`run_static`]).
@@ -1419,13 +1454,15 @@ fn backtrace_off_unless_set(set: Option<&std::ffi::OsStr>) -> Option<(&'static s
 }
 
 /// Which of `static/` and `public/` are in the site folder now, as the value of [`FOLDERS_ENV`]: the names that are
-/// there, joined with `,` (`static,public`), empty when neither is. Always set by the commands, also when empty: cargo
-/// tells an empty value from no variable.
+/// there, joined with `,` (`static,public`), empty when neither is. `assets` is one more name when the site uses that
+/// folder ([`assets::in_use`]): the build script is not told to watch it, and has to run again when it starts to be used.
+/// Always set by the commands, also when empty: cargo tells an empty value from no variable.
 pub fn public_folders(root: &Path) -> String {
     PUBLIC_FOLDERS
         .iter()
         .filter(|f| fs::symlink_metadata(root.join(f)).is_ok())
         .copied()
+        .chain(assets::in_use(root).then_some(assets::ASSETS_DIR))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -1609,6 +1646,8 @@ fn split_problems(code: &'static str, file: &str, joined: &str) -> Vec<Diagnosti
 /// without re-reading `static/`, `public/`, HTML templates, or `Cargo.toml`.
 struct GeneratedParts {
     code: String,
+    /// What the build knows of `assets/` before the site is compiled ([`assets::section`])
+    assets: String,
     island_js: Vec<(String, String)>,
     statics: Vec<StaticFile>,
     fixed: Vec<FixedFile>,
@@ -1679,7 +1718,9 @@ fn try_generate_parts_into(
     };
     let css_file = css_mode != SiteCssMode::Inline;
 
-    let (statics, static_hashes): (Vec<StaticFile>, Vec<[u8; 32]>) =
+    // Every file of static/; of assets/, the ones the CSS names, which are read with the templates below
+    let uses_static = assets::folder(root) == assets::STATIC_DIR;
+    let (mut statics, mut static_hashes): (Vec<StaticFile>, Vec<[u8; 32]>) =
         match collect_static_with_hashes(root) {
             Ok(found) => found.into_iter().unzip(),
             Err(e) => {
@@ -1694,10 +1735,6 @@ fn try_generate_parts_into(
     if site == Site::Static && !fixed.is_empty() {
         problems.push(Diagnostic::new("static_site.public_files", FIXED_DIR, "a natively rendered static generation package does not serve files under public/ (put them in the Worker site's public/)"));
     }
-    if site == Site::Static && !statics.is_empty() {
-        problems.push(Diagnostic::new("static_site.static_files", "static", "a natively rendered static generation package does not support public files under static/ yet (put them in the Worker site's static/)"));
-    }
-
     // Templates are created only by hermet::template!. A hand-written impl Template could produce HTML that bypasses escaping, so it stops (plan 10.3)
     let mut rust_files = Vec::new();
     // Unreadable folders and files are returned as diagnostics instead of stopping
@@ -1708,9 +1745,11 @@ fn try_generate_parts_into(
         problems.push(Diagnostic::new("site.unreadable", "src", e));
         return Err(problems);
     }
+    let mut allows = assets::Allows::default();
     for file in &rust_files {
         match fs::read_to_string(file) {
             Ok(src) => {
+                allows.see(&src);
                 if let Some(problem) = check_rust_source(&src) {
                     problems.push(Diagnostic::new(
                         "rust.hand_written_template",
@@ -1893,6 +1932,21 @@ fn try_generate_parts_into(
         Err(found) => problems.extend(found),
     }
 
+    let allows = allows.decide(assets::in_use(root));
+    if !uses_static {
+        match assets::named_in_css(root, &extracted_templates) {
+            Ok(found) => {
+                static_hashes = found.iter().map(|f| sha256(&f.bytes)).collect();
+                statics = found;
+            }
+            Err(e) => problems.extend(split_problems("assets.invalid", assets::ASSETS_DIR, &e)),
+        }
+    }
+    if site == Site::Static && !statics.is_empty() {
+        let folder = assets::folder(root);
+        problems.push(Diagnostic::new("static_site.static_files", folder, format!("a natively rendered static generation package does not support public files under {folder}/ yet (put them in the Worker site's {folder}/)")));
+    }
+
     let carries_files = site == Site::Static;
     if site == Site::Static {
         if has_placeholders {
@@ -1937,18 +1991,15 @@ fn try_generate_parts_into(
                         Err(e) => problems.push(Diagnostic::new("site.prerender", "Cargo.toml", e).key("package.metadata.hermet.prerender")),
                     }
                 }
-                let public_files =
-                    !statics.is_empty() || !fixed.is_empty() || has_client_js || prerender;
+                let has_files = !statics.is_empty() || !fixed.is_empty() || allows.images;
+                let public_files = has_files || has_client_js || prerender;
                 match target::Resolved::from_config_json(text, public_files) {
                     Err(e) => problems.push(config_problem(e)),
                     Ok(env) => {
                         let toml = env.table.to_string();
                         let found = diagnose_wrangler(&toml)
                             .into_iter()
-                            .chain(diagnose_wrangler_assets(
-                                &toml,
-                                !statics.is_empty() || !fixed.is_empty(),
-                            ))
+                            .chain(diagnose_wrangler_assets(&toml, has_files))
                             .chain(diagnose_bindings(&toml));
                         // The checks name an internal file; the configuration is the Rust file
                         problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
@@ -2216,16 +2267,16 @@ fn try_generate_parts_into(
         }
     };
     // If the public files include images, allow img-src, and if they include fonts, font-src, for the same site only (plan 11.2).
-    // img-src is also added when the site declares images in Cargo.toml (icons placed at fixed URLs outside static/, etc.)
+    // img-src is also added when the site declares images in Cargo.toml (icons placed at fixed URLs, etc.)
+    // Of assets/, the images and fonts the CSS names are known here, and the ones asset_url! names are not yet (assets::Allows)
     let mut media = String::new();
     // Images and a web app manifest in public/ are allowed the same way (the build sees them, so no declaration is needed)
-    if images_src
-        || statics.iter().any(|f| f.kind == StaticKind::Image)
-        || fixed.iter().any(|f| f.kind == FixedKind::Image)
-    {
+    let static_images = allows.images || statics.iter().any(|f| f.kind == StaticKind::Image);
+    let static_fonts = allows.fonts || statics.iter().any(|f| f.kind == StaticKind::Font);
+    if images_src || static_images || fixed.iter().any(|f| f.kind == FixedKind::Image) {
         media.push_str("; img-src 'self'");
     }
-    if statics.iter().any(|f| f.kind == StaticKind::Font) {
+    if static_fonts {
         media.push_str("; font-src 'self'");
     }
     if !media_src.is_empty() {
@@ -2329,7 +2380,8 @@ fn try_generate_parts_into(
         Vec::new()
     };
     // What the HTML of a page depends on outside the page's own Rust (see `html_key`): the files the site serves are the
-    // ones in static/ (the URL has the hash of the contents), in public/, and the JS and CSS written to /assets/
+    // ones in static/ (the URL has the hash of the contents), in public/, and the JS and CSS written to /assets/. Of
+    // assets/, the ones the CSS names; the ones asset_url! names are added to the key once the site is compiled (assets::publish)
     let served = statics
         .iter()
         .zip(static_hashes.iter())
@@ -2361,8 +2413,14 @@ fn try_generate_parts_into(
         },
         page_styles.join(", "),
     );
+    let assets = if assets::in_use(root) {
+        assets::section(&statics, static_images, static_fonts, &html_key)
+    } else {
+        String::new()
+    };
     Ok(GeneratedParts {
         code,
+        assets,
         island_js: files,
         statics,
         fixed,
@@ -2375,7 +2433,8 @@ fn try_generate_parts_into(
 /// - what Hermet writes at `{hermet:head}` (the inline CSS and JS, the tags of the JS and CSS files),
 /// - the Content-Security-Policy the Gate sends with the page,
 /// - the site's public origin (the page's `rel="canonical"` is written with it),
-/// - every file the site serves, as (URL, hash of the contents): `static/`, `public/`, and the JS and CSS in `/assets/`,
+/// - every file the site serves, as (URL, hash of the contents): `static/` (of `assets/`, the files the site names; a file
+///   nobody names is not in the value), `public/`, and the JS and CSS in `/assets/`,
 /// - every template under `src/`, as (path, hash of the file),
 /// - the version of Hermet, whose Gate finishes the HTML the Shared Renderer returned. It is the release number of this crate
 ///   (`CARGO_PKG_VERSION`), not a commit: a site that names Hermet by a path, a branch or a commit can build with two
@@ -2842,9 +2901,10 @@ fn collect_site_css_with(
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    // url("…") names a file in static/ by its path relative to static/: a font inside @font-face (global.css), an image
+    // url("…") names a file in static/ or assets/ by its path relative to the folder: a font inside @font-face (global.css), an image
     // anywhere else. Rewrite it to the served path (plan 11.2; images since 2026-12-07). The CSP allows the images of the
-    // same site when static/ has one, and a file named here is in static/
+    // same site when a file is named here
+    let folder = assets::folder(root);
     let global_path = root.join("src").join("global.css");
     let loaded_statics;
     let statics: &[StaticFile] = match statics_in {
@@ -2857,7 +2917,11 @@ fn collect_site_css_with(
                         s.css.to_ascii_lowercase().contains("url(")
                     })
             {
-                loaded_statics = collect_static(root)?;
+                loaded_statics = if folder == assets::STATIC_DIR {
+                    collect_static(root)?
+                } else {
+                    assets::named_in_css(root, extracted_templates)?
+                };
                 &loaded_statics
             } else {
                 &[]
@@ -2878,19 +2942,20 @@ fn collect_site_css_with(
     for (rel, s) in &mut scoped {
         if s.css.to_ascii_lowercase().contains("url(") {
             // The line is one of the collected CSS, not of the file: leave it out
-            s.css = hermet_syntax::css::rewrite_static_urls(&s.css, &resolve).map_err(|e| {
-                format!(
-                    "{rel}: {}",
-                    e.split_once(": ").map_or(e.as_str(), |(_, msg)| msg)
-                )
-            })?;
+            s.css =
+                hermet_syntax::css::rewrite_static_urls(&s.css, folder, &resolve).map_err(|e| {
+                    format!(
+                        "{rel}: {}",
+                        e.split_once(": ").map_or(e.as_str(), |(_, msg)| msg)
+                    )
+                })?;
         }
     }
     // global.css is optional. Skip it only when it does not exist (NotFound); any other read failure (not UTF-8, read error) stops the build
     // (2026-11-18, fixed after review feedback. Previously everything was treated as "missing", so a build could ship with the reset and shared classes silently gone)
     let global = match fs::read_to_string(&global_path) {
         Ok(text) => Some(
-            hermet_syntax::css::rewrite_static_urls(&text, &resolve)
+            hermet_syntax::css::rewrite_static_urls(&text, folder, &resolve)
                 .map_err(|e| format!("global.css: {e}"))?,
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -2931,7 +2996,7 @@ fn collect_site_css_with(
     };
     if css_mode == SiteCssMode::Split {
         let split = hermet_syntax::css::split_site_css(&scoped, global.as_deref())?;
-        // Nothing leaves the build with a url() that is not a served file of static/
+        // Nothing leaves the build with a url() that is not a served file
         for piece in
             std::iter::once(split.base.as_str()).chain(split.scoped.iter().map(|s| s.css.as_str()))
         {
@@ -2939,7 +3004,7 @@ fn collect_site_css_with(
                 .into_iter()
                 .find(|u| !u.path.starts_with("/static/"))
             {
-                return Err(format!("url({:?}) is not a file in static/", u.path));
+                return Err(format!("url({:?}) is not a file in {folder}/", u.path));
             }
         }
         Ok(SiteCss {
@@ -2950,12 +3015,12 @@ fn collect_site_css_with(
         })
     } else {
         let css = site_css(&scoped, global.as_deref())?;
-        // Nothing leaves the build with a url() that is not a served file of static/
+        // Nothing leaves the build with a url() that is not a served file
         if let Some(u) = hermet_syntax::css::static_urls(&css)?
             .into_iter()
             .find(|u| !u.path.starts_with("/static/"))
         {
-            return Err(format!("url({:?}) is not a file in static/", u.path));
+            return Err(format!("url({:?}) is not a file in {folder}/", u.path));
         }
         Ok(SiteCss {
             css: Some(css),
@@ -3233,7 +3298,7 @@ fn check_wrangler_table(table: &toml::Table) -> Vec<Diagnostic> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// A missing cargo is named, with what to install; any other failure keeps the system's words
     #[test]
     fn a_missing_cargo_is_said_as_such() {
@@ -3269,7 +3334,7 @@ mod tests {
 
     /// A test site's configuration: mode default of a cloudflare.rs with a Worker name and a compatibility date, evaluated
     /// as a build evaluates it
-    fn test_config() -> String {
+    pub(crate) fn test_config() -> String {
         fn default(
             _: &hermet_config::Ctx,
         ) -> Result<hermet_config::Config, hermet_config::ConfigError> {
@@ -6684,7 +6749,7 @@ binding = "HERMET_WORKER_VERSION"
         );
         let config = test_config();
         let err = build(&root, &out, ConfigSource::Resolved(&config), Some("wasm32")).unwrap_err();
-        assert_eq!(err, "a separate font CSS file requires fonts under static/");
+        assert_eq!(err, "a separate font CSS file requires fonts under assets/");
 
         // 4. Native build (!writes_public): validates in a single pass and returns Ok without writing .hermet/public/
         let _ = fs::remove_dir_all(&root);

@@ -85,18 +85,18 @@ SOFTWARE.
 
 - [github.com/vercel/geist-font](https://github.com/vercel/geist-font)
 - License: SIL Open Font License 1.1 (`website/licenses/Geist-OFL.txt`)
-- Used: the website serves the font. `website/static/fonts/geist-latin-wght-normal.woff2` is the latin subset of the
+- Used: the website serves the font. `website/assets/fonts/geist-latin-wght-normal.woff2` is the latin subset of the
   variable font, taken from the `@fontsource-variable/geist` 5.3.0 package, unchanged.
 
 ## IBM Plex Mono
 
 - [github.com/IBM/plex](https://github.com/IBM/plex)
 - License: SIL Open Font License 1.1 (`website/licenses/IBM-Plex-Mono-OFL.txt`)
-- Used: the website serves the font. `website/static/fonts/ibm-plex-mono-latin-400-normal.woff2` and
+- Used: the website serves the font. `website/assets/fonts/ibm-plex-mono-latin-400-normal.woff2` and
   `ibm-plex-mono-latin-500-normal.woff2` are the latin subsets of two weights, taken from the
   `@fontsource/ibm-plex-mono` 5.3.0 package, unchanged.
 - Also used: the test site `examples/offline` serves the 400 weight
-  (`examples/offline/static/fonts/ibm-plex-mono-latin-400-normal.woff2`, the same file; license in
+  (`examples/offline/assets/fonts/ibm-plex-mono-latin-400-normal.woff2`, the same file; license in
   `examples/offline/licenses/IBM-Plex-Mono-OFL.txt`), and so does the practice site of the Beginner's Book in
   `docs/beginners-book/practice/manual` (the same file under `static/fonts/`; license in `licenses/`).
 

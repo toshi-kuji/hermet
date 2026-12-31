@@ -1,7 +1,7 @@
 # For the existing sample, scope Workers Editor to hermet-law. Change the scope when copying the site.
 # Review the CLI, locked dependencies and cloudflare.rs before deploying. See docs/ci-examples/README.md.
 # Deploys the law sample (examples/law) to the production Worker (manual runs only).
-# Also uploads the public files (fonts and images in static/; plan 11.2).
+# Also uploads the public files (fonts and images in assets/; plan 11.2).
 # Public file uploads do not get through from the work environment (the proxy replaces Authorization), so it deploys from here.
 # Since 2026-11-22, builds and deploys with hermet, which uses none of Node.js, npm, or Wrangler. Node.js runs only the
 # script that checks the outputs and copies them into the checkout of the deploy job (.github/scripts/stage-deploy.mjs).
@@ -57,7 +57,7 @@ jobs:
       - uses: ./.github/actions/hermet-tools
         with:
           cache: "false"
-      - name: Put the Mincho font in static/fonts/
+      - name: Put the Mincho font in assets/fonts/
         run: sh tools/fonts.sh
       # The checks, the build in cloudflare.rs (mode default, without local-checks), and the build record. No token.
       # HERMET_FONT_CSS reaches the site's build script through hermet build and worker-build
@@ -71,12 +71,12 @@ jobs:
           name: law-build
           # The Worker's folder, the public directory, and the build record that describes the two: hermet deploy --no-build
           # refuses to send them unless all three are there and match. .hermet starts with ".", so include-hidden-files is needed.
-          # static/fonts is needed by the checks in the deploy job (hermet deploy --no-build also checks that the fonts global.css references exist)
+          # assets/fonts is needed by the checks in the deploy job (hermet deploy --no-build also checks that the fonts global.css references exist)
           path: |
             examples/law/build
             examples/law/.hermet/public
             examples/law/.hermet/build-record.json
-            examples/law/static/fonts
+            examples/law/assets/fonts
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1

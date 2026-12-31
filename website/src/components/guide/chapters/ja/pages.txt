@@ -304,8 +304,8 @@ The HTML that was cached before a deploy is used after it when all of these are 
 **The page chose it.** Nothing changes for a page that did not.
 **ページがこの設定を選んでいる。** 選んでいないページでは、何も変わりません。
 
-**The new build is the same in what the page's HTML depends on.** These are the files that the site serves (`static/`, `public/`, and the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet (its release number, not a commit). The build makes one value from them for the whole site. So a deploy that changes a `<style>`, the JS of a Client Island, a file in `static/` or a template makes the page again, even when the page does not use the file that changed.
-**新しいビルドで、ページのHTMLのもとになるものが同じ。** サイトが配信するファイル（`static/`、`public/`、`/assets/`にあるJSとCSS）、Content-Security-Policy、テンプレート（`src/`の下のすべてのHTMLファイル）、公開オリジン、Hermetのバージョン（コミットではなく、リリースの番号）です。ビルドは、これらからサイト全体で1つの値を作ります。そのため、`<style>`、Client IslandのJS、`static/`のファイル、テンプレートのどれかを変えたデプロイでは、変えたファイルを使っていないページも作り直されます。
+**The new build is the same in what the page's HTML depends on.** These are the files that the site serves (the files of `assets/` that it names, `public/`, and the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet (its release number, not a commit). The build makes one value from them for the whole site. So a deploy that changes a `<style>`, the JS of a Client Island, an image that the site names or a template makes the page again, even when the page does not use the file that changed.
+**新しいビルドで、ページのHTMLのもとになるものが同じ。** サイトが配信するファイル（`assets/`のうち参照したファイル、`public/`、`/assets/`にあるJSとCSS）、Content-Security-Policy、テンプレート（`src/`の下のすべてのHTMLファイル）、公開オリジン、Hermetのバージョン（コミットではなく、リリースの番号）です。ビルドは、これらからサイト全体で1つの値を作ります。そのため、`<style>`、Client IslandのJS、参照している画像、テンプレートのどれかを変えたデプロイでは、変えたファイルを使っていないページも作り直されます。
 
 **The page's version is the same.** This is the number that you pass. The build does not see what your Rust does, so this part is yours: see the table below.
 **ページのバージョンが同じ。** 自分で渡す数です。Rustのコードが何をするかは、ビルドにはわかりません。この部分は自分で管理します。下の表をご覧ください。
@@ -361,8 +361,8 @@ A Server Island of the page (its Rust, the data that it reads)
 Leave it: the Islands are not kept
 そのまま。Islandは保存されません
 
-A template, the CSS, the JS of a Client Island, a file in `static/` or `public/`, the public origin, the release of Hermet (another release number)
-テンプレート、CSS、Client IslandのJS、`static/`や`public/`のファイル、公開オリジン、Hermetのリリース（リリースの番号が違うもの）
+A template, the CSS, the JS of a Client Island, a file of `assets/` that the site names, a file in `public/`, the public origin, the release of Hermet (another release number)
+テンプレート、CSS、Client IslandのJS、`assets/`のうち参照したファイル、`public/`のファイル、公開オリジン、Hermetのリリース（リリースの番号が違うもの）
 
 Leave it: Hermet sees these
 そのまま。Hermetが見分けます

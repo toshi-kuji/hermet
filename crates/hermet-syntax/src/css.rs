@@ -6,7 +6,7 @@
 //! - Allowed: style rules, `@media`, `@supports`, `@container`, `@starting-style`, `@keyframes`, comments
 //! - Selectors: element names, `*`, `.class`, attribute selectors (except ones targeting `class`), a fixed set of pseudo-classes and pseudo-elements,
 //!   descendant, child and sibling combinators (whitespace, `>`, `+`, `~`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
-//! - Not allowed: `!important` (only in `global.css`), `url(…)` other than an image in `static/`, ID selectors, a sibling combinator (`+`, `~`) before an element without a local class,
+//! - Not allowed: `!important` (only in `global.css`), `url(…)` other than an image in `assets/`, ID selectors, a sibling combinator (`+`, `~`) before an element without a local class,
 //!   nesting, other `@` rules, `\` escapes (`:not()`, `:has()`, `:is()`, `:where()`, numeric expressions such as `:nth-child()` and `:state()`, `:dir()`, `:lang()` are read)
 //!
 //! Styling is declarative (plan chapter 9): state is written as `data-*` and `aria-*`, and CSS reads the attributes. So a local class
@@ -648,7 +648,7 @@ pub fn minify(css: &str) -> String {
 /// Normal declarations outside any layer beat every layer, so the rule that components and pages can override global would silently flip.
 /// - Strings and comments are closed. The depth of `{` and `}` never goes negative and returns to 0 at the end
 /// - No `@import`, `@charset`, or `@namespace` (they are invalid inside `@layer` and silently ignored)
-/// - Every `url(…)` is a file in `static/` (the CSP allows images and fonts of the same site only, and only when the site has them)
+/// - Every `url(…)` is a file in `assets/` (or `static/`) (the CSP allows images and fonts of the same site only, and only when the site has them)
 pub fn check_global(css: &str) -> Result<(), String> {
     // Strings and comments are closed, and {} () [] are balanced (stops both an extra } closing @layer global and an unclosed ( swallowing what follows)
     check_brackets(css)?;
@@ -660,10 +660,10 @@ pub fn check_global(css: &str) -> Result<(), String> {
             ));
         }
     }
-    // url() names a file in static/, and reaches here after the build has rewritten it to the served path (2026-11-18 for fonts)
+    // url() names a file in assets/ (or static/), and reaches here after the build has rewritten it to the served path (2026-11-18 for fonts)
     for u in static_urls(css)? {
         if !u.path.starts_with("/static/") {
-            return Err(format!("url({:?}) is not allowed (url() must be a path relative to static/ pointing at an image, or at a font inside @font-face; the build rewrites it)", u.path));
+            return Err(format!("url({:?}) is not allowed (url() must be a path relative to assets/, or static/ on a site that has that folder, pointing at an image, or at a font inside @font-face; the build rewrites it)", u.path));
         }
     }
     Ok(())
@@ -673,7 +673,7 @@ pub fn check_global(css: &str) -> Result<(), String> {
 /// `global.css` is in its layer, without parsing its content. The error is the line and the reason.
 /// - Strings and comments are closed, and `{}`, `()` and `[]` are balanced ([`check_brackets`])
 /// - No `@import`, `@charset`, or `@namespace` (they are invalid inside `@layer` and silently ignored)
-/// - No `url(…)`: the build does not read the files of `static/` for this file. A font or an image is named in
+/// - No `url(…)`: the build does not read the files of `assets/` for this file. A font or an image is named in
 ///   `src/global.css`
 /// - Not the text `</style`, which would end the `<style>` the CSS is written in
 ///
@@ -710,7 +710,7 @@ fn check_of_folder(css: &str, written_in: &str) -> Result<(), String> {
         }
     }
     if let Some(i) = plain.find("url(") {
-        found.push((i, format!("url(…) is not allowed in {written_in}. Name a font or an image in src/global.css, which reads it from static/")));
+        found.push((i, format!("url(…) is not allowed in {written_in}. Name a font or an image in src/global.css, which reads it from assets/")));
     }
     found.sort();
     match found.first() {
@@ -778,7 +778,7 @@ fn string_end(b: &[u8], start: usize) -> Option<usize> {
 
 /// Finds every `url(…)`, each with whether it is inside a top-level `@font-face { … }` (a font) or not (an image).
 /// Only the quoted form is read; an unquoted `url(` is an error. What the path may be is the caller's check: the build
-/// rewrites it to a file in `static/` (`rewrite_static_urls`), so fonts and images are served from the same site (plan 11.2).
+/// rewrites it to a file in `assets/` or `static/` (`rewrite_static_urls`), so fonts and images are served from the same site (plan 11.2).
 /// Strings and comments are not read.
 pub fn static_urls(css: &str) -> Result<Vec<UrlRef>, String> {
     let b = css.as_bytes();
@@ -916,14 +916,15 @@ pub fn split_font_faces(css: &str) -> (String, String) {
     (fonts, rest)
 }
 
-/// What a `url(…)` may name: a path relative to `static/`, quoted. A font inside `@font-face`, an image anywhere else.
-pub const URL_RULE: &str = "url(…) takes a file in static/, as a path relative to static/ in quotes: an image (url(\"img/pattern.png\")), or a font inside @font-face in global.css (url(\"fonts/a.woff2\")). Another site and data: are not allowed";
+/// What a `url(…)` may name: a path relative to `assets/` (or to `static/`, on a site that still has it), quoted. A font inside `@font-face`, an image anywhere else.
+pub const URL_RULE: &str = "url(…) takes a file in assets/ (static/ on a site that has that folder), as a path relative to the folder in quotes: an image (url(\"img/pattern.png\")), or a font inside @font-face in global.css (url(\"fonts/a.woff2\")). Another site and data: are not allowed";
 
-/// Rewrites every `url("…")` (a path relative to static/) to the serving path returned by `resolve(path, font)`:
+/// Rewrites every `url("…")` (a path relative to `folder`: `assets`, or `static`) to the serving path returned by `resolve(path, font)`:
 /// `url("fonts/x.woff2")` in `@font-face`, `url("img/x.png")` anywhere else. An error, with the line in `css`, if
 /// `resolve` returns `None` (missing, or not of that kind).
 pub fn rewrite_static_urls(
     css: &str,
+    folder: &str,
     resolve: &dyn Fn(&str, bool) -> Option<String>,
 ) -> Result<String, String> {
     let mut out = String::new();
@@ -932,9 +933,9 @@ pub fn rewrite_static_urls(
         let Some(to) = resolve(&u.path, u.font) else {
             let line = css[..u.start].matches('\n').count() + 1;
             return Err(if u.font {
-                format!("line {line}: the font in url({:?}) is not in static/ (use a path relative to static/, .woff2 or .woff)", u.path)
+                format!("line {line}: the font in url({:?}) is not in {folder}/ (use a path relative to {folder}/, .woff2 or .woff)", u.path)
             } else {
-                format!("line {line}: the image in url({:?}) is not in static/ (use a path relative to static/: png, jpg, webp, avif, gif, ico or svg; a font goes inside @font-face)", u.path)
+                format!("line {line}: the image in url({:?}) is not in {folder}/ (use a path relative to {folder}/: png, jpg, webp, avif, gif, ico or svg; a font goes inside @font-face)", u.path)
             });
         };
         out.push_str(&css[last..u.start]);
@@ -1414,7 +1415,7 @@ fn parse_items(
     }
 }
 
-/// Declarations from after `{` to before `}`. `{` is not allowed inside (nesting). Neither is `!important`. `url(…)` names an image in static/.
+/// Declarations from after `{` to before `}`. `{` is not allowed inside (nesting). Neither is `!important`. `url(…)` names an image in assets/ (or static/).
 fn declarations(r: &mut Reader) -> Result<String, SyntaxError> {
     let (a, b) = r.scan_until(b"{}")?;
     match r.peek() {
@@ -1437,7 +1438,7 @@ fn declarations(r: &mut Reader) -> Result<String, SyntaxError> {
     {
         return Err(r.err("!important is not allowed in component and page CSS (global.css only; it reverses @layer order, so pages could no longer override shared styles)"));
     }
-    // An image in static/, by its path relative to static/ (the build rewrites it to the served path, as it does for fonts)
+    // An image in assets/ (or static/), by its path relative to the folder (the build rewrites it to the served path, as it does for fonts)
     if plain.contains("url(") {
         let urls = static_urls(text).map_err(|_| r.err(URL_RULE))?;
         if urls.iter().any(|u| {
@@ -2444,7 +2445,7 @@ mod tests {
             "\n\nbody { background: URL(bg.png) }",
             "/* é */\n\n@font-face { font-family: A; src: url('a.woff2') }",
         ] {
-            assert_eq!(check_folder(css).unwrap_err(), "line 3: url(…) is not allowed in style.css. Name a font or an image in src/global.css, which reads it from static/", "{css}");
+            assert_eq!(check_folder(css).unwrap_err(), "line 3: url(…) is not allowed in style.css. Name a font or an image in src/global.css, which reads it from assets/", "{css}");
         }
         assert!(check_folder("h1 { color: green }\n}\n")
             .unwrap_err()
@@ -3143,7 +3144,7 @@ mod tests {
                 (p == "img/a.png").then(|| "/static/img/a.0123456789abcdef.png".to_string())
             }
         };
-        let out = rewrite_static_urls(css, &resolve).unwrap();
+        let out = rewrite_static_urls(css, "static", &resolve).unwrap();
         assert!(
             out.contains("url(\"/static/fonts/a.0123456789abcdef.woff2\") format(\"woff2\")")
                 && out.contains("url(\"/static/fonts/b.0123456789abcdef.woff\");"),
@@ -3154,7 +3155,7 @@ mod tests {
         assert!(check_global(css).is_err());
         // An image: anywhere but in a top-level @font-face (2026-12-07)
         let image = "body { background: url(\"img/a.png\") repeat; }\n@media print { .x { mask-image: url('img/a.png'); } }";
-        let out = rewrite_static_urls(image, &resolve).unwrap();
+        let out = rewrite_static_urls(image, "static", &resolve).unwrap();
         assert_eq!(
             out.matches("url(\"/static/img/a.0123456789abcdef.png\")")
                 .count(),
@@ -3184,7 +3185,10 @@ mod tests {
             "@font-face { src: url(\"fonts/a.woff2\"; }",
             "@font-face { src: URL(\"https://evil.example/a.woff2\"); }",
         ] {
-            assert!(rewrite_static_urls(bad, &resolve).is_err(), "{bad}");
+            assert!(
+                rewrite_static_urls(bad, "static", &resolve).is_err(),
+                "{bad}"
+            );
         }
         // Two @font-face in a row are read correctly (the previous } does not leak into the next prelude)
         let two = "@font-face { src: url(\"fonts/a.woff2\"); }\n@font-face { src: url(\"fonts/b.woff\"); }";
@@ -3209,7 +3213,7 @@ mod tests {
             "{}",
             s.css
         );
-        let out = rewrite_static_urls(&s.css, &|p, font| {
+        let out = rewrite_static_urls(&s.css, "static", &|p, font| {
             (!font && p.starts_with("img/")).then(|| format!("/static/{p}"))
         })
         .unwrap();

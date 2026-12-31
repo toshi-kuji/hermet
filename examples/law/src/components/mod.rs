@@ -7,7 +7,7 @@ use hermet::{Closed, PageBody, PageMain, PageMarkup, Template, Url};
 pub struct Layout {
     title: String,
     main: PageMarkup,
-    /// The public image (static/img/mark.png). A path with a hash in the name (plan 11.2)
+    /// The public image (assets/img/mark.png). A path with a hash in the name (plan 11.2)
     mark: Url,
 }
 // The frame's Server Island (the header), wired to its placeholder in layout.html
@@ -24,7 +24,7 @@ pub fn layout<V: PageView>(main: PageMain<V>) -> Layout {
     Layout {
         title: main.view().title(),
         main: main.into_markup(),
-        mark: hermet::static_url!("img/mark.png"),
+        mark: hermet::asset_url!("img/mark.png"),
     }
 }
 
