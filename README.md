@@ -88,7 +88,7 @@ What is still the browser's:
 
 We want the code to be easy to follow, whether a person or an AI agent wrote it. That's why we put each page's caching choice next to its route. To keep a visitor's cart out of the shared cache, we render it separately in a Server Island.
 
-We try to catch mistakes early, while the change is still fresh in our minds. We build on HTML forms and links, so the server can keep track of changes without a second copy of the data in the browser. When we add a feature, we also consider what it costs a small site that leaves it off.
+We try to catch mistakes early, while the change is still fresh in our minds. We build on HTML forms and links, so the server can keep track of changes without a second copy of the data in the browser. When we add a feature, we also consider what it costs a small site that leaves it off, and whether a site could do the same task more simply with workers-rs alone.
 
 The guide explains [why we made these choices](https://hermet.build/guide/philosophy) and [what we ask ourselves when considering a change](https://hermet.build/guide/philosophy#proposing-a-change).
 

@@ -67,5 +67,8 @@ Could a mistake be caught earlier?
 What does this cost a site that doesn't use it?
 使わないサイトには、どんな負担がかかるだろうか。
 
+Could a site do the same task more simply with workers-rs alone?
+同じことを、workers-rsだけでもっと簡単にできないだろうか。
+
 Is the added complexity worth the benefit?
 増える複雑さに見合う良さがあるだろうか。
