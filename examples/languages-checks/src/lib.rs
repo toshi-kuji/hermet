@@ -1,5 +1,5 @@
 //! A test site, not a sample (Issue #302, part 5): the cache and the purges of a page in languages, checked on
-//! `hermet dev` by `tests/local.py`. The sample of a site in languages is `examples/languages`.
+//! `hermet dev` by `tests/local.mjs`. The sample of a site in languages is `examples/languages`.
 //!
 //! A note's text is in KV, one key per language (`<id>:<tag>`), so that a write changes the text without a deploy and
 //! a cached copy shows the text it was rendered with:

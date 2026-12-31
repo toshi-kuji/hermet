@@ -1,4 +1,4 @@
-//! Routes for checks only, in the build of mode local-checks (`tests/local.py`): an API, a webhook and a WebSocket
+//! Routes for checks only, in the build of mode local-checks (`tests/local.mjs`): an API, a webhook and a WebSocket
 //! route. A site that turns its languages on keeps their URLs: none of them gets a language.
 
 use hermet::{

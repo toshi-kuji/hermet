@@ -463,19 +463,19 @@ jobs:
       # Languages (examples/languages; every language has a prefix): the pages of lists generated in each language they
       # were written in, the record of those languages in the Worker, and on hermet dev the redirect of a path without a
       # language to a language the page was written in, or a 404 when it was written in none, and a folder of Markdown
-      # in both languages, with its pages at the URL of each language and the same redirect (tests/local.py). The mode
+      # in both languages, with its pages at the URL of each language and the same redirect (tests/local.mjs). The mode
       # local-checks has an API, a webhook and a WebSocket route, which are not under any language's path; its secret is
       # a local test value. Nothing reaches Cloudflare
-      - name: Languages - tests, hermet build, and the pages of each language and the redirects in a running Worker (tests/local.py)
+      - name: Languages - tests, hermet build, and the pages of each language and the redirects in a running Worker (tests/local.mjs)
         working-directory: examples/languages
         run: |
           cargo test --locked -p hermet-languages
           hermet build
           hermet-check-public
-          sh ../../scripts/with-hermet-dev.sh 8812 /en default python3 tests/local.py 8812
+          sh ../../scripts/with-hermet-dev.sh 8812 /en default node tests/local.mjs 8812
           hermet build --mode local-checks
           printf 'CHECKS_WEBHOOK_SECRET=whsec_local_test\n' > .dev.vars
-          sh ../../scripts/with-hermet-dev.sh 8812 /checks/api local-checks python3 tests/local.py 8812 local-checks
+          sh ../../scripts/with-hermet-dev.sh 8812 /checks/api local-checks node tests/local.mjs 8812 local-checks
       # The cache and the purges of a page in languages (Issue #302, part 5), in the test site examples/languages-checks
       # on hermet dev: one entry per language, a purge of one language leaves the other's copy with its old text, a 404
       # cached before a translation goes with the purge of every language (Lang::purges), a page kept across deploys
@@ -484,12 +484,12 @@ jobs:
       # page shown again (422) in the form's language with the reasons in it, and the 400s of the field. Logging in by email
       # in the visitor's language (part 6-b): the guest redirect per language, the pages shown again, the email and the
       # code page in the form's language, `next` kept as it was sent, and a flow without with_locale
-      - name: Languages - the cache and the purges of a page in each language, forms and the login in its page's language (tests/local.py)
+      - name: Languages - the cache and the purges of a page in each language, forms and the login in its page's language (tests/local.mjs)
         working-directory: examples/languages-checks
         run: |
           cargo test --locked -p hermet-languages-checks
           hermet build
-          sh ../../scripts/with-hermet-dev.sh 8813 /checks/up default python3 tests/local.py 8813
+          sh ../../scripts/with-hermet-dev.sh 8813 /checks/up default node tests/local.mjs 8813
 
   websocket:
     name: WebSocket routes and sessions in a running Worker, on hermet dev
@@ -505,23 +505,26 @@ jobs:
           persist-credentials: false
       # Rust, worker-build and hermet-check-public (on PATH), and hermet
       - uses: ./.github/actions/hermet-tools
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
       # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
-      # examples/websocket-checks: tests/modes.py builds each of its five modes (on, stopped with the data kept, data
+      # examples/websocket-checks: tests/modes.mjs builds each of its five modes (on, stopped with the data kept, data
       # deleted, nothing said, and the record of revocations without the routes) and starts hermet dev on the builds.
       # The first two Workers export Hermet's two Durable Object classes; the others stop at the build while the code
       # registers a route. Without the routes, "deleted" and "unsaid" export neither class and are the same size, and
       # "record" exports the record's class alone. An ID registered at two places stops the build. Nothing reaches
       # Cloudflare
-      - name: WebSocket routes - what each state of a mode puts into the built Worker, and the build's checks of the routes (tests/modes.py)
+      - name: WebSocket routes - what each state of a mode puts into the built Worker, and the build's checks of the routes (tests/modes.mjs)
         working-directory: examples/websocket-checks
-        run: python3 tests/modes.py
-      # The routes themselves, in the same test site: tests/rooms.py builds the mode whose routes are on and the mode
+        run: node tests/modes.mjs
+      # The routes themselves, in the same test site: tests/rooms.mjs builds the mode whose routes are on and the mode
       # whose routes are stopped, starts hermet dev on each, and connects with a WebSocket client of its own on a plain
       # socket (it chooses each header of a handshake and each frame). The handshakes the Gate lets through and
       # refuses, the rooms and their storage, the messages that do not fit and their Close codes, a handler's send
-      - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.py)
+      - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.mjs)
         working-directory: examples/websocket-checks
-        run: python3 tests/rooms.py
+        run: node tests/rooms.mjs
       # Members on a route, in the same test site: tests/members.py logs in through the site's APIs and connects with
       # the same client. Who a route with only_for lets in, and a limit on handshakes and on a GET API; what a callback reads of the
       # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
@@ -533,7 +536,7 @@ jobs:
       - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
         working-directory: examples/websocket-checks
         run: python3 tests/members.py
-      # The revocation of a user and the record that orders it, in the same test site: tests/record.py revokes users
+      # The revocation of a user and the record that orders it, in the same test site: tests/record.mjs revokes users
       # in a mode with the routes and in one that has the record alone (Worker::revocation_record), and looks at the
       # marker in the local session KV. Two revocations that overlap leave the later time, also when the earlier
       # one's write ends last; a write that fails fails the call and is done again by the record's alarm; a call
@@ -542,19 +545,19 @@ jobs:
       # the storage of the mode with the routes) answers complete and tries no room; a record of a version without the
       # rooms, beside rooms that run, takes no registration of a connection (503). In a mode without the record the
       # call writes the marker itself, and refuses an operation ID ahead of the clock
-      - name: Sessions - the revocation of a user and the record that orders it (tests/record.py)
+      - name: Sessions - the revocation of a user and the record that orders it (tests/record.mjs)
         working-directory: examples/websocket-checks
-        run: python3 tests/record.py
-      # What a user's record is asked and what it writes, counted in the same test site (tests/cost.py; the counts
+        run: node tests/record.mjs
+      # What a user's record is asked and what it writes, counted in the same test site (tests/cost.mjs; the counts
       # come from hermet's feature test-faults): the record's alarm is written when the record is made and when its
       # work moves, and not by every save; a logout sent again where the session KV shows its marker does not reach
       # the record; a cookie the site did not issue (a made-up ID, tag or MAC, or the value of before without a
       # MAC) reaches neither the record nor the session KV, at a logout and at a handshake; and a session that visited 0,
       # 10 and 50 rooms and is in two: its logout tells two rooms, and the record keeps the same size. The numbers in
       # the README are the ones it prints
-      - name: Sessions - what the record is asked and what it writes (tests/cost.py)
+      - name: Sessions - what the record is asked and what it writes (tests/cost.mjs)
         working-directory: examples/websocket-checks
-        run: python3 tests/cost.py
+        run: node tests/cost.mjs
 
   browser:
     name: Samples in Chromium, on hermet dev (Client Islands' loading, footnotes, the Service Worker, search, login)
@@ -681,19 +684,19 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'node tests/local.mjs && node tests/next.cjs http://127.0.0.1:8801'
       # Rooms on a WebSocket route (examples/rooms): the room names and the messages as JSON, the build, and the site
       # against hermet dev, which runs Hermet's two classes for the routes in the same local Worker. With a WebSocket
-      # client on a plain socket (tests/local.py): the handshake and what the Gate refuses, a word that reaches the
+      # client on a plain socket (tests/local.mjs): the handshake and what the Gate refuses, a word that reaches the
       # room and no other room, a message that is not of the route's type, the form whose handler sends to a room,
       # and what a room keeps for a visitor who comes later. Then in Chromium (tests/browser.cjs): the Client Island
       # connects under the page's policy (connect-src 'self'), two windows on one room see each other's words and a
       # window on another room sees none, a connection that ends is opened again, and the message log can be focused
       # and scrolled with the keyboard and keeps its scroll position while scrolled up. Nothing reaches Cloudflare
-      - name: Rooms - tests, hermet build, and a WebSocket route in a running Worker and in Chromium (tests/local.py, tests/browser.cjs)
+      - name: Rooms - tests, hermet build, and a WebSocket route in a running Worker and in Chromium (tests/local.mjs, tests/browser.cjs)
         working-directory: examples/rooms
         run: |
           cargo test --locked -p hermet-rooms
           hermet build
           hermet-check-public
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8807 / default sh -c 'python3 tests/local.py && node tests/browser.cjs http://127.0.0.1:8807'
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8807 / default sh -c 'node tests/local.mjs && node tests/browser.cjs http://127.0.0.1:8807'
       # The logout form of the test site examples/websocket-checks, in Chromium (tests/logout.cjs): a logout that
       # could not be confirmed leaves the browser on the site's page that says so, with the cookie kept, and the
       # button on that page sends the logout again. With a marker that cannot be written, and with an ID the session
