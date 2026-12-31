@@ -4225,7 +4225,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 | Per-user files with Range (`Api::get(only_for(…), …)`) | `src/api/audio.rs` | `tests/audio.mjs`; `tests/audio-playback.mjs` (plays through real HTTPS) | Local; production, by hand |
 | The same file for everyone from a shared R2 location (`Api::get(shared(…), …)`) | `src/api/audio.rs`, `shared_r2` in `src/manifest.rs` | `tests/audio-shared.mjs` | Local |
 | Public text (`/robots.txt`, `/sitemap.xml`) | `src/feeds.rs` | `tests/text.mjs` | Local |
-| Webhooks (`Webhook::at`, `Verify::stripe`) and entitlements decided at read time | `src/api/billing.rs` | `tests/webhook.mjs`, `tests/webhook-or-only.mjs` (build `--mode local-checks`) | Local |
+| Webhooks (`Webhook::at`, `Verify::stripe`) and entitlements decided at read time | `src/api/billing.rs` | `tests/webhook.mjs`, `tests/webhook-or-only.mjs` (build `--mode local-checks`); `tests/readme-sql.mjs` (the SQL of the example under [Webhooks](#webhooks) parses) | Local; `readme-sql.mjs` in CI (its own workflow, `readme-sql.yml`, which also runs when only this README changes) |
 | Form redirects to another site (`form_redirects`, `Redirect::external`) | `src/api/auth.rs`, `[package.metadata.hermet]` in `Cargo.toml` | `tests/form-redirect.mjs` | Local |
 | Fonts from `assets/` | `assets/fonts/` (`tools/fonts.sh`) | `tests/fonts.mjs`, `tests/fonts-timing.mjs` (measurement) | Local |
 
