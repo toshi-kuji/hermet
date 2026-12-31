@@ -1,5 +1,5 @@
 #!/bin/bash
-# check-action-pins.rb on files written here: what it accepts and what it refuses.
+# check-action-pins.mjs on files written here: what it accepts and what it refuses.
 #   bash .github/scripts/check-action-pins.test.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,7 +10,7 @@ sha=11d5960a326750d5838078e36cf38b85af677262
 fail=0
 try() { # <name> <expected exit> <expected text or ""> <file content>
   printf '%s\n' "$4" > "$work/w.yml"
-  out=$(ruby "$here/check-action-pins.rb" "$rel" 2>&1)
+  out=$(node "$here/check-action-pins.mjs" "$rel" 2>&1)
   code=$?
   if [ "$code" != "$2" ] || { [ -n "$3" ] && ! printf '%s' "$out" | grep -q -- "$3"; }; then
     echo "NG  $1: exit $code, expected $2 | $out"
@@ -56,6 +56,9 @@ try "a value over two lines" 1 "not pinned" "$(job "      - uses: >-
 try "an input named uses is not a step's uses" 0 "1 uses" "$(job "      - uses: actions/checkout@$sha # v4.4.0
         with:
           uses: v4")"
+try "a key written twice" 1 "not pinned" "$(job "      - uses: actions/checkout@v4
+        uses: actions/checkout@$sha # v4.4.0")"
+try "a line that ends in a carriage return alone" 1 "not a line feed" "$(job "      - name: Checkout # "$'\r'"        uses: actions/checkout@v4")"
 try "a file that is not YAML" 1 "not read as YAML" "jobs: [ {"
 try "a file that is neither a workflow nor an action" 1 "neither a workflow" "name: something else"
 # The examples name the same commit and version as the workflows
@@ -65,7 +68,7 @@ pair() { # <name> <expected exit> <expected text or ""> <the workflow's steps> <
   mkdir -p "$work/workflows" "$work/examples"
   job "$4" > "$work/workflows/w.yml"
   job "$5" > "$work/examples/e.yml"
-  out=$(ruby "$here/check-action-pins.rb" "--workflows=$rel/workflows" "--examples=$rel/examples" 2>&1)
+  out=$(node "$here/check-action-pins.mjs" "--workflows=$rel/workflows" "--examples=$rel/examples" 2>&1)
   code=$?
   if [ "$code" != "$2" ] || { [ -n "$3" ] && ! printf '%s' "$out" | grep -q -- "$3"; }; then
     echo "NG  $1: exit $code, expected $2 | $out"
