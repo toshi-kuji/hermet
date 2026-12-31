@@ -815,23 +815,19 @@ impl SessionCtl {
         Ok(told)
     }
 
-    /// Makes an ID unusable. First places the logout marker (`ended:<ID>`), then deletes the stored session.
-    /// Even if a concurrent settings save (`set`) writes the session back after the deletion, the marker means it is not accepted (plan 7.3).
-    ///
-    /// The marker is what ends the ID: if it cannot be placed, this fails. The deletion after it only frees the stored
-    /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and this succeeds. Before
-    /// 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live session's
-    /// cookie. KV deletes have an allowance of their own (see `end`).
     /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`), and hands the
     /// session's WebSocket connections to the closing.
+    ///
+    /// The markers are written first: if one of them fails, nothing is deleted and the record is not told. After them,
+    /// the stored session is deleted and the record is told at the same time.
     ///
     /// `Some`: the ID was retired by this call, and this is what the record answered about the closing. The record
     /// is told once for it: a second call right after would carry the same notices to the rooms a second time.
     async fn retire_cookie_id(&self) -> std::result::Result<Option<Told>, Reject> {
         if let Some(cookie) = self.cookie.as_deref().filter(|cookie| cookie.stored && !self.cookie_retired.get()) {
-            self.retire(&cookie.id, true).await?;
+            self.write_retire_markers(&cookie.id, true).await?;
             self.cookie_retired.set(true);
-            return Ok(Some(self.closing_of(cookie).await?));
+            return Ok(Some(delete_and_tell(self.delete_stored_best_effort(&cookie.id), self.closing_of(cookie)).await?));
         }
         Ok(None)
     }
@@ -894,7 +890,9 @@ impl SessionCtl {
         self.kv()?.put(&crate::ended_ref_key(&crate::session_ref(id)), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)
     }
 
-    /// Retires an ID: the logout marker, then the deletion of the stored session.
+    /// Writes the retirement markers for an ID in strict order: `ended_ref_key` (when `for_rooms` is true), then the
+    /// logout marker (`ended:<ID>`). Even if a concurrent settings save (`set`) writes the session back after deletion,
+    /// the marker means it is not accepted (plan 7.3).
     ///
     /// `for_rooms`: the ID can have WebSocket connections (it is the cookie's, not one started in this request). On
     /// deployments with different bindings a room can still be active, so its marker is always
@@ -902,7 +900,7 @@ impl SessionCtl {
     /// and the logout can be sent again; if the logout marker fails after it, the session is still accepted and a
     /// room closes its connections, and the logout sent again writes both. The other order could leave a session
     /// the Gate refuses whose connections no room would ever learn of, with no cookie left to send the logout again.
-    async fn retire(&self, id: &str, for_rooms: bool) -> std::result::Result<(), Reject> {
+    async fn write_retire_markers(&self, id: &str, for_rooms: bool) -> std::result::Result<(), Reject> {
         let kv = self.kv()?;
         let ttl = self.cookie.as_deref().filter(|cookie| cookie.id == id && !cookie.stored)
             .and_then(|cookie| cookie.signed_expires_ms)
@@ -914,11 +912,24 @@ impl SessionCtl {
         if self.marker_fault.get() == 2 {
             return Err(Reject::Internal(Error::RustError("test fault: the logout marker is not written".into())));
         }
-        kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)?;
+        kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)
+    }
+
+    /// Best-effort deletion of a stored session after its logout marker is placed. The deletion only frees the stored
+    /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and retirement still succeeds.
+    /// Before 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live
+    /// session's cookie. KV deletes have an allowance of their own (see `end`).
+    async fn delete_stored_best_effort(&self, id: &str) {
         if let Err(e) = self.delete_stored(id).await {
             // The ID is not logged: it is the credential
             console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({}); it stays until it expires and is not accepted", why_not_deleted(&e));
         }
+    }
+
+    /// Retires an ID: the logout markers, then the best-effort deletion of the stored session.
+    async fn retire(&self, id: &str, for_rooms: bool) -> std::result::Result<(), Reject> {
+        self.write_retire_markers(id, for_rooms).await?;
+        self.delete_stored_best_effort(id).await;
         Ok(())
     }
 
@@ -1254,6 +1265,12 @@ impl SessionCtl {
         self.mark_revoked(user, at, Some(from)).await.map_err(RevokeError::Failed)?;
         Ok(Revoked { closing, operation })
     }
+}
+
+/// Deletes a retired session and tells the connection record at the same time: the answer of the record, once both are
+/// done.
+async fn delete_and_tell<T>(delete: impl Future<Output = ()>, tell: impl Future<Output = T>) -> T {
+    futures_util::future::join(delete, tell).await.1
 }
 
 /// What the record of the user's connections answered about the closing of a session's WebSocket connections: the
@@ -12365,6 +12382,36 @@ mod tests {
             concurrent_ticks < serial_ticks,
             "expected bounded concurrent batch ({concurrent_ticks} ticks) to finish faster than serial ({serial_ticks} ticks)"
         );
+    }
+
+    #[test]
+    fn a_retired_session_is_deleted_while_the_record_is_told() {
+        use std::{
+            cell::Cell,
+            task::{Context, Poll, Waker},
+        };
+        // Whichever of the two is slow, the other finishes in the meantime, and what the record answered (an error
+        // here) is returned only when both are done
+        for slow_delete in [true, false] {
+            let (deleted, told, open) = (Cell::new(false), Cell::new(false), Cell::new(false));
+            let step = |slow: bool, done| {
+                let open = &open;
+                async move {
+                    std::future::poll_fn(|_| if slow && !open.get() { Poll::Pending } else { Poll::Ready(()) }).await;
+                    Cell::set(done, true);
+                }
+            };
+            let mut both = std::pin::pin!(delete_and_tell(step(slow_delete, &deleted), async {
+                step(!slow_delete, &told).await;
+                Err::<(), _>("the record did not answer")
+            }));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(both.as_mut().poll(&mut cx).is_pending(), "slow_delete: {slow_delete}");
+            assert_eq!((deleted.get(), told.get()), (!slow_delete, slow_delete));
+            open.set(true);
+            assert_eq!(both.as_mut().poll(&mut cx), Poll::Ready(Err("the record did not answer")));
+            assert!(deleted.get() && told.get());
+        }
     }
 
     #[test]
