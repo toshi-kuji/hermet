@@ -1,25 +1,28 @@
 name: Action pins
 
 # Every action from outside is named by a full commit SHA in the workflows, the composite action and the examples of
-# docs/ci-examples (.github/scripts/check-action-pins.rb says why and how to move a pin).
+# docs/ci-examples (.github/scripts/check-action-pins.mjs says why and how to move a pin).
 #
 # It is a workflow of its own because CI (ci.yml) does not start for a pull request that changes only workflows, and
-# that is the kind of pull request that changes a pin. The check needs Ruby (on the runner) and builds nothing.
+# that is the kind of pull request that changes a pin. The check needs Node.js and one npm package, the YAML
+# parser, whose version and hash are in .github/scripts/package-lock.json. It builds nothing.
 on:
   push:
     branches: [main]
     paths:
       - ".github/workflows/**"
       - ".github/actions/**"
-      - ".github/scripts/check-action-pins.rb"
+      - ".github/scripts/check-action-pins.mjs"
       - ".github/scripts/check-action-pins.test.sh"
+      - ".github/scripts/package*.json"
       - "docs/ci-examples/**"
   pull_request:
     paths:
       - ".github/workflows/**"
       - ".github/actions/**"
-      - ".github/scripts/check-action-pins.rb"
+      - ".github/scripts/check-action-pins.mjs"
       - ".github/scripts/check-action-pins.test.sh"
+      - ".github/scripts/package*.json"
       - "docs/ci-examples/**"
   workflow_dispatch:
 
@@ -39,7 +42,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: The YAML parser of the check
+        run: npm ci --prefix .github/scripts --ignore-scripts --no-audit --no-fund
       - name: The check on files written for it (.github/scripts/check-action-pins.test.sh)
         run: bash .github/scripts/check-action-pins.test.sh
-      - name: Every uses of an action from outside names a commit (.github/scripts/check-action-pins.rb)
-        run: ruby .github/scripts/check-action-pins.rb
+      - name: Every uses of an action from outside names a commit (.github/scripts/check-action-pins.mjs)
+        run: node .github/scripts/check-action-pins.mjs

@@ -1,4 +1,4 @@
-# The actions from outside are pinned to a commit (.github/scripts/check-action-pins.rb). Dependabot moves the pins:
+# The actions from outside are pinned to a commit (.github/scripts/check-action-pins.mjs). Dependabot moves the pins:
 # once a week it looks for newer releases and opens a pull request for each action that has one, with the new commit
 # and the new version in the comment beside it.
 #
