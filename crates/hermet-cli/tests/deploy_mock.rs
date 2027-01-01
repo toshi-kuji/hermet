@@ -95,6 +95,8 @@ struct Mock {
     log: Arc<Mutex<Vec<Req>>>,
     /// While set, setting the cron triggers gets a 500 (the step after the Worker upload)
     fail_cron: Arc<std::sync::atomic::AtomicBool>,
+    /// The owner attaches late.example.com for production when the Worker upload comes in (1), and it is attached (2)
+    late_domain: Arc<std::sync::atomic::AtomicU8>,
     /// While set, the list of a Worker's secrets gets a 403
     fail_secret_names: Arc<std::sync::atomic::AtomicBool>,
     /// While set, the token may read nothing of a Worker (403, code 10000), and is itself valid
@@ -187,6 +189,8 @@ impl Mock {
         let shared = log.clone();
         let fail_cron = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cron_fails = fail_cron.clone();
+        let late_domain = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let late = late_domain.clone();
         let fail_secret_names = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let names_fail = fail_secret_names.clone();
         let refuse_worker = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -252,6 +256,9 @@ impl Mock {
                 let is_upload = req.method == "PUT"
                     && route.starts_with("PUT /workers/scripts/")
                     && route.matches('/').count() == 3;
+                if is_upload && late.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                    late.store(2, std::sync::atomic::Ordering::SeqCst);
+                }
                 let worker = req
                     .path
                     .split_once("/workers/scripts/")
@@ -436,6 +443,7 @@ impl Mock {
                         )
                     }
                 } else if route.contains("/domains/changeset") {
+                    let late_attached = late.load(std::sync::atomic::Ordering::SeqCst) == 2;
                     *domains_of.lock().unwrap() = route.split('/').nth(3).unwrap().to_string();
                     // The plan for a list of domains, by the first label of each name: `taken` is another Worker's, `mine` is this
                     // Worker's with other settings, `same` is this Worker's unchanged, `dns` has a DNS record, anything else is new.
@@ -488,6 +496,12 @@ impl Mock {
                         ),
                     ]
                     .into_iter()
+                    .chain(late_attached.then(|| {
+                        item(
+                            "late.example.com",
+                            ",\"enabled\":true,\"previews_enabled\":false",
+                        )
+                    }))
                     .filter(|d| !d.is_empty() && !hosts.iter().any(|h| d.contains(h)))
                     .collect::<Vec<_>>()
                     .join(",");
@@ -706,6 +720,7 @@ impl Mock {
             base,
             log,
             fail_cron,
+            late_domain,
             fail_secret_names,
             refuse_worker,
             upload_status,
@@ -1879,6 +1894,28 @@ fn custom_domains_against_a_mock_api() {
         "{out}"
     );
 
+    // The same on a Worker that exists: old.example.com is in both plans and goes, and the domain that is attached during
+    // the upload is in the second plan alone and stays. Nothing is sent about it
+    let mock = had_domains();
+    mock.late_domain
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    assert_eq!(mock.find(&plan_call).len(), 2, "{:?}", mock.routes());
+    assert_eq!(
+        mock.find("DELETE ")
+            .iter()
+            .map(Req::route)
+            .collect::<Vec<_>>(),
+        ["DELETE /workers/domains/rec-old"]
+    );
+    assert!(
+        out.contains("  domains removed (not in Worker::domains): old.example.com\n")
+            && out
+                .contains("while the deploy ran): late.example.com. The next deploy removes them."),
+        "{out}"
+    );
+
     // 1b. Cron triggers fail while custom domains succeed concurrently: the deploy fails on cron triggers,
     // workers.dev is not changed, custom domains are recorded as applied, and the removed hostname is still surfaced
     // (a retry would no longer see that removal)
@@ -1988,16 +2025,27 @@ fn custom_domains_against_a_mock_api() {
     assert!(ok && mock.find("DELETE ").is_empty(), "{out}");
     assert!(out.contains("  Worker::preview_domain_detached: nothing to remove at gone.example.com (there is no such domain); the line can go\n"), "{out}");
 
-    // 2e. A new Worker that is told to take off another Worker's domain: the deploy stops before anything is written
-    let mock = Mock::start(false);
-    *mock.attached.lock().unwrap() = r#"[{"hostname":"gone.example.com","service":"other-worker","enabled":false,"previews_enabled":true}]"#;
-    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
-    assert!(!ok && out.contains("Failed: custom domains (gone.example.com is a custom domain of the Worker other-worker. No domain was changed.") && out.contains("Nothing was written to Cloudflare"), "{out}");
-    assert!(
-        mock.log.lock().unwrap().iter().all(|r| r.method == "GET"),
-        "{:?}",
-        mock.routes()
-    );
+    // 2e. Another Worker's domain to take off, on a Worker that is new and on one that Cloudflare did not say about: the
+    // deploy stops before anything is written
+    for unknown in [false, true] {
+        let mock = Mock::start(false);
+        if unknown {
+            mock.exists_with("with-domains", (true, true));
+            mock.fail_addresses(1);
+        }
+        *mock.attached.lock().unwrap() = r#"[{"hostname":"gone.example.com","service":"other-worker","enabled":false,"previews_enabled":true}]"#;
+        let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+        assert!(!ok && out.contains("Failed: custom domains (gone.example.com is a custom domain of the Worker other-worker. No domain was changed.") && out.contains("Nothing was written to Cloudflare"), "{out}");
+        assert!(
+            mock.log
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| r.method == "GET" || r.path.contains("/domains/changeset")),
+            "{:?}",
+            mock.routes()
+        );
+    }
 
     // 3. Another Worker's domain and a name with a DNS record: the deploy stops, the list is not sent, and workers.dev is
     // not touched (this mode would turn it off: the site keeps the address it had)
