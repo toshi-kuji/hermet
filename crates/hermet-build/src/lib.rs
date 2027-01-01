@@ -1511,6 +1511,13 @@ pub fn development_debug_off(root: &Path) -> Option<(&'static str, &'static str)
 }
 
 fn names_dev_debug(root: &Path, cargo_home: Option<&Path>) -> bool {
+    dev_profiles(root, cargo_home).is_none_or(|all| all.iter().any(|dev| dev.contains_key("debug")))
+}
+
+/// The `[profile.dev]` of each file Cargo may take one from: the `Cargo.toml` and the configuration of the site and of
+/// every folder above it, and the configuration in `cargo_home`. `None` when what one of them says cannot be told: it
+/// cannot be read as TOML, or it is a configuration that includes others.
+fn dev_profiles(root: &Path, cargo_home: Option<&Path>) -> Option<Vec<toml::Table>> {
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let configs = |dir: PathBuf| [dir.join("config.toml"), dir.join("config")];
     let files = root
@@ -1525,18 +1532,79 @@ fn names_dev_debug(root: &Path, cargo_home: Option<&Path>) -> bool {
                 .into_iter()
                 .flatten(),
         );
-    files
-        .into_iter()
-        .any(|file| match fs::read_to_string(&file) {
-            Ok(text) => text.parse::<toml::Table>().map_or(true, |t| {
-                let named = t
-                    .get("profile")
-                    .and_then(|p| p.get("dev"))
-                    .is_some_and(|dev| dev.get("debug").is_some());
-                named || (t.contains_key("include") && !file.ends_with("Cargo.toml"))
-            }),
-            Err(e) => e.kind() != std::io::ErrorKind::NotFound && !file.is_dir(),
+    let mut profiles = Vec::new();
+    for file in files {
+        match fs::read_to_string(&file) {
+            Ok(text) => {
+                let all = text.parse::<toml::Table>().ok()?;
+                if all.contains_key("include") && !file.ends_with("Cargo.toml") {
+                    return None;
+                }
+                let dev = all.get("profile").and_then(|p| p.get("dev"));
+                profiles.extend(dev.and_then(|dev| dev.as_table()).cloned());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || file.is_dir() => {}
+            Err(_) => return None,
+        }
+    }
+    Some(profiles)
+}
+
+/// The environment variable Cargo reads in place of `opt-level` in the manifest's `[profile.dev]`.
+pub const DEV_OPT_LEVEL_ENV: &str = "CARGO_PROFILE_DEV_OPT_LEVEL";
+
+/// The libraries `hermet dev` has optimized in the render program: the two that most of the time of rendering goes into
+/// (Issue #749). `pulldown-cmark` is there only with Hermet's `markdown` feature; Cargo passes over the setting without it.
+const RENDER_OPTIMIZED: [&str; 2] = ["hermet-syntax", "pulldown-cmark"];
+
+/// The arguments `hermet dev` gives the `cargo run` of the render program so that the libraries of [`RENDER_OPTIMIZED`]
+/// are optimized (`opt-level = 1`): the pages of a site with many of them are then rendered in about half the time. The
+/// site's own code is compiled as before, and so is the Worker, whose build is not given them.
+///
+/// Arguments come before every other setting of Cargo's, so nothing is given in place of what the site says itself. All
+/// of it is left to the site when it names an `opt-level` for everything (`[profile.dev]`, its `package."*"`, or
+/// [`DEV_OPT_LEVEL_ENV`]) or when what it says cannot be told ([`dev_profiles`]); one library, when `[profile.dev.package]`
+/// has an entry for it, whatever the entry sets (Cargo stops at two entries for one package).
+pub fn development_render_optimized(root: &Path) -> Vec<String> {
+    if std::env::var_os(DEV_OPT_LEVEL_ENV).is_some() {
+        return Vec::new();
+    }
+    render_optimized(root, cargo_home().as_deref())
+        .iter()
+        .flat_map(|name| {
+            [
+                "--config".to_string(),
+                format!("profile.dev.package.{name}.opt-level=1"),
+            ]
         })
+        .collect()
+}
+
+fn render_optimized(root: &Path, cargo_home: Option<&Path>) -> Vec<&'static str> {
+    let Some(profiles) = dev_profiles(root, cargo_home) else {
+        return Vec::new();
+    };
+    let packages = || {
+        profiles
+            .iter()
+            .filter_map(|dev| dev.get("package")?.as_table())
+            .flatten()
+    };
+    let for_everything = profiles.iter().any(|dev| dev.contains_key("opt-level"))
+        || packages().any(|(spec, set)| spec == "*" && set.get("opt-level").is_some());
+    if for_everything {
+        return Vec::new();
+    }
+    // The name is a word of its own in every form of a package ID specification: `name`, `name@1.2`, `name:1.2`,
+    // `https://…/name`, `https://…#name@1.2`
+    let names = |spec: &str, name: &str| {
+        spec.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(|word| word == name)
+    };
+    RENDER_OPTIMIZED
+        .into_iter()
+        .filter(|name| !packages().any(|(spec, _)| names(spec, name)))
+        .collect()
 }
 
 /// Which of `static/` and `public/` are in the site folder now, as the value of [`FOLDERS_ENV`]: the names that are
@@ -3598,6 +3666,101 @@ pub(crate) mod tests {
                 None => std::fs::remove_file(&path).unwrap(),
             }
             assert!(!named());
+        }
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// `hermet dev` optimizes two libraries of the render program, and not in place of what the site says (Issue #749).
+    #[test]
+    fn an_optimization_setting_of_the_site_is_left_as_it_is() {
+        let top = std::env::temp_dir().join(format!("hermet-dev-opt-{}", std::process::id()));
+        let (site, home) = (top.join("work/site"), top.join("home"));
+        std::fs::create_dir_all(&site).unwrap();
+        let given = || super::render_optimized(&site, Some(&home));
+        let (both, syntax, markdown) = (
+            &super::RENDER_OPTIMIZED[..],
+            &["hermet-syntax"][..],
+            &["pulldown-cmark"][..],
+        );
+        std::fs::write(
+            site.join("Cargo.toml"),
+            "[profile.release]\nopt-level = \"s\"\n[profile.dev]\ndebug = 1\n",
+        )
+        .unwrap();
+        assert_eq!(given(), both);
+        for (file, text, expected) in [
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev]\nopt-level = 0\n",
+                &[][..],
+            ),
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev.package.\"*\"]\nopt-level = 2\n",
+                &[],
+            ),
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev.package.\"*\"]\ndebug-assertions = false\n",
+                both,
+            ),
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev.package.hermet-syntax]\nopt-level = 3\n",
+                markdown,
+            ),
+            // Cargo stops at two entries for one package, whatever they set
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev.package.\"pulldown-cmark@0.13.6\"]\ndebug-assertions = false\n",
+                syntax,
+            ),
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev.package.\"https://github.com/toshi-kuji/hermet#hermet-syntax\"]\nopt-level = 0\n",
+                markdown,
+            ),
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev.package.pulldown-cmark-to-cmark]\nopt-level = 3\n",
+                both,
+            ),
+            (
+                "work/site/Cargo.toml",
+                "[profile.dev.build-override]\nopt-level = 3\n",
+                both,
+            ),
+            ("work/site/Cargo.toml", "not TOML", &[]),
+            // The workspace the site is a member of
+            (
+                "work/Cargo.toml",
+                "[profile.dev]\nopt-level = 1\n",
+                &[],
+            ),
+            (
+                "work/site/.cargo/config.toml",
+                "profile.dev.package.pulldown-cmark.opt-level = 2\n",
+                syntax,
+            ),
+            (".cargo/config", "[profile.dev]\nopt-level = 1\n", &[]),
+            (".cargo/config.toml", "include = [\"x.toml\"]\n", &[]),
+            (
+                "home/config.toml",
+                "[profile.dev.package.\"*\"]\nopt-level = 1\n",
+                &[],
+            ),
+            ("home/config.toml", "[net]\noffline = false\n", both),
+        ] {
+            let path = top.join(file);
+            let before = std::fs::read(&path).ok();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(given(), expected, "{file}: {text}");
+            match before {
+                Some(before) => std::fs::write(&path, before).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            assert_eq!(given(), both);
         }
         std::fs::remove_dir_all(&top).unwrap();
     }

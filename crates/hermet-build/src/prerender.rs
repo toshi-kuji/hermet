@@ -193,7 +193,8 @@ pub fn generate_resolved(
 
 /// [`generate_resolved`] for `hermet dev`: a site that names no build command is built with `worker-build --dev`, which
 /// leaves out the optimization (Issue #565), and its pages are rendered while the Worker is built, by a render program
-/// that Cargo keeps in [`RENDER_TARGET`] (Issue #686; neither has debug information, [`crate::development_debug_off`]).
+/// that Cargo keeps in [`RENDER_TARGET`] (Issue #686; neither has debug information, [`crate::development_debug_off`], and two
+/// libraries of the render program are optimized, [`crate::development_render_optimized`]).
 /// Everything else is the same. The Worker it makes is not one to deploy: the caller's build record says so.
 pub fn generate_development(
     root: &Path,
@@ -432,15 +433,7 @@ fn steps(
             "2-3. rendering natively (cargo run --locked -p {package})"
         ))
     };
-    let mut argv = ["cargo", "run", "--locked", "-p", package]
-        .map(String::from)
-        .to_vec();
-    if development {
-        // A folder of its own: in the site's, Cargo would have the two builds wait for each other
-        let target = root.join(RENDER_TARGET);
-        argv.extend(["--target-dir".into(), target.to_string_lossy().to_string()]);
-    }
-    argv.extend(["--".into(), out.to_string_lossy().to_string()]);
+    let argv = render_command(root, package, development, &out);
     // The render program leaves every Client Island script and scoped stylesheet in the pages and writes their lists
     // to these files: the unused ones are taken out after the assembly, below
     let scripts_list = staging.join("page-scripts");
@@ -551,6 +544,22 @@ fn steps(
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
     let _ = fs::remove_dir_all(staging);
     Ok(Outcome { removed, report })
+}
+
+/// The command that compiles the site's render program `package` and has it write the pages to `out`. For development, in a
+/// folder of its own and with two libraries optimized ([`crate::development_render_optimized`]).
+fn render_command(root: &Path, package: &str, development: bool, out: &Path) -> Vec<String> {
+    let mut argv = ["cargo", "run", "--locked", "-p", package]
+        .map(String::from)
+        .to_vec();
+    if development {
+        // In the site's folder, Cargo would have the two builds wait for each other
+        let target = root.join(RENDER_TARGET);
+        argv.extend(["--target-dir".into(), target.to_string_lossy().to_string()]);
+        argv.extend(crate::development_render_optimized(root));
+    }
+    argv.extend(["--".into(), out.to_string_lossy().to_string()]);
+    argv
 }
 
 /// Puts the record of languages the render program wrote (`record`, #302) into the Worker: the record as a data module
@@ -2690,6 +2699,39 @@ mod tests {
                 "{lines:?}"
             );
         }
+    }
+
+    /// What `hermet build` renders with is as it was; `hermet dev` has two libraries optimized, unless the site names an
+    /// `opt-level` itself (Issue #749).
+    #[test]
+    fn the_render_program_is_optimized_for_development_only() {
+        let site = tmp("render-command");
+        write(&site.join("Cargo.toml"), "[package]\nname = \"x\"\n");
+        let given = |development| {
+            render_command(&site, "x", development, Path::new("out"))
+                .into_iter()
+                .filter(|arg| arg.starts_with("profile."))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            render_command(&site, "x", false, Path::new("out")),
+            ["cargo", "run", "--locked", "-p", "x", "--", "out"]
+        );
+        // A developer may have the variable set: nothing is given then
+        if std::env::var_os(crate::DEV_OPT_LEVEL_ENV).is_none() {
+            assert_eq!(
+                given(true),
+                [
+                    "profile.dev.package.hermet-syntax.opt-level=1",
+                    "profile.dev.package.pulldown-cmark.opt-level=1"
+                ]
+            );
+        }
+        write(
+            &site.join("Cargo.toml"),
+            "[package]\nname = \"x\"\n[profile.dev]\nopt-level = 0\n",
+        );
+        assert_eq!(given(true), [""; 0]);
     }
 
     #[test]
