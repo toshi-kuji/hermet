@@ -1368,7 +1368,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // concurrently before step 4 (workers.dev settings). Each branch's success is recorded in `done`, and failures are
     // reported in deterministic precedence order: cron triggers -> queue consumers -> custom domains.
     // The custom domains that were removed are surfaced even on partial failure, because a
-    // retry will no longer see those removals.
+    // retry will no longer see those removals, and so are the ones that a retry would remove.
     let domains = me.domains();
     let post = apply_post_upload(
         &api,
@@ -1395,7 +1395,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         None => (Changes::default(), None),
     };
     let fail_with_removed = |step: &str, why: String, done: &[&str]| {
-        print_failure(step, &why, done, &changes.removed_lines());
+        print_failure(step, &why, done, &changes.failure_lines());
         Ok(ExitCode::from(1))
     };
     if let Err(why) = post.cron {
@@ -1510,7 +1510,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn format_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String]) -> String {
+fn format_failure(step: &str, why: &str, done: &[&str], domain_lines: &[String]) -> String {
     let mut out = format!("Failed: {step} ({why})\n");
     out.push_str(&format!(
         "  steps already applied: {}\n",
@@ -1520,15 +1520,15 @@ fn format_failure(step: &str, why: &str, done: &[&str], removed_domains: &[Strin
             done.join(", ")
         }
     ));
-    for line in removed_domains {
+    for line in domain_lines {
         out.push_str(&format!("  {line}\n"));
     }
     out.push_str("  run the same command again to complete all steps\n");
     out
 }
 
-fn print_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String]) {
-    print!("{}", format_failure(step, why, done, removed_domains));
+fn print_failure(step: &str, why: &str, done: &[&str], domain_lines: &[String]) {
+    print!("{}", format_failure(step, why, done, domain_lines));
 }
 
 /// Maximum number of independent Cloudflare API requests run concurrently in one batch.

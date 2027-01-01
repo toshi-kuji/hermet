@@ -1918,8 +1918,10 @@ fn custom_domains_against_a_mock_api() {
 
     // 1b. Cron triggers fail while custom domains succeed concurrently: the deploy fails on cron triggers,
     // workers.dev is not changed, custom domains are recorded as applied, and the removed hostname is still surfaced
-    // (a retry would no longer see that removal)
+    // (a retry would no longer see that removal). So is the domain that came during the upload: a retry would remove it
     let mock = had_domains();
+    mock.late_domain
+        .store(1, std::sync::atomic::Ordering::SeqCst);
     mock.fail_cron(true);
     let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
     assert!(!ok, "{out}");
@@ -1936,7 +1938,7 @@ fn custom_domains_against_a_mock_api() {
         "{out}"
     );
     assert!(
-        out.contains("  run the same command again to complete all steps\n"),
+        out.contains("  domains left as they are (attached or changed at Cloudflare while the deploy ran): late.example.com. The next deploy removes them. To keep one, name it in cloudflare.rs for what it serves\n  run the same command again to complete all steps\n"),
         "{out}"
     );
     assert!(!out.contains("Deployed:"), "{out}");

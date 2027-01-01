@@ -160,6 +160,15 @@ impl Changes {
         .map(|(why, hosts)| format!("domains removed ({why}): {}", hosts.join(", ")))
         .collect()
     }
+
+    /// What to say of the domains when the deploy fails: what is gone, and what the next run of the command would remove.
+    pub(crate) fn failure_lines(&self) -> Vec<String> {
+        let mut lines = self.removed_lines();
+        if !self.late.is_empty() {
+            lines.push(late_line(&self.late));
+        }
+        lines
+    }
 }
 
 /// What to say about domains for Previews alone that the mode does not name.
@@ -206,6 +215,13 @@ fn id(domain: &Json) -> Option<&str> {
 /// Asks Cloudflare what the mode's domains change, and stops where a domain would have to be taken from another Worker, or
 /// where what to do with one of this Worker's is not known. Writes nothing.
 pub(crate) fn plan(api: &Api, name: &str, wanted: &Wanted) -> Result<Plan, String> {
+    let mut plan = Plan::default();
+    read_plan(api, name, wanted, &mut plan)?;
+    Ok(plan)
+}
+
+/// Fills in the plan. On `Err`, it has what was known by then: the domains to remove are read from the first answer.
+fn read_plan(api: &Api, name: &str, wanted: &Wanted, plan: &mut Plan) -> Result<(), String> {
     let reply = sent(api.call(
         "POST",
         &format!("/workers/scripts/{name}/domains/changeset?replace_state=true"),
@@ -221,13 +237,31 @@ pub(crate) fn plan(api: &Api, name: &str, wanted: &Wanted) -> Result<Plan, Strin
         return Err("Cloudflare's answer about the domains was not in the expected form (added, updated, removed, conflicting). No domain was changed".to_string());
     };
     let listed = |key: &str| result.get(key).map(Json::list).unwrap_or_default();
-    let mut plan = Plan {
-        add: listed("added").into_iter().map(host).collect(),
-        ..Plan::default()
-    };
+    plan.add = listed("added").into_iter().map(host).collect();
     let mut taken: Vec<String> = Vec::new();
     let mut unclear: Vec<String> = Vec::new();
 
+    // The Worker's domains that the mode does not ask for
+    for domain in listed("removed") {
+        let host = host(domain);
+        let detached = wanted.detached.contains(&host);
+        // Without Worker::domains, nothing is said about production
+        if !detached && wanted.production.is_empty() {
+            if Serves::of(domain) == Some(PREVIEWS) {
+                plan.kept.push(host);
+            }
+            continue;
+        }
+        match (Serves::of(domain), id(domain)) {
+            (Some(PREVIEWS), _) if !detached => plan.kept.push(host),
+            (Some(serves), Some(id)) if serves == if detached { PREVIEWS } else { PRODUCTION } => {
+                plan.remove.push(Removal { id: id.to_string(), host, serves })
+            }
+            (None, _) | (_, None) => unclear.push(format!("Cloudflare did not say what the domain {host} serves (production, Previews or both), so whether to remove it is not known")),
+            _ if detached => unclear.push(format!("{host} serves production, and Worker::preview_domain_detached removes a domain for Previews alone. Change what it serves in the Cloudflare dashboard")),
+            _ => unclear.push(format!("{host} serves production and Previews, and is not in Worker::domains. Whether the Previews are to go too is not known. To keep it as it is, name it in Worker::domains. To end only production there, set it to Previews alone in the Cloudflare dashboard; to end both, remove it from the Worker there")),
+        }
+    }
     // Names that are a custom domain already, of this Worker or of another. Only an entry that says it is unchanged is
     // passed over. The plan names this Worker, the owner to be, and the settings to be: the record has those of now
     let to_check: Vec<&Json> = listed("updated")
@@ -257,27 +291,6 @@ pub(crate) fn plan(api: &Api, name: &str, wanted: &Wanted) -> Result<Plan, Strin
             .map(|d| format!("{} has a DNS record of its own", host(d))),
     );
 
-    // The Worker's domains that the mode does not ask for
-    for domain in listed("removed") {
-        let host = host(domain);
-        let detached = wanted.detached.contains(&host);
-        // Without Worker::domains, nothing is said about production
-        if !detached && wanted.production.is_empty() {
-            if Serves::of(domain) == Some(PREVIEWS) {
-                plan.kept.push(host);
-            }
-            continue;
-        }
-        match (Serves::of(domain), id(domain)) {
-            (Some(PREVIEWS), _) if !detached => plan.kept.push(host),
-            (Some(serves), Some(id)) if serves == if detached { PREVIEWS } else { PRODUCTION } => {
-                plan.remove.push(Removal { id: id.to_string(), host, serves })
-            }
-            (None, _) | (_, None) => unclear.push(format!("Cloudflare did not say what the domain {host} serves (production, Previews or both), so whether to remove it is not known")),
-            _ if detached => unclear.push(format!("{host} serves production, and Worker::preview_domain_detached removes a domain for Previews alone. Change what it serves in the Cloudflare dashboard")),
-            _ => unclear.push(format!("{host} serves production and Previews, and is not in Worker::domains. Whether the Previews are to go too is not known. To keep it as it is, name it in Worker::domains. To end only production there, set it to Previews alone in the Cloudflare dashboard; to end both, remove it from the Worker there")),
-        }
-    }
     // A name to detach that the Worker does not have: another Worker's, or no domain
     let has: Vec<String> = listed("removed").into_iter().map(host).collect();
     for host in wanted.detached.iter().filter(|h| !has.contains(h)) {
@@ -292,7 +305,7 @@ pub(crate) fn plan(api: &Api, name: &str, wanted: &Wanted) -> Result<Plan, Strin
     if !unclear.is_empty() {
         return Err(format!("{}. No domain was changed", unclear.join(". ")));
     }
-    Ok(plan)
+    Ok(())
 }
 
 /// The Worker that has the domain, or `None` when there is no such domain.
@@ -378,14 +391,15 @@ pub(crate) fn set(
     planned: &[Removal],
 ) -> (Changes, Result<(), String>) {
     let mut changes = Changes::default();
-    let plan = match plan(api, name, wanted) {
-        Ok(plan) => plan,
-        Err(why) => return (changes, Err(why)),
-    };
+    let mut plan = Plan::default();
+    let planning = read_plan(api, name, wanted, &mut plan);
     let (to_remove, late): (Vec<Removal>, Vec<Removal>) =
         plan.remove.into_iter().partition(|r| planned.contains(r));
     (changes.kept, changes.gone) = (plan.kept, plan.gone);
     changes.late = late.into_iter().map(|r| r.host).collect();
+    if let Err(why) = planning {
+        return (changes, Err(why));
+    }
     // Added first, so that a site that moves from one domain to another is not without one
     for (i, host) in plan.add.iter().enumerate() {
         let preview = wanted.preview.as_deref() == Some(host);
@@ -863,6 +877,26 @@ mod tests {
             );
             assert!(cloudflare.domains.lock().unwrap().contains(&late));
         }
+    }
+
+    /// The next run of the command would remove it, so a deploy that stops names it too.
+    #[test]
+    fn a_domain_that_came_during_the_upload_is_named_when_the_deploy_stops() {
+        let both = wanted(&["example.com", "www.example.com"], None, &[]);
+        let cloudflare = cloudflare(&[MAIN], None);
+        let planned = plan(&cloudflare.api, "app", &both).unwrap().remove;
+        cloudflare.domains.lock().unwrap().extend([
+            Domain("shop.example.com", "app", PRODUCTION),
+            Domain("www.example.com", "another", PRODUCTION),
+        ]);
+        let (changes, result) = set(&cloudflare.api, "app", &both, &planned);
+        assert!(result
+            .unwrap_err()
+            .starts_with("www.example.com is a custom domain of the Worker another"));
+        assert_eq!(
+            changes.failure_lines(),
+            [late_line(&["shop.example.com".to_string()])]
+        );
     }
 
     /// Cloudflare makes no plan for a Worker that does not exist yet.
