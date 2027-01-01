@@ -62,6 +62,7 @@ use crate::{
     access,
     api::{Api, Authentication, Body, Credentials, Reply},
     assets, codes,
+    domains::{self, Changes, Removal, Wanted},
     json::Json,
     manifest_check, print_text,
     record::{self, Facts, Record},
@@ -1066,11 +1067,11 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 
     // Always check the token and the queues. Only sites that may need a key have to list secrets before the upload.
     // The token's result comes first, as it explains the failures of the other reads; then the queues'.
-    let domains_json = (!me.domains().is_empty()).then(|| me.domains_json());
+    let domains_wanted = Wanted::of(&me);
     let declared_routes = me.routes();
     let (access_res, (queue_res, keys_res), routes_res) = std::thread::scope(|s| {
         let routes = s.spawn(|| routes::plan(&api, &name, &declared_routes, &me.routes_detached));
-        let token = s.spawn(|| check_access(&api, &me, &script, &name, domains_json.as_deref()));
+        let token = s.spawn(|| check_access(&api, &name, domains_wanted.as_ref()));
         let reads = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
         (
             token.join().expect("token check thread panicked"),
@@ -1078,12 +1079,12 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             routes.join().expect("routes plan thread panicked"),
         )
     });
-    let worker = match access_res {
-        Ok((worker, notes)) => {
+    let (worker, domains_planned) = match access_res {
+        Ok((worker, notes, planned)) => {
             for note in &notes {
                 println!("Token: {note}");
             }
-            worker
+            (worker, planned)
         }
         Err((what, why)) => {
             println!("Failed: {what} ({why}). {NOTHING_WRITTEN}");
@@ -1368,8 +1369,8 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Steps 2 & 3 (independent post-upload writes): cron triggers, declared queue consumers, and custom domains run
     // concurrently before step 4 (workers.dev settings). Each branch's success is recorded in `done`, and failures are
     // reported in deterministic precedence order: cron triggers -> queue consumers -> custom domains.
-    // Any custom domains removed by a succeeding `set_domains` call are surfaced even on partial failure, because a
-    // retry will no longer see those removals.
+    // The custom domains that were removed are surfaced even on partial failure, because a
+    // retry will no longer see those removals, and so are the ones that a retry would remove.
     let domains = me.domains();
     let post = apply_post_upload(
         &api,
@@ -1377,7 +1378,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         &name,
         &schedules,
         &queue_plan.attach,
-        domains_json.as_deref(),
+        domains_wanted
+            .as_ref()
+            .map(|wanted| (wanted, domains_planned.as_slice())),
     );
     if post.cron.is_ok() {
         done.push("cron triggers");
@@ -1385,16 +1388,16 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     if matches!(post.queues, Some(Ok(()))) {
         done.push("queue consumers");
     }
-    let (removed, domains_err) = match post.domains {
-        Some(Ok(removed)) => {
+    let (changes, domains_err) = match post.domains {
+        Some((changes, Ok(()))) => {
             done.push("custom domains");
-            (removed, None)
+            (changes, None)
         }
-        Some(Err(why)) => (Vec::new(), Some(why)),
-        None => (Vec::new(), None),
+        Some((changes, Err(why))) => (changes, Some(why)),
+        None => (Changes::default(), None),
     };
     let fail_with_removed = |step: &str, why: String, done: &[&str]| {
-        print_failure(step, &why, done, &removed);
+        print_failure(step, &why, done, &changes.failure_lines());
         Ok(ExitCode::from(1))
     };
     if let Err(why) = post.cron {
@@ -1408,7 +1411,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         );
     }
     if let Some(why) = domains_err {
-        return fail(
+        return fail_with_removed(
             "custom domains (workers.dev and the preview URLs were not changed)",
             why,
             &done,
@@ -1476,7 +1479,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         &script,
         &words,
         &domains,
-        &removed,
+        &changes,
         &queue_plan,
         &route_plan,
     );
@@ -1509,7 +1512,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn format_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String]) -> String {
+fn format_failure(step: &str, why: &str, done: &[&str], domain_lines: &[String]) -> String {
     let mut out = format!("Failed: {step} ({why})\n");
     out.push_str(&format!(
         "  steps already applied: {}\n",
@@ -1519,18 +1522,15 @@ fn format_failure(step: &str, why: &str, done: &[&str], removed_domains: &[Strin
             done.join(", ")
         }
     ));
-    if !removed_domains.is_empty() {
-        out.push_str(&format!(
-            "  domains removed (not in Worker::domains): {}\n",
-            removed_domains.join(", ")
-        ));
+    for line in domain_lines {
+        out.push_str(&format!("  {line}\n"));
     }
     out.push_str("  run the same command again to complete all steps\n");
     out
 }
 
-fn print_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String]) {
-    print!("{}", format_failure(step, why, done, removed_domains));
+fn print_failure(step: &str, why: &str, done: &[&str], domain_lines: &[String]) {
+    print!("{}", format_failure(step, why, done, domain_lines));
 }
 
 /// Maximum number of independent Cloudflare API requests run concurrently in one batch.
@@ -1547,7 +1547,7 @@ fn api_ok(r: Result<Reply, String>) -> Result<Reply, String> {
 /// Runs `f` over `items` with at most [`MAX_API_CONCURRENCY`] scoped worker threads, preserving input order.
 /// Skips thread spawning for 0 or 1 item, stops unstarted items on error, waits for in-flight items to finish,
 /// and returns the lowest-index error deterministically when multiple in-flight items fail.
-fn run_bounded<'a, T, R, E, F>(items: &'a [T], f: F) -> Result<Vec<R>, E>
+pub(crate) fn run_bounded<'a, T, R, E, F>(items: &'a [T], f: F) -> Result<Vec<R>, E>
 where
     T: Sync,
     R: Send,
@@ -1656,7 +1656,7 @@ fn attach_queues<'a>(
 struct PostUploadOutcome {
     cron: Result<(), String>,
     queues: Option<Result<(), (String, String, String)>>,
-    domains: Option<Result<Vec<String>, String>>,
+    domains: Option<(Changes, Result<(), String>)>,
 }
 
 /// Runs the independent post-upload steps (cron triggers, queue consumers, custom domains) concurrently when more than
@@ -1667,7 +1667,7 @@ fn apply_post_upload(
     name: &str,
     schedules: &str,
     attach: &[Attach],
-    domains_json: Option<&str>,
+    domains: Option<(&Wanted, &[Removal])>,
 ) -> PostUploadOutcome {
     let run_cron = || {
         api_ok(api.call(
@@ -1679,7 +1679,7 @@ fn apply_post_upload(
         .map(|_| ())
     };
     let has_attach = !attach.is_empty();
-    let has_domains = domains_json.is_some();
+    let has_domains = domains.is_some();
 
     if !has_attach && !has_domains {
         return PostUploadOutcome {
@@ -1697,8 +1697,8 @@ fn apply_post_upload(
                 })
             })
         });
-        let domains_handle =
-            domains_json.map(|origins| s.spawn(move || set_domains(api, script, name, origins)));
+        let domains_handle = domains
+            .map(|(wanted, planned)| s.spawn(move || domains::set(api, name, wanted, planned)));
         let cron = run_cron();
         let queues = queues_handle.map(|h| h.join().expect("queue attach thread panicked"));
         let domains = domains_handle.map(|h| h.join().expect("custom domains thread panicked"));
@@ -2233,33 +2233,36 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     Ok(plan)
 }
 
-/// The reads that say, before anything is written, whether the token can deploy the Worker. `Ok`: the Worker as it is, and
-/// what to tell about the token.
+/// The reads that say, before anything is written, whether the token can deploy the Worker. `Ok`: the Worker as it is,
+/// what to tell about the token, and the custom domains to remove after the upload.
 /// `Err`: what stops the deploy, and why.
 ///
 /// On a Worker that exists, the custom domains are planned here with the call the step after the upload starts with, so
 /// what would stop that step stops the deploy before the upload. The step plans them again: a name can be taken in between.
+/// It removes no domain that is not in the plan made here. When the read did not say whether the Worker exists, the plan is
+/// made too, and the deploy stops without one: which domains were there before would not be known.
 fn check_access(
     api: &Api,
-    me: &Resolved,
-    script: &str,
     name: &str,
-    origins: Option<&str>,
-) -> Result<(access::Worker, Vec<String>), (&'static str, String)> {
+    domains: Option<&Wanted>,
+) -> Result<(access::Worker, Vec<String>, Vec<Removal>), (&'static str, String)> {
     let worker = access::worker(api, name).map_err(|why| ("token", why))?;
-    let Some(origins) = origins else {
-        return Ok((worker, Vec::new()));
+    let Some(wanted) = domains else {
+        return Ok((worker, Vec::new(), Vec::new()));
     };
-    let added = match worker {
-        access::Worker::Exists(_) => {
-            plan_domains(api, script, name, origins)
-                .map_err(|why| ("custom domains", why))?
-                .added
+    let stop = |why| ("custom domains", why);
+    let (added, planned) = match worker {
+        access::Worker::Exists(_) | access::Worker::Unknown => {
+            let plan = domains::plan(api, name, wanted).map_err(stop)?;
+            (plan.add, plan.remove)
         }
-        access::Worker::New | access::Worker::Unknown => me.domains(),
+        access::Worker::New => {
+            domains::check_detached(api, name, wanted).map_err(stop)?;
+            (wanted.hosts(), Vec::new())
+        }
     };
     let notes = access::zones(api, &added);
-    Ok((worker, notes))
+    Ok((worker, notes, planned))
 }
 
 /// Check queues and, when the manifest needs a session key, read its Worker's secret names concurrently.
@@ -2285,174 +2288,6 @@ fn preflight(
                 .expect("session keys lookup thread panicked")
                 .map(Some),
         )
-    })
-}
-
-/// Makes the Worker's custom domains the list in `origins` (`[{"hostname":"…"}]`), with the calls Wrangler makes: the
-/// change is asked for first (a call that writes nothing), then sent. Returns the domains the Worker had and loses.
-///
-/// Where Wrangler asks before it goes on, this stops: a domain that another Worker has, and a host name that has a DNS
-/// record of its own, are never taken over (Wrangler takes both over without asking when no one is at the terminal).
-/// The list is sent without either override, so Cloudflare itself refuses a name that was taken between the two calls:
-/// the answer to the first call is not what permits the write.
-/// A domain of the Worker's own that the plan marks as changed stops the deploy before the list is sent (see below).
-fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec<String>, String> {
-    let DomainPlan {
-        own_unmarked,
-        removed,
-        ..
-    } = plan_domains(api, script, name, origins)?;
-    // What Cloudflare refuses here is said in its own words: a name taken by another Worker after the plan was read, or
-    // anything else. One thing is added, and only to the refusal it explains (409, 100116): a domain of this Worker that
-    // the plan did not mark as changed or unchanged. That its settings differ is not known, so it is not said as the
-    // cause above, and the list is sent: without an override an unchanged domain passes and a changed one is refused
-    let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
-    match api.call(
-        "PUT",
-        &format!("{script}/domains/records"),
-        &[],
-        Body::Json(&body),
-    )? {
-        reply if reply.ok() => {}
-        reply
-            if reply.status == 409
-                && reply.codes().contains(&100116)
-                && !own_unmarked.is_empty() =>
-        {
-            let (are, their) = if own_unmarked.len() == 1 {
-                ("is", "its")
-            } else {
-                ("are", "their")
-            };
-            return Err(format!(
-                "{}. {} {are} this Worker's own, and Cloudflare did not say whether {their} settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
-                reply.describe(),
-                own_unmarked.join(", ")
-            ));
-        }
-        reply => return Err(access::described(&reply, DOMAINS_PERMISSION)),
-    }
-    Ok(removed)
-}
-
-/// What a deploy does to the Worker's custom domains.
-struct DomainPlan {
-    added: Vec<String>,
-    /// The Worker's own domains that the plan marks neither as changed nor as unchanged
-    own_unmarked: Vec<String>,
-    removed: Vec<String>,
-}
-
-const DOMAINS_PERMISSION: &str = "Workers Scripts: Edit on the account, and Workers Routes: Edit on the zone of each domain that is added or removed";
-
-/// The first half of [`set_domains`], which writes nothing: asks Cloudflare for the plan, and stops where the list
-/// cannot be sent.
-fn plan_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<DomainPlan, String> {
-    let sent = |r: Result<Reply, String>| match r {
-        Ok(reply) if reply.ok() => Ok(reply),
-        Ok(reply) => Err(access::described(&reply, DOMAINS_PERMISSION)),
-        Err(e) => Err(e),
-    };
-    let plan = sent(api.call(
-        "POST",
-        &format!("{script}/domains/changeset?replace_state=true"),
-        &[],
-        Body::Json(origins),
-    ))?;
-    // An answer that is not the plan (no result, or a list missing from it) stops here: read as "nothing to change", it
-    // would let the list be sent with no check made
-    let Some(result) = plan.result().filter(|r| {
-        ["added", "updated", "removed", "conflicting"]
-            .iter()
-            .all(|key| matches!(r.get(key), Some(Json::Arr(_))))
-    }) else {
-        return Err("Cloudflare's answer about the domains was not in the expected form (added, updated, removed, conflicting). No domain was changed".to_string());
-    };
-    let listed = |key: &str| result.get(key).map(Json::list).unwrap_or_default();
-    let host = |d: &Json| {
-        d.get("hostname")
-            .and_then(Json::str)
-            .unwrap_or("(a domain Cloudflare did not name)")
-            .to_string()
-    };
-    let mut taken: Vec<String> = Vec::new();
-    // This Worker's own domains that the plan marks as changed, and those it does not mark either way
-    let mut own_changed: Vec<String> = Vec::new();
-    let mut own_unmarked: Vec<String> = Vec::new();
-    // Only an entry that says it is unchanged is passed over: one without the mark is looked up like a changed one
-    let to_check: Vec<&Json> = listed("updated")
-        .into_iter()
-        .filter(|d| d.get("modified") != Some(&Json::Bool(false)))
-        .collect();
-    let owners = run_bounded(&to_check, |d| {
-        // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
-        let id = d.get("id").and_then(Json::str).filter(|id| {
-            !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        });
-        match id {
-            Some(id) => Ok::<_, String>(
-                sent(api.call(
-                    "GET",
-                    &format!("/workers/domains/records/{id}"),
-                    &[],
-                    Body::None,
-                ))?
-                .result()
-                .and_then(|r| r.get("service"))
-                .and_then(Json::str)
-                .map(str::to_string),
-            ),
-            None => Ok(None),
-        }
-    })?;
-    for (d, owner) in to_check.into_iter().zip(owners) {
-        let marked_changed = d.get("modified") == Some(&Json::Bool(true));
-        match owner {
-            Some(owner) if owner == name && marked_changed => own_changed.push(host(d)),
-            Some(owner) if owner == name => own_unmarked.push(host(d)),
-            Some(owner) => taken.push(format!(
-                "{} is a custom domain of the Worker {owner}",
-                host(d)
-            )),
-            None => taken.push(format!(
-                "{} is a custom domain already, and Cloudflare did not say of which Worker",
-                host(d)
-            )),
-        }
-    }
-    taken.extend(
-        listed("conflicting")
-            .into_iter()
-            .map(|d| format!("{} has a DNS record of its own", host(d))),
-    );
-    if !taken.is_empty() {
-        return Err(format!(
-            "{}. No domain was changed. Free the name in the Cloudflare dashboard (remove it from that Worker, or delete the DNS record), or take it out of Worker::domains",
-            taken.join("; ")
-        ));
-    }
-    // A domain of this Worker with settings other than the ones this list gives (set in the dashboard: preview traffic
-    // on, or production traffic off). Cloudflare takes such a list only with an override, which is never sent: it answers
-    // 409 (100116, "already in use by other custom domain"), though the domain is the Worker's own (seen on the real API,
-    // 2026-12-02). The refusal is known, and its words point at another Worker, so the list is not sent: the deploy
-    // stops here and says what the cause is. The way out named first keeps the site up; removing the domain from the
-    // Worker would take it down until the next deploy
-    if !own_changed.is_empty() {
-        let (it, its) = if own_changed.len() == 1 {
-            ("is this Worker's own custom domain", "the domain")
-        } else {
-            ("are this Worker's own custom domains", "each domain")
-        };
-        return Err(format!(
-            "{} {it}, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. No domain was changed. In the Cloudflare dashboard, set {its} back to production traffic only, then deploy again: the site stays up. Removing {its} from the Worker works too, but the site does not answer there until the next deploy",
-            own_changed.join(", ")
-        ));
-    }
-    let hosts = |key: &str| listed(key).into_iter().map(host).collect();
-    Ok(DomainPlan {
-        added: hosts("added"),
-        removed: hosts("removed"),
-        own_unmarked,
     })
 }
 
@@ -2505,8 +2340,9 @@ fn unwritten_calls(me: &Resolved, value: &str) -> String {
     .join(" and ")
 }
 
-/// The custom domains of the Worker that bring production traffic to it. `None`: they could not be read.
-fn attached_domains(api: &Api, name: &str) -> Option<Vec<String>> {
+/// The custom domains of the Worker: those that bring production traffic to it, and those for Previews alone. `None`: they
+/// could not be read.
+fn attached_domains(api: &Api, name: &str) -> Option<(Vec<String>, Vec<String>)> {
     let reply = api
         .call(
             "GET",
@@ -2519,12 +2355,17 @@ fn attached_domains(api: &Api, name: &str) -> Option<Vec<String>> {
     let Some(Json::Arr(items)) = reply.result() else {
         return None;
     };
-    items
-        .iter()
+    let (mut production, mut previews) = (Vec::new(), Vec::new());
+    for domain in items {
+        let host = domain.get("hostname").and_then(Json::str)?.to_string();
         // One for previews only has `enabled: false`
-        .filter(|d| d.get("enabled") != Some(&Json::Bool(false)))
-        .map(|d| d.get("hostname").and_then(Json::str).map(str::to_string))
-        .collect()
+        if domain.get("enabled") == Some(&Json::Bool(false)) {
+            previews.push(host);
+        } else {
+            production.push(host);
+        }
+    }
+    Some((production, previews))
 }
 
 /// What to say about the two settings that `cloudflare.rs` leaves out, on a Worker that existed before the deploy and in a
@@ -2587,7 +2428,7 @@ fn report(
     script: &str,
     words: &Words,
     domains: &[String],
-    removed: &[String],
+    changes: &Changes,
     queues: &QueuePlan,
     routes: &routes::Plan,
 ) {
@@ -2639,10 +2480,18 @@ fn report(
             disabled(me.keeps_preview_urls())
         }
     );
+    let mut kept = changes.kept.clone();
     if let Some(attached) = attached {
         let other_routes = !routes.undeclared.is_empty();
-        for line in address_warnings(me, addresses, attached.as_deref(), other_routes) {
+        let (production, previews) = attached.unzip();
+        for line in address_warnings(me, addresses, production.as_deref(), other_routes) {
             println!("  warning: {line}");
+        }
+        // Read for the warnings, and said on the side: no call is made for it alone
+        for host in previews.unwrap_or_default() {
+            if me.preview_domain.as_ref() != Some(&host) && !kept.contains(&host) {
+                kept.push(host);
+            }
         }
     }
     // Shown only when the mode lists domains: without them the deploy neither reads nor changes the Worker's domains
@@ -2656,11 +2505,20 @@ fn report(
                 .join(", ")
         );
     }
-    if !removed.is_empty() {
-        println!(
-            "  domains removed (not in Worker::domains): {}",
-            removed.join(", ")
-        );
+    if let Some(domain) = &me.preview_domain {
+        println!("  domain for Previews: https://<preview>.{domain}{at}");
+    }
+    for line in changes.removed_lines() {
+        println!("  {line}");
+    }
+    if !changes.gone.is_empty() {
+        println!("  Worker::preview_domain_detached: nothing to remove at {} (there is no such domain); the line can go", changes.gone.join(", "));
+    }
+    if !changes.late.is_empty() {
+        println!("  {}", domains::late_line(&changes.late));
+    }
+    if !kept.is_empty() {
+        println!("  {}", domains::kept_line(&kept));
     }
     // The same for routes
     if !me.routes().is_empty() {
@@ -3700,7 +3558,7 @@ mod tests {
     }
 
     #[test]
-    fn set_domains_parallelizes_record_lookups_and_keeps_input_order() {
+    fn the_domains_plan_looks_records_up_in_parallel_and_keeps_input_order() {
         use std::sync::Arc;
 
         // The lookups are answered once MAX_API_CONCURRENCY of them are in flight at the same time. rec-0 is answered only
@@ -3740,7 +3598,7 @@ mod tests {
         });
 
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let err = set_domains(&api, "/workers/scripts/app", "app", "[]").unwrap_err();
+        let err = domains::plan(&api, "app", &Wanted::default()).unwrap_err();
 
         assert_eq!(
             overlap.peak(),
@@ -3763,15 +3621,26 @@ mod tests {
         // There are 4 requests: the schedules, the 2 queue attaches and the domains changeset (it updates nothing, so no
         // record is looked up). They are answered only once all 4 are in flight at the same time, which needs the three
         // branches, and the two attaches, to run at the same time.
+        let removed_plan = r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"id":"d-old","hostname":"old.example.com","enabled":true,"previews_enabled":false}],"conflicting":[]}}"#;
+        let old_domain = r#"{"success":true,"errors":[],"result":{"id":"d-old","hostname":"old.example.com","service":"app","enabled":true,"previews_enabled":false}}"#;
+        let wanted = Wanted {
+            production: vec!["a.example.com".to_string()],
+            ..Wanted::default()
+        };
         let overlap = Arc::new(crate::overlap::Overlap::new(4));
         let overlap_srv = Arc::clone(&overlap);
 
         let server = MockServer::start(move |method, path| {
             overlap_srv.call(|| {
                 if method == "POST" && path.contains("/domains/changeset") {
-                    (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
+                    (200, removed_plan.to_string())
+                } else if path.ends_with("/workers/domains/d-old") {
+                    (200, old_domain.to_string())
                 } else {
-                    (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+                    (
+                        200,
+                        r#"{"success":true,"errors":[],"result":{}}"#.to_string(),
+                    )
                 }
             })
         });
@@ -3812,15 +3681,17 @@ mod tests {
             "app",
             "[]",
             &attach,
-            Some(r#"[{"hostname":"a.example.com"}]"#),
+            Some((
+                &wanted,
+                &[Removal::of_production("d-old", "old.example.com")],
+            )),
         );
 
         assert!(outcome.cron.is_ok());
         assert!(matches!(outcome.queues, Some(Ok(()))));
-        assert_eq!(
-            outcome.domains.unwrap().unwrap(),
-            vec!["old.example.com".to_string()]
-        );
+        let (changes, result) = outcome.domains.unwrap();
+        assert_eq!(result, Ok(()));
+        assert_eq!(changes.removed, ["old.example.com"]);
         assert_eq!(
             overlap.peak(),
             4,
@@ -3830,11 +3701,13 @@ mod tests {
 
         // Partial failure: domains succeeds and removes a hostname while cron fails -> outcome preserves removed
         // hostnames and format_failure surfaces them alongside steps already applied.
-        let server = MockServer::start(|method, path| {
+        let server = MockServer::start(move |method, path| {
             if method == "PUT" && path.ends_with("/schedules") {
                 (500, r#"{"success":false,"errors":[{"code":10000,"message":"cron boom"}],"result":null}"#.to_string())
             } else if method == "POST" && path.contains("/domains/changeset") {
-                (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
+                (200, removed_plan.to_string())
+            } else if path.ends_with("/workers/domains/d-old") {
+                (200, old_domain.to_string())
             } else {
                 (
                     200,
@@ -3849,16 +3722,19 @@ mod tests {
             "app",
             "[]",
             &[],
-            Some(r#"[{"hostname":"a.example.com"}]"#),
+            Some((
+                &wanted,
+                &[Removal::of_production("d-old", "old.example.com")],
+            )),
         );
         let cron_err = outcome.cron.unwrap_err();
-        let removed = outcome.domains.unwrap().unwrap();
-        assert_eq!(removed, vec!["old.example.com".to_string()]);
+        let (changes, result) = outcome.domains.unwrap();
+        assert_eq!(result, Ok(()));
         let msg = format_failure(
             "cron triggers",
             &cron_err,
             &["Worker upload", "custom domains"],
-            &removed,
+            &changes.removed_lines(),
         );
         assert!(
             msg.contains("Failed: cron triggers (HTTP 500: cron boom (10000))\n"),

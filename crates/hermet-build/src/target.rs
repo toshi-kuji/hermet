@@ -207,6 +207,16 @@ impl Resolved {
         };
         let (routes_detached, shared_session_hosts) =
             (list("routes_detached")?, list("shared_session_hosts")?);
+        let preview_domains_detached = list("preview_domains_detached")?;
+        let preview_domain = match json.get("preview_domain") {
+            None => None,
+            Some(Json::Str(domain)) => Some(domain.clone()),
+            Some(_) => {
+                return Err(
+                    "the resolved configuration's preview_domain is not a string".to_string(),
+                )
+            }
+        };
         Ok(Resolved {
             env: (mode != "default").then_some(mode),
             name,
@@ -218,6 +228,8 @@ impl Resolved {
             websockets,
             routes_detached,
             shared_session_hosts,
+            preview_domain,
+            preview_domains_detached,
         })
     }
 
@@ -339,6 +351,10 @@ pub struct Resolved {
     pub routes_detached: Vec<String>,
     /// `Worker::shared_session_hosts(…)`: the hosts of routes where the session cookie may be shared
     pub shared_session_hosts: Vec<String>,
+    /// `Worker::preview_domain(…)`: the custom domain for Previews alone
+    pub preview_domain: Option<String>,
+    /// `Worker::preview_domain_detached(…)`: the domains for Previews alone that a deploy removes when they are this Worker's
+    pub preview_domains_detached: Vec<String>,
     /// `Config::service_worker(…)`: the site's Service Worker, written by static generation. Hermet's own, like `web_analytics`
     pub service_worker: Option<ServiceWorker>,
     /// `Worker::websockets(…)`: what the mode does with the site's WebSocket routes. `None` when it does not say.
@@ -1671,6 +1687,8 @@ id = "kv-alice"
             service_worker: None,
             websockets: None,
             routes_detached: Vec::new(),
+            preview_domain: None,
+            preview_domains_detached: Vec::new(),
             shared_session_hosts: Vec::new(),
         }
     }
