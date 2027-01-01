@@ -255,11 +255,12 @@ async function toSite(request, env) {
 
 // While hermet dev watches the site's files (the binding WATCH), a new build takes the place of this workerd. Two things
 // are for that, and neither is there without WATCH:
-// - The open page shows the new build by itself. Each page a browser opens gets a script that listens to EVENTS
-//   (Server-Sent Events), where this run says its name, and loads the page again when the name is not the one the page
-//   was made by. The page's Content-Security-Policy is given the hash of that script; nothing else of it changes
+// - The open page shows the new build by itself. Each page a browser opens gets a script that opens a WebSocket to
+//   EVENTS, where this run says its name, and loads the page again when the name is not the one the page was made by.
+//   Not Server-Sent Events: a browser opens six HTTP/1.1 connections to a host at most, for all its windows together,
+//   and one that stays open takes its place from the site's own requests. WebSockets are not among the six. The page's Content-Security-Policy is given the hash of that script; nothing else of it changes
 // - The connections that stay open are closed when the hermet CLI says so (POST /__hermet_dev/closing with the run's
-//   token), before it tells workerd to stop: that of EVENTS, and the site's WebSockets. workerd waits for every
+//   token), before it tells workerd to stop: those of EVENTS, and the site's WebSockets. workerd waits for every
 //   connection when it stops, so one that no one ends would hold the next build back until workerd is killed. A request
 //   that is being answered is not touched: workerd finishes it
 const EVENTS = "/__hermet_dev/events";
@@ -268,14 +269,15 @@ let closing = false;
 // whether it has to
 const CLOSING_LOOK_MS = 20;
 
-// The name of this run, and the script with it. Listens only while the page is visible: a browser opens six connections
-// to a host at most, and tabs in the background would take them all. A page that becomes visible again asks at once.
-// After a connection that fails (workerd is being replaced, or hermet dev has stopped) it asks again, less and less often
+// The name of this run, and the script with it. A page listens only while it is visible, and one that becomes visible again
+// asks at once. When the connection ends (workerd is being replaced, or hermet dev has stopped) the script asks for the name
+// with fetch, less and less often, and opens the next WebSocket once there is an answer: a browser makes a page wait longer
+// and longer after WebSockets that could not be opened
 let reload;
 async function reloadScript() {
   if (!reload) {
     const run = crypto.randomUUID();
-    const script = `(()=>{let events,timer,wait;const listen=()=>{clearTimeout(timer);events?.close();if(document.visibilityState!=="visible")return;events=new EventSource("${EVENTS}");events.onmessage=(e)=>{wait=20;if(e.data!=="${run}")location.reload()};events.onerror=()=>{events.close();timer=setTimeout(listen,wait);wait=Math.min(wait*1.5,2000)}};const start=()=>{wait=20;listen()};document.addEventListener("visibilitychange",start);start()})()`;
+    const script = `(()=>{const at="${EVENTS}",seen=(run)=>run==="${run}"||location.reload();let socket,timer,wait;const shown=()=>document.visibilityState==="visible";const again=()=>{timer=setTimeout(ask,wait);wait=Math.min(wait*1.5,2000)};const ask=()=>{if(shown())fetch(at,{cache:"no-store"}).then((r)=>r.status===200?r.text():Promise.reject()).then((run)=>{if(seen(run)===true)listen()},again)};const listen=()=>{clearTimeout(timer);if(socket){socket.onclose=null;socket.close();socket=null}if(!shown())return;socket=new WebSocket(location.origin.replace(/^http/,"ws")+at);socket.onmessage=(e)=>{wait=20;seen(e.data)};socket.onclose=again};const start=()=>{wait=20;listen()};document.addEventListener("visibilitychange",start);start()})()`;
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script)));
     reload = { run, script, source: `'sha256-${btoa(String.fromCharCode(...hash))}'` };
   }
@@ -319,30 +321,38 @@ async function withReload(request, response) {
   return new HTMLRewriter().onDocument({ end(end) { end.append(`<script>${script}</script>`, { html: true }); } }).transform(page);
 }
 
-async function events() {
+// EVENTS: the name of this run, to a WebSocket (once the run is ready: a page that loads again before would get one that
+// says so) or to a plain request
+async function events(request) {
   const { run } = await reloadScript();
-  // A page that asks while this run is not ready yet waits: it would load a page that says so
-  while (!ready && !closing) await scheduler.wait(CLOSING_LOOK_MS);
-  let timer;
-  const body = new ReadableStream({
-    start(stream) {
-      const send = (text) => stream.enqueue(new TextEncoder().encode(text));
-      if (!closing) send(`data: ${run}\n\n`);
-      timer = setInterval(() => {
-        if (!closing) return;
-        clearInterval(timer);
-        stream.close();
-      }, CLOSING_LOOK_MS);
-    },
-    cancel() {
+  const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+    // 204, not 503: a browser writes an answer with an error status into the console
+    return ready && !closing ? new Response(run, { headers }) : new Response(null, { status: 204 });
+  }
+  const [browser, here] = Object.values(new WebSocketPair());
+  here.accept();
+  let said = false;
+  const look = () => {
+    if (closing) {
       clearInterval(timer);
-    },
-  });
-  return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+      here.close(1012, SERVES_NEW);
+    } else if (ready && !said) {
+      said = true;
+      here.send(run);
+    }
+  };
+  const timer = setInterval(look, CLOSING_LOOK_MS);
+  here.addEventListener("close", () => { clearInterval(timer); try { here.close(); } catch {} });
+  here.addEventListener("error", () => clearInterval(timer));
+  look();
+  return new Response(null, { status: 101, webSocket: browser });
 }
 
-// The site's answer to a WebSocket handshake, with the messages passed on here, so that the connection can be closed.
-// 1012 is the code for a service that restarts
+// What a WebSocket closed for a new build is told. 1012 is the code for a service that restarts
+const SERVES_NEW = "hermet dev serves a new build";
+
+// The site's answer to a WebSocket handshake, with the messages passed on here, so that the connection can be closed
 function passedOn(response) {
   const [browser, here] = Object.values(new WebSocketPair());
   const site = response.webSocket;
@@ -366,8 +376,8 @@ function passedOn(response) {
   timer = setInterval(() => {
     if (!closing) return;
     clearInterval(timer);
-    close(here, 1012, "hermet dev serves a new build");
-    close(site, 1012, "hermet dev serves a new build");
+    close(here, 1012, SERVES_NEW);
+    close(site, 1012, SERVES_NEW);
   }, CLOSING_LOOK_MS);
   return new Response(null, { status: 101, webSocket: browser, headers: response.headers });
 }
@@ -380,7 +390,7 @@ export default {
       closing = true;
       return new Response("ok\n");
     }
-    if (request.method === "GET" && url.pathname === EVENTS && hostAllowed(url.hostname, env)) return events();
+    if (request.method === "GET" && url.pathname === EVENTS && hostAllowed(url.hostname, env)) return events(request);
     const response = await answer(request, env);
     return response.webSocket ? passedOn(response) : withReload(request, response);
   },

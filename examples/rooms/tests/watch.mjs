@@ -6,6 +6,8 @@
 //  1. Two windows on a room: a saved change is on both screens without a reload by hand, each loaded once, connected
 //     again, and nothing in the console but the connections that ended. The time without an answer is short
 //  2. A form that is being sent when the exchange begins is answered
+//     With eight windows of one browser open, more than it opens connections to a host, the site's own requests are
+//     answered, and the next change is on all of them
 //  3. A build that fails loads nothing again
 //  4. Saved again during the build: what was built first is not served, and the page loads once
 //  5. Only a page that is opened gets the script, and its policy allows that script alone
@@ -38,14 +40,22 @@ const until = async (what, test, seconds) => {
   console.log(`not seen: ${what}\nthe end of hermet dev's output:\n${log.slice(-3000)}`);
   return false;
 };
+// A wait of its own limit: what does not come fails the test, and does not hold CI up
+const within = (what, seconds, promise) => {
+  let timer;
+  return Promise.race([promise, new Promise((_, j) => (timer = setTimeout(() => j(new Error(`not within ${seconds} s: ${what}\n${log.slice(-3000)}`)), seconds * 1000)))]).finally(() => clearTimeout(timer));
+};
 let browser;
+let given;
 try {
   if (title("x") === original.page) throw new Error("src/pages/room.html has no <h2>Room: {room}</h2> to edit");
   if (!(await until("Ready", () => /^Ready/m.test(log) && /Watching /.test(log), 600))) throw new Error("hermet dev did not start");
   browser = await chromium.launch();
   const errors = [];
+  // Windows of one browser (one context): they share its connections to the site
+  const context = await browser.newContext();
   const open = async () => {
-    const page = await browser.newPage();
+    const page = await context.newPage();
     page.loads = 0;
     page.on("load", () => (page.loads += 1));
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -62,20 +72,21 @@ try {
   // The form, its last byte kept back until the exchange has begun: a client's connection to the room ends first
   const socket = new WebSocket(`ws://127.0.0.1:${PORT}/rooms/watch/ws`, { headers: { origin: base } });
   const closed = new Promise((r) => socket.addEventListener("close", (e) => r(e.code)));
-  await new Promise((r, j) => { socket.addEventListener("open", r); socket.addEventListener("error", () => j(new Error("the test's own connection was refused"))); });
+  await within("the test's own connection", 10, new Promise((r, j) => { socket.addEventListener("open", r); socket.addEventListener("error", () => j(new Error("the test's own connection was refused"))); }));
   const body = "room=watch";
   const answered = new Promise((r) => {
     const form = http.request(`${base}/bell`, { method: "POST", headers: { origin: base, "content-type": "application/x-www-form-urlencoded", "content-length": body.length } }, (res) => { res.resume(); r(res.statusCode); });
     form.on("error", (e) => r(e.code || String(e)));
     form.write(body.slice(0, -1));
     closed.then(() => wait(1000)).then(() => form.end(body.slice(-1)));
+    given = form;
   });
   const marks = log.length;
   fs.writeFileSync(file, title("Changed once in"));
-  const code = await closed;
+  const code = await within("the end of the test's own connection, when the build is served", 120, closed);
   const ended = Date.now();
   check("the connection of a WebSocket client is closed for a restart (1012)", code === 1012, String(code));
-  check("a form that was being sent when the exchange began is answered", (await answered) === 303, await answered);
+  check("a form that was being sent when the exchange began is answered", (await within("the answer to the form", 15, answered)) === 303, await answered);
   check("the change is on both screens, without a reload by hand", (await shows(a, "Changed once in")) && (await shows(b, "Changed once in")));
   check("from the end of the old connections to the new page: under 4 s, the form's second included", Date.now() - ended < 4000, `${Date.now() - ended} ms`);
   check("both are connected again", (await connected(a)) && (await connected(b)));
@@ -85,13 +96,28 @@ try {
   const other = errors.filter((e) => !/ERR_(CONNECTION_REFUSED|CONNECTION_RESET|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING)|WebSocket connection to .* failed/.test(e));
   check("nothing in the console but connections that ended (the policy refuses nothing)", other.length === 0, other);
 
+  // 2b. A browser opens six connections to a host at most: with more windows than that, the site's requests still go through
+  const more = [];
+  for (let i = 0; i < 6; i++) more.push(await open());
+  await Promise.all(more.map(connected));
+  const reached = await Promise.all([a, b, ...more].map((page) => page.evaluate(() => fetch("/", { signal: AbortSignal.timeout(5000) }).then((r) => r.status, (e) => String(e)))));
+  check("eight windows of one browser are open: a request from each is answered", reached.every((status) => status === 200), reached);
+  const loads = more.map((page) => page.loads);
+  const many = log.length;
+  fs.writeFileSync(file, title("Changed for eight in"));
+  check("and a change is on all eight screens", (await Promise.all([a, b, ...more].map((page) => shows(page, "Changed for eight in", 120)))).every(Boolean));
+  await wait(500);
+  check("each loaded once more, for one build", more.every((page, i) => page.loads === loads[i] + 1) && (log.slice(many).match(/^Changed: /gm) || []).length === 1, more.map((page, i) => page.loads - loads[i]));
+  for (const page of more) await page.close();
+  errors.length = 0;
+
   // 3
   const broke = log.length;
   fs.writeFileSync(lib, original.lib + '\ncompile_error!("watch test: this must not build");\n');
   fs.writeFileSync(file, title("Never in"));
   check("a build that fails is reported", await until("the failed build", () => /The version from before is still served/.test(log.slice(broke)), 300));
   await wait(500);
-  check("the pages were not loaded again", a.loads === 2 && b.loads === 2 && (await shows(a, "Changed once in", 1)), [a.loads, b.loads]);
+  check("the pages were not loaded again", a.loads === 3 && b.loads === 3 && (await shows(a, "Changed for eight in", 1)), [a.loads, b.loads]);
 
   // 4
   fs.writeFileSync(lib, original.lib);
@@ -133,6 +159,7 @@ try {
   fs.writeFileSync(file, original.page);
   fs.writeFileSync(lib, original.lib);
   fs.rmSync(path.join(root, "tests/watch-note.txt"), { force: true });
+  given?.destroy();
   await browser?.close();
   dev.kill("SIGTERM");
   if (!(await Promise.race([new Promise((r) => (dev.exitCode !== null ? r(true) : dev.on("exit", () => r(true)))), wait(60000)]))) dev.kill("SIGKILL");

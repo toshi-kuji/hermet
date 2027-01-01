@@ -62,11 +62,10 @@ const net = { down: false, tamper: new Map(), seen: [] };
 const proxy = http.createServer((req, res) => {
   if (net.down) return req.socket.destroy();
   const pathname = new URL(req.url, base).pathname;
-  // The open pages are those of a deployed site here, which do not load again by themselves after a deploy: hermet dev's
-  // connection that has them do so gets no events
-  if (pathname === "/__hermet_dev/events") return res.writeHead(204).end();
   net.seen.push(pathname);
-  const headers = { ...req.headers, "accept-encoding": "identity" };
+  // The pages are those of a deployed site here, which do not load again by themselves after a deploy: hermet dev adds its
+  // script for that to what a browser opens as a document, and this request does not say that it is one
+  const headers = { ...req.headers, "accept-encoding": "identity", "sec-fetch-dest": "empty" };
   const out = http.request(upstream + req.url, { method: req.method, headers }, (answer) => {
     const chunks = [];
     answer.on("data", (c) => chunks.push(c));
@@ -126,9 +125,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     const errors = [];
     const open = async (p) => {
       const page = await context.newPage();
-      // Not the page's own: hermet dev's connection that has an open page load again, which asks again while the network is cut
-      const devs = (m) => m.location().url.endsWith("/__hermet_dev/events");
-      page.on("console", (m) => { if (m.type() === "error" && !devs(m)) errors.push(`${p}: ${m.text()}`); });
+      page.on("console", (m) => { if (m.type() === "error") errors.push(`${p}: ${m.text()}`); });
       page.on("pageerror", (e) => errors.push(`${p}: ${e}`));
       let response = null, error = "";
       try { response = await page.goto(base + p); } catch (e) { error = String(e).split("\n")[0]; }
