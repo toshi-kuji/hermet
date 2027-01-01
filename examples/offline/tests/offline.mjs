@@ -62,16 +62,12 @@ const net = { down: false, tamper: new Map(), seen: [] };
 const proxy = http.createServer((req, res) => {
   if (net.down) return req.socket.destroy();
   const pathname = new URL(req.url, base).pathname;
+  // The open pages are those of a deployed site here, which do not load again by themselves after a deploy: hermet dev's
+  // connection that has them do so gets no events
+  if (pathname === "/__hermet_dev/events") return res.writeHead(204).end();
   net.seen.push(pathname);
   const headers = { ...req.headers, "accept-encoding": "identity" };
   const out = http.request(upstream + req.url, { method: req.method, headers }, (answer) => {
-    // hermet dev's connection that has an open page load again has no end: passed on as it comes, and not kept for one.
-    // A browser left without any answer to it can hold its next request back (WebKit on macOS)
-    if (/^text\/event-stream/.test(answer.headers["content-type"] || "")) {
-      res.writeHead(answer.statusCode, answer.headers);
-      res.on("close", () => out.destroy());
-      return answer.pipe(res);
-    }
     const chunks = [];
     answer.on("data", (c) => chunks.push(c));
     answer.on("end", () => {
