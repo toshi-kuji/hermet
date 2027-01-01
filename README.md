@@ -4625,19 +4625,21 @@ hermet agents                               # prints the notes for AI coding age
 
 ### Moving a site to a newer version (`hermet update`)
 
-**Upgrading from 0.15.0.** A site can be served under a path of an existing host ([`Config::base_path`](#a-whole-site-under-a-path-base_path)); a site that does not set it is built and served as before.
+**Upgrading from 0.15.1.** You can now serve a whole site under a path on an existing host with [`Config::base_path`](#a-whole-site-under-a-path-base_path). If you leave it unset, Hermet builds and serves the site as before.
 
 The images and fonts of a site now go in `assets/`, and `hermet::asset_url!` gives their URLs. `static/` and `hermet::static_url!` are deprecated: they work as before in every 0.x version, and are removed in 1.0.0. Nothing has to change now. To move a site, see [`static/`, the older directory](#static-the-older-directory): it is a rename, and one difference to know before it. Only the files of `assets/` that the site names are published, where every file of `static/` was.
 
-`hermet deploy` no longer turns on a `workers.dev` address or preview URLs that are off, unless `cloudflare.rs` says so. Three kinds of site have a line to add:
+The first `hermet dev` after the upgrade recompiles dependencies without debug information. The render program now has its own build directory and [two optimized libraries](#development-workflow-with-or-without-wrangler). When we upgraded hermet.build from 0.15.0 on Linux with 4 cores, the first start took about a minute, including 4 to 7 seconds for that optimization. The next start took about 3 seconds. Files from the previous build remain in `target/` (about 2 GB in this test). `cargo clean` removes them and the next build compiles everything again.
 
-- A site that turned either off in the dashboard and expects the next deploy to turn it on: `.workers_dev(true)`, `.preview_urls(true)`.
-- A site with a domain or a route and `.workers_dev(true)` that wants preview URLs: `.preview_urls(true)` too. Before, `.workers_dev(true)` turned on both. On a Worker that exists they stay as they are.
-- A site that takes its last route off with `triggers::fetch_detached` and wants `workers.dev` in its place: `.workers_dev(true)`.
+**Upgrading from 0.15.0.** Check each deployed Worker in the Cloudflare dashboard, even if you skip 0.15.1. Earlier versions may have turned an address back on after you disabled it. **Updating the CLI does not close addresses that are already enabled.** If your site should answer only on its own domain, set `.workers_dev(false).preview_urls(false)` on the Worker in each mode of `cloudflare.rs`, deploy each mode and check that the result says `disabled` for both settings. See [GHSA-4x7q-9g56-p89q](https://github.com/toshi-kuji/hermet/security/advisories/GHSA-4x7q-9g56-p89q) for affected versions and configurations.
 
-`.workers_dev(false)` turns both off, as before.
+Starting with 0.15.1, `hermet deploy` keeps disabled addresses off on existing Workers unless `cloudflare.rs` explicitly enables them.
 
-The first `hermet dev` after the upgrade compiles the dependencies again, as after every upgrade, and without debug information; the render program goes into a folder of its own and has [two libraries optimized](#development-workflow-with-or-without-wrangler). For hermet.build (Linux, 4 cores) it took about a minute, 4 to 7 seconds of it for that optimization, and the next one about 3 seconds. What 0.15.0 compiled stays in `target/` until you remove it (2 GB there): `cargo clean` does, and the next build then compiles everything.
+- To enable an address you turned off in the dashboard, use `.workers_dev(true)` for `workers.dev` or `.preview_urls(true)` for preview URLs.
+- With a domain or route, `.workers_dev(true)` alone preserves the preview setting on an existing Worker and leaves previews off on a new Worker. Add `.preview_urls(true)` if you want them enabled.
+- If you remove the last route with `triggers::fetch_detached` and want to use `workers.dev`, add `.workers_dev(true)`.
+
+As before, `.workers_dev(false)` alone turns both off.
 
 **Upgrading from 0.14.4.** A site with [queues](#queues-background-jobs-and-retries) says once which type each queue carries, and the compiler checks what is sent and what the consumer reads against it. `hermet update` does not make this edit; until it is made, `hermet check --full` and `hermet build` stop and show the line to add for each queue. In `src/lib.rs`:
 
