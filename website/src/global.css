@@ -19,6 +19,7 @@
   --highlight-stroke: rgba(255, 152, 40, 0.55);
   --brand-accent: var(--accent);
   --action-primary: var(--accent);
+  --illustration-accent: var(--accent);
   --link-color: var(--accent-ink);
   --focus-ring: var(--accent-ink);
   --island-live: var(--accent-ink);
@@ -57,6 +58,10 @@
   --measure: 44em;
   --measure-panel: 46em;
   --fluid-display: clamp(44px, 9.2vw, 116px);
+  --fluid-hero: clamp(36px, 5.85vw, 70px);
+  --fluid-hero-ja: clamp(28px, 5.25vw, 64px);
+  --fluid-hero-ja-small: clamp(28px, 8vw, 40px);
+  --fluid-hero-lede: clamp(16px, 1.45vw, 19px);
   --fluid-display-close: clamp(48px, 9.4vw, 128px);
   --fluid-numeral: clamp(88px, 13vw, 176px);
   --fluid-section-display: clamp(32px, 4.6vw, 56px);
@@ -178,6 +183,12 @@ code { font-family: var(--font-mono); }
   background: var(--action-primary); color: var(--on-accent);
   font: var(--text-button);
   text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.hm-button--hero { height: var(--space-48); padding-inline: var(--space-24); font-size: 16px; }
+.hm-button--hero > span[aria-hidden] { font-size: 20px; margin-left: var(--space-8); }
+@media (max-width: 480px) {
+  .hm-button--hero { height: var(--control-default); padding-inline: var(--space-12); font-size: 14px; }
+  .hm-button--hero > span[aria-hidden] { margin-left: 0; }
 }
 .hm-button:hover { background: var(--accent-hover); }
 .hm-button:active { background: var(--accent-pressed); }
@@ -333,9 +344,15 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 /* IslandIllustration: shared HTML with three islands landing, again every --motion-sequence. Each island speeds up
    into its slot and stops there. The easing of a landing is on the island, not in the
    keyframes: Chromium does not read var() in a keyframe's animation-timing-function, and uses the default (ease) instead */
-.hm-island-illustration { min-width: 0; filter: var(--drawing); }
+/* Filter the desk and the entire shop together. Keep the real text outside the drawing. */
+.hm-island-illustration--bookstore { min-width: 0; position: relative; filter: var(--drawing); }
+.hm-island-illustration--bookstore > img { display: block; width: 100%; height: auto; }
+.hm-island-illustration__screen {
+  position: absolute; left: calc(100% * 121 / 560); top: calc(100% * 94 / 460);
+  width: calc(100% * 319 / 560); height: calc(100% * 200 / 460); overflow: hidden;
+}
 .hm-island-illustration__slot { fill: none; stroke: #535D6D; stroke-dasharray: 5 5; }
-.hm-island-illustration__fill { fill: var(--accent); }
+.hm-island-illustration__fill { fill: var(--illustration-accent); }
 .hm-island-illustration__ink { fill: var(--on-accent); opacity: .32; }
 .hm-island-illustration__island { transform-box: fill-box; animation: var(--motion-sequence) var(--ease-arrive) infinite; }
 .hm-island-illustration__island--first { animation-name: hm-island-land-first; }

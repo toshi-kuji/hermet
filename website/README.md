@@ -73,6 +73,10 @@ of 03 come from a site made with `hermet new`, with the mistake made and then fi
 shortened place is marked "…". The island demo is a reproduction (the landing page has no Server Island: it is generated at
 build time); the shop sample streams real ones.
 
+The landing page uses the desk from the sharing image and the bookstore from the book cover. The desk and its
+animated screen share one dark theme filter. Keep the captions outside that filter so they use the site's text
+colors in either theme. With reduced motion, all three islands appear on the screen immediately.
+
 ## The Beginner’s Book
 
 Edit the Markdown in `docs/beginners-book/en/` and `docs/beginners-book/ja/` at the repository root.
