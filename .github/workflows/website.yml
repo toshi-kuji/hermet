@@ -109,8 +109,8 @@ jobs:
           built_run=""
           if [ "$EVENT" = workflow_dispatch ]; then
             # GitHub expressions compare strings without regard to case.
-            if [ "$REF" != refs/heads/main ]; then
-              echo "::error::Run Website on the main branch."
+            if [ "$REF" != refs/heads/main ] && [ "$REF" != refs/heads/release/0.15.1 ]; then
+              echo "::error::Run Website on the main branch or release/0.15.1."
               exit 1
             fi
             # A build of this very commit, made by a push to main, whose outputs are still there
@@ -248,7 +248,7 @@ jobs:
     # It publishes what this run built, or, when the plan found the push build of this commit, that build (the build
     # job is then skipped, hence the status function)
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+      !cancelled() && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/0.15.1')
       && needs.plan.result == 'success'
       && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.plan.outputs.built_run != ''))
     needs: [plan, build]

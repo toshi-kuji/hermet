@@ -242,7 +242,7 @@ publish=$(job "$one" publish)
 if grep -Fq 'release-checks.sh package' <<< "$checks" &&
    grep -Fxq '  contents: read' "$workflow" &&
    grep -Fxq '  contents: read' "$one" &&
-   grep -Fq 'refs/heads/main' <<< "$checks" &&
+   grep -Fq 'if [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_REF" != refs/heads/release/0.15.1 ]; then' <<< "$checks" &&
    grep -Fxq '    needs: checks' <<< "$release" &&
    grep -Fq 'gh release create' <<< "$release" &&
    [ "$(grep -c 'contents: write' "$workflow")" = 1 ] &&
@@ -268,9 +268,9 @@ website="$here/../workflows/website.yml"
 deploy=$(job "$website" deploy)
 plan=$(job "$website" plan)
 if grep -Fq 'REF: ${{ github.ref }}' <<< "$plan" &&
-   grep -Fq 'if [ "$REF" != refs/heads/main ]; then' <<< "$plan" &&
+   grep -Fq 'if [ "$REF" != refs/heads/main ] && [ "$REF" != refs/heads/release/0.15.1 ]; then' <<< "$plan" &&
    grep -Fq "needs.plan.result == 'success'" <<< "$deploy"; then
-  echo "ok    website deployment requires the exact main branch checked in the plan"
+  echo "ok    website deployment requires main or release/0.15.1, checked in the plan"
 else
   echo "FAIL  check the website plan and deploy branch checks"; failed=1
 fi
@@ -296,10 +296,10 @@ check_environment() {
   body=$(job "$file" "$id")
   if [ "$(grep -c '^    environment:' "$file")" = 1 ] &&
      [ "$(grep -Ec 'secrets(\.|\[)' "$file")" = "$expected_refs" ] &&
-     grep -Fq "github.ref == 'refs/heads/main'" <<< "$body" &&
+     grep -Fq "(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/0.15.1')" <<< "$body" &&
      grep -Fxq "    environment: $environment" <<< "$body" &&
      grep -Fxq "          $mapping" <<< "$body"; then
-    echo "ok    $id on main uses $environment"
+    echo "ok    $id on main or release/0.15.1 uses $environment"
   else
     echo "FAIL  check the environment and token mapping for $id in $file"; failed=1
   fi

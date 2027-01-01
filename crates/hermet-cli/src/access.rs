@@ -17,6 +17,8 @@
 
 use std::collections::BTreeMap;
 
+use hermet_build::target::Addresses;
+
 use crate::{
     api::{Api, Body, Reply},
     json::Json,
@@ -45,7 +47,8 @@ pub(crate) fn described(reply: &Reply, permission: &str) -> String {
 /// What the token may do with the Worker, as far as a read tells.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Worker {
-    Exists,
+    /// With the setting that was read, or `None` when the answer did not have it in the expected form
+    Exists(Option<Addresses>),
     /// The account has no Worker of the name yet
     New,
     /// The read failed for a reason that is not the token's
@@ -56,7 +59,18 @@ pub(crate) enum Worker {
 pub(crate) fn worker(api: &Api, name: &str) -> Result<Worker, String> {
     let Ok(reply) = api.call("GET", &format!("/workers/scripts/{name}/subdomain"), &[], Body::None) else { return Ok(Worker::Unknown) };
     if reply.ok() {
-        return Ok(Worker::Exists);
+        let on = |key| match reply.result().and_then(|r| r.get(key)) {
+            Some(Json::Bool(on)) => Some(*on),
+            _ => None,
+        };
+        return Ok(Worker::Exists(
+            on("enabled")
+                .zip(on("previews_enabled"))
+                .map(|(workers_dev, preview_urls)| Addresses {
+                    workers_dev,
+                    preview_urls,
+                }),
+        ));
     }
     if reply.codes().contains(&NO_SUCH_WORKER) {
         return Ok(Worker::New);

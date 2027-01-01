@@ -1570,7 +1570,7 @@ mod tests {
         let metadata = after.upload_metadata("index.js", None);
         assert!(metadata.contains(r#""cache_options":{"cross_version_cache":true,"enabled":true}"#) && metadata.contains(r#"{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}"#) && metadata.contains(r#""exports":{"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
         assert_eq!(after.schedules_json().unwrap(), "[]");
-        assert_eq!(after.subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
+        assert_eq!(after.addresses(None).json(), r#"{"enabled":true,"previews_enabled":true}"#);
         assert_eq!(after.main(), Some("build/index.js"));
         // Build::prerender(): the build is static generation, which builds the Worker and runs the render program
         assert!(matches!(target::build_command(&after.table), Ok(target::Build::Prerender)));
