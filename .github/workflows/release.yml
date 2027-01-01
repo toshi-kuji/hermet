@@ -5,6 +5,9 @@ name: Release
 # release is made by running this workflow, not with `git push origin vX.Y.Z`. Merging the pull request that sets the
 # version does not release.
 #
+# This copy of the workflows also runs on release/0.15.1, and on no other branch: 0.15.1 is 0.15.0 with fixes, and main
+# has changes for 0.16.0. For that one release, both environments must allow the branch too (see .github/publishing.md).
+#
 # The version is the one in the crates (crates/hermet-cli/Cargo.toml), and the run reads it there: the version input
 # may be left empty. A version that is typed must be that one, or the run stops. `hermet new` writes a new site's
 # dependency on Hermet at the tag of the CLI's own version, and the README's install line names the same version: a
@@ -96,8 +99,8 @@ jobs:
       - name: The version of the release
         id: version
         run: |
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "Run this workflow on main (it ran on $GITHUB_REF)." >&2; exit 1
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_REF" != refs/heads/release/0.15.1 ]; then
+            echo "Run this workflow on main or release/0.15.1 (it ran on $GITHUB_REF)." >&2; exit 1
           fi
           # The one in crates/hermet-cli/Cargo.toml; a version that was typed must be that one
           version=$(bash .github/scripts/release-checks.sh version "$TYPED")
@@ -123,7 +126,7 @@ jobs:
 
   release:
     needs: checks
-    if: github.ref == 'refs/heads/main'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/0.15.1')
     environment: crates-io
     runs-on: ubuntu-latest
     timeout-minutes: 15

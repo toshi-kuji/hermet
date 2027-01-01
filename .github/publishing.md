@@ -34,6 +34,13 @@ The branch rule applies to any job using the environment from `main`. Review cha
 to workflows and the code they run before merging. The workflow's own branch checks
 do not set the GitHub rules.
 
+## The 0.15.1 release
+
+0.15.1 is released from the branch `release/0.15.1`, because `main` has changes for 0.16.0. The
+workflows on that branch allow it by name. Before the release, add a second **Branch** rule with the
+exact name `release/0.15.1` to both environments. Remove it from both when the release and the website
+are published.
+
 ## Cutover
 
 1. Check both branch rules and secret names in Settings. Let any old publication runs
