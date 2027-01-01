@@ -253,8 +253,175 @@ async function toSite(request, env) {
   return passed;
 }
 
+// While hermet dev watches the site's files (the binding WATCH), a new build takes the place of this workerd. Two things
+// are for that, and neither is there without WATCH:
+// - The open page shows the new build by itself. Each page a browser opens gets a script that opens a WebSocket to
+//   EVENTS, where this run says its name, and loads the page again when the name is not the one the page was made by.
+//   Not Server-Sent Events: a browser opens six HTTP/1.1 connections to a host at most, for all its windows together,
+//   and one that stays open takes its place from the site's own requests. WebSockets are not among the six. The page's Content-Security-Policy is given the hash of that script; nothing else of it changes
+// - The connections that stay open are closed when the hermet CLI says so (POST /__hermet_dev/closing with the run's
+//   token), before it tells workerd to stop: those of EVENTS, and the site's WebSockets. workerd waits for every
+//   connection when it stops, so one that no one ends would hold the next build back until workerd is killed. A request
+//   that is being answered is not touched: workerd finishes it
+const EVENTS = "/__hermet_dev/events";
+let closing = false;
+// A connection is looked after by the request that opened it, and workerd lets no other request end it: each one looks
+// whether it has to
+const CLOSING_LOOK_MS = 20;
+
+// The name of this run, and the script with it. A page listens only while it is visible, and one that becomes visible again
+// asks at once. When the connection ends (workerd is being replaced, or hermet dev has stopped) the script asks for the name
+// with fetch, less and less often, and opens the next WebSocket once there is an answer: a browser makes a page wait longer
+// and longer after WebSockets that could not be opened
+let reload;
+async function reloadScript() {
+  if (!reload) {
+    const run = crypto.randomUUID();
+    const script = `(()=>{const at="${EVENTS}",seen=(run)=>run==="${run}"||location.reload();let socket,timer,wait;const shown=()=>document.visibilityState==="visible";const again=()=>{timer=setTimeout(ask,wait);wait=Math.min(wait*1.5,2000)};const ask=()=>{if(shown())fetch(at,{cache:"no-store"}).then((r)=>r.status===200?r.text():Promise.reject()).then((run)=>{if(seen(run)===true)listen()},again)};const listen=()=>{clearTimeout(timer);if(socket){socket.onclose=null;socket.close();socket=null}if(!shown())return;socket=new WebSocket(location.origin.replace(/^http/,"ws")+at);socket.onmessage=(e)=>{wait=20;seen(e.data)};socket.onclose=again};const start=()=>{wait=20;listen()};document.addEventListener("visibilitychange",start);start()})()`;
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script)));
+    reload = { run, script, source: `'sha256-${btoa(String.fromCharCode(...hash))}'` };
+  }
+  return reload;
+}
+
+// A Content-Security-Policy that also allows the reload script and its connection. A list of policies (the header given
+// twice) is separated by commas, and each has to allow them
+function allowReload(header, source) {
+  return header.split(",").map((policy) => {
+    const directives = policy.split(";").map((d) => d.trim().split(/\s+/)).filter(([name]) => name);
+    const allow = (names, value, covered) => {
+      const at = names.map((name) => directives.find((d) => d[0].toLowerCase() === name)).find(Boolean);
+      // No directive for it: everything is allowed
+      if (!at || at.slice(1).some(covered)) return;
+      const sources = at.slice(1).filter((v) => v.toLowerCase() !== "'none'").concat(value);
+      if (at[0].toLowerCase() === "default-src") directives.push([names[0] === "script-src-elem" ? "script-src" : names[0], ...sources]);
+      else at.splice(1, at.length, ...sources);
+    };
+    // 'unsafe-inline' allows the script only while the list has no hash and no nonce
+    const inline = (v, _, all) => v.toLowerCase() === "'unsafe-inline'" && !all.some((other) => /^'(sha\d+|nonce)-/i.test(other));
+    allow(["script-src-elem", "script-src", "default-src"], source, inline);
+    allow(["connect-src", "default-src"], "'self'", (v) => v === "'self'" || v === "*");
+    return directives.map((d) => d.join(" ")).join("; ");
+  }).join(", ");
+}
+
+// Only a page the browser opens as a document (in a tab, by a link, a reload or a GET form). Not the answer to a form
+// sent with POST, which a reload would send again, and not HTML that a script asks for (a Server Island)
+const opensPage = (request) => request.method === "GET" && (request.headers.has("sec-fetch-dest") ? request.headers.get("sec-fetch-dest") === "document" : (request.headers.get("accept") ?? "").includes("text/html"));
+
+async function withReload(request, response) {
+  const html = /^text\/html\b/i.test(response.headers.get("content-type") ?? "");
+  if (!html || !response.body || !opensPage(request) || response.headers.has("content-disposition")) return response;
+  const { script, source } = await reloadScript();
+  const page = new Response(response.body, response);
+  // These are of the page without the script
+  for (const name of ["content-length", "etag", "last-modified"]) page.headers.delete(name);
+  const policy = page.headers.get("content-security-policy");
+  if (policy) page.headers.set("content-security-policy", allowReload(policy, source));
+  return new HTMLRewriter().onDocument({ end(end) { end.append(`<script>${script}</script>`, { html: true }); } }).transform(page);
+}
+
+// EVENTS: the name of this run, to a WebSocket (once the run is ready: a page that loads again before would get one that
+// says so) or to a plain request
+async function events(request) {
+  const { run } = await reloadScript();
+  const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+    // 204, not 503: a browser writes an answer with an error status into the console
+    return ready && !closing ? new Response(run, { headers }) : new Response(null, { status: 204 });
+  }
+  const [browser, here] = Object.values(new WebSocketPair());
+  here.accept();
+  let said = false;
+  const look = () => {
+    if (closing) {
+      clearInterval(timer);
+      here.close(1012, SERVES_NEW);
+    } else if (ready && !said) {
+      said = true;
+      here.send(run);
+    }
+  };
+  const timer = setInterval(look, CLOSING_LOOK_MS);
+  here.addEventListener("close", () => { clearInterval(timer); try { here.close(); } catch {} });
+  here.addEventListener("error", () => clearInterval(timer));
+  look();
+  return new Response(null, { status: 101, webSocket: browser });
+}
+
+// What a WebSocket closed for a new build is told. 1012 is the code for a service that restarts
+const SERVES_NEW = "hermet dev serves a new build";
+
+// The site's answer to a WebSocket handshake, with the messages passed on here, so that the connection can be closed
+function passedOn(response) {
+  const [browser, here] = Object.values(new WebSocketPair());
+  const site = response.webSocket;
+  let timer;
+  const close = (socket, code, reason) => {
+    try {
+      // 1005 and 1006 are what a socket says when there was no code; they are never sent
+      if (code === 1005) socket.close();
+      else socket.close(code === 1006 ? 1011 : code, reason);
+    } catch {}
+  };
+  const pass = (from, to) => {
+    from.addEventListener("message", (e) => { try { to.send(e.data); } catch {} });
+    from.addEventListener("close", (e) => { clearInterval(timer); close(to, e.code, e.reason); close(from, e.code, e.reason); });
+    from.addEventListener("error", () => { clearInterval(timer); close(to, 1011); });
+  };
+  pass(site, here);
+  pass(here, site);
+  site.accept();
+  here.accept();
+  timer = setInterval(() => {
+    if (!closing) return;
+    clearInterval(timer);
+    close(here, 1012, SERVES_NEW);
+    close(site, 1012, SERVES_NEW);
+  }, CLOSING_LOOK_MS);
+  return new Response(null, { status: 101, webSocket: browser, headers: response.headers });
+}
+
+export default {
+  async fetch(request, env) {
+    if (!env.WATCH) return answer(request, env);
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/__hermet_dev/closing" && request.headers.get("x-hermet-dev-token") === env.TOKEN) {
+      closing = true;
+      return new Response("ok\n");
+    }
+    if (request.method === "GET" && url.pathname === EVENTS && hostAllowed(url.hostname, env)) return events(request);
+    const response = await answer(request, env);
+    return response.webSocket ? passedOn(response) : withReload(request, response);
+  },
+};
+
+async function answer(request, env) {
+  const url = new URL(request.url);
+  if (request.method === "POST" && url.pathname === "/__hermet_dev/ready" && request.headers.get("x-hermet-dev-token") === env.TOKEN) {
+    accessApps = await (await env.SITE_ACCESS.fetch("http://site/")).json();
+    ready = true;
+    redirects ??= parseRedirects(env.REDIRECTS);
+    return Response.json({ redirects: { rules: redirects.count, invalid: redirects.invalid }, headers: { invalid: unusableHeaders(env) }, access: accessApps });
+  }
+  // After the ready call (which carries the run's token and comes through the admin door, not by a host name) and
+  // before anything of the site or its files is reached
+  if (!hostAllowed(url.hostname, env)) {
+    return new Response(`hermet dev answers requests for localhost, 127.0.0.1 and [::1] only, and this one is for ${url.hostname}.\nTo open the local site under that name, start it with: hermet dev --allow-host ${url.hostname}\n`, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+  if (!ready) {
+    return new Response("hermet dev is starting (the local database is being set up). Try again in a moment.\n", { status: 503, headers: { "retry-after": "1", "cache-control": "no-store" } });
+  }
+  const base = env.BASE_PATH ?? "";
+  if (base && url.pathname === base) return new Response(null, { status: 307, headers: { location: `${base}/${url.search}` } });
+  if (base && !url.pathname.startsWith(`${base}/`)) {
+    return new Response(`This site is under ${base}/ (base_path in cloudflare.rs), and ${url.pathname} is not. In production the site at the root of the host answers it.\nOpen ${url.origin}${base}/\n`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+  return publicFile(request, env, url, async () => env.SITE.fetch(await toSite(request, env)));
+}
+
 // What Static Assets answers for a URL: _redirects, then the file, and what `missing` gives for a URL with neither
-async function answer(request, env, url, missing) {
+async function publicFile(request, env, url, missing) {
   redirects ??= parseRedirects(env.REDIRECTS);
   const base = env.BASE_PATH ?? "";
   let pathname = url.pathname;
@@ -295,31 +462,5 @@ async function answer(request, env, url, missing) {
 // The binding of the public files (bindings::assets()): the site's Worker asks by the public URL, with the base path. What
 // has no file is a 404, and does not go back to the Worker.
 export const Assets = {
-  fetch: (request, env) => answer(request, env, new URL(request.url), async () => new Response(null, { status: 404 })),
-};
-
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    if (request.method === "POST" && url.pathname === "/__hermet_dev/ready" && request.headers.get("x-hermet-dev-token") === env.TOKEN) {
-      accessApps = await (await env.SITE_ACCESS.fetch("http://site/")).json();
-      ready = true;
-      redirects ??= parseRedirects(env.REDIRECTS);
-      return Response.json({ redirects: { rules: redirects.count, invalid: redirects.invalid }, headers: { invalid: unusableHeaders(env) }, access: accessApps });
-    }
-    // After the ready call (which carries the run's token and comes through the admin door, not by a host name) and
-    // before anything of the site or its files is reached
-    if (!hostAllowed(url.hostname, env)) {
-      return new Response(`hermet dev answers requests for localhost, 127.0.0.1 and [::1] only, and this one is for ${url.hostname}.\nTo open the local site under that name, start it with: hermet dev --allow-host ${url.hostname}\n`, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-    }
-    if (!ready) {
-      return new Response("hermet dev is starting (the local database is being set up). Try again in a moment.\n", { status: 503, headers: { "retry-after": "1", "cache-control": "no-store" } });
-    }
-    const base = env.BASE_PATH ?? "";
-    if (base && url.pathname === base) return new Response(null, { status: 307, headers: { location: `${base}/${url.search}` } });
-    if (base && !url.pathname.startsWith(`${base}/`)) {
-      return new Response(`This site is under ${base}/ (base_path in cloudflare.rs), and ${url.pathname} is not. In production the site at the root of the host answers it.\nOpen ${url.origin}${base}/\n`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-    }
-    return answer(request, env, url, async () => env.SITE.fetch(await toSite(request, env)));
-  },
+  fetch: (request, env) => publicFile(request, env, new URL(request.url), async () => new Response(null, { status: 404 })),
 };

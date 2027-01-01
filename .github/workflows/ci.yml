@@ -738,6 +738,12 @@ jobs:
           hermet build
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8807 / default sh -c 'node tests/local.mjs && node tests/browser.mjs http://127.0.0.1:8807'
+      # The open page while hermet dev builds a change (Issue #747): it loads again by itself, once, when the new build is
+      # served; its WebSocket does not hold the exchange up, and a form being sent then is answered; a build that fails,
+      # and one whose files changed again meanwhile, load nothing
+      - name: Rooms - hermet dev, the open page loads again after a change, in Chromium (tests/watch.mjs)
+        working-directory: examples/rooms
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/watch.mjs
       # The logout form of the test site examples/websocket-checks, in Chromium (tests/logout.mjs): a logout that
       # could not be confirmed leaves the browser on the site's page that says so, with the cookie kept, and the
       # button on that page sends the logout again. With a marker that cannot be written, and with an ID the session

@@ -1,7 +1,8 @@
 //! `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--access-email <address>] [--dir <site folder>]` (2026-11-29).
 //!
 //! While it runs, a change in the site folder is built and, when the build passes, served in place of the version from
-//! before (`run`'s loop, `snapshot`, `launch`); `--no-watch` and `--no-build` turn that off.
+//! before (`run`'s loop, `snapshot`, `launch`), and the page open in the browser loads again (`front.js`); `--no-watch`
+//! and `--no-build` turn that off.
 //!
 //! Runs a site on this machine with `workerd` alone: no Node.js, no Wrangler, nothing sent to Cloudflare.
 //!
@@ -42,8 +43,7 @@
 //! Not in this version (the command stops and says so, before anything is built): public-file
 //! options beyond the folder (`html_handling`, `not_found_handling`). A `.dev.vars` name that is
 //! also a D1, KV or R2 binding stops it there too. Cron triggers are not fired on their schedule: `hermet dev cron`
-//! runs the scheduled job once, through an entrypoint of `entry.js` that only the admin door is bound to. Pages are not rebuilt when a file
-//! changes: stop, and start again.
+//! runs the scheduled job once, through an entrypoint of `entry.js` that only the admin door is bound to.
 
 use std::{
     collections::BTreeMap,
@@ -268,6 +268,9 @@ pub(crate) struct Plan {
     /// The person the stand-in for Cloudflare Access signs for (`--access-email`); `None`: there is no stand-in, and no one
     /// is let in
     pub(crate) access_email: Option<String>,
+    /// Whether a change of the site's files is built and takes this workerd's place (`front.js`: the open page loads
+    /// again by itself, and the connections that stay open are closed)
+    pub(crate) watch: bool,
     /// The mode's cron triggers (`hermet dev cron` runs the scheduled job for one of them)
     pub(crate) crons: Vec<String>,
     /// The bindings that send to a queue: the binding's name and the queue's
@@ -558,6 +561,9 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
             "    (name = \"BASE_PATH\", text = {}),\n",
             q(&plan.base_path)
         ));
+    }
+    if plan.watch {
+        front_bindings.push_str("    (name = \"WATCH\", text = \"on\"),\n");
     }
     let hosts = format!(
         "[{}]",
@@ -1532,7 +1538,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         watch,
     } = options(args, "dev")?;
     site.port = port.unwrap_or(8787);
-    let watching = !(site.no_build || no_watch);
+    site.watch = !(site.no_build || no_watch);
+    let watching = site.watch;
     // A --watch path that is not there is a mistake in the command, said before anything is built
     if let Some(missing) = watch.iter().find(|path| !path.exists()) {
         return Err(format!(
@@ -1552,7 +1559,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         BTreeMap::new()
     };
     let mut live: Option<Live> = None;
-    let first = launch(&site, fresh, &mut live)?;
+    let first = launch(&site, fresh, &mut live, || false)?;
     if first == Launched::No {
         return Ok(ExitCode::from(1));
     }
@@ -1582,6 +1589,9 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     // during a build is built next; a build that writes into what is watched would go on like that for ever, so after
     // three such builds what changed is taken as seen. Nothing a visitor would see is lost: the output was the same
     let mut same_again = 0;
+    let mut look_again = LOOK_EVERY;
+    // Builds in a row that passed and were not served, because files had changed again meanwhile
+    let mut passed_over = 0;
     loop {
         if let Some(running) = live.as_mut() {
             if let Some(status) = running
@@ -1598,15 +1608,19 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(look_again);
+        let looked = Instant::now();
         let mut now = snapshot(&roots);
-        if now == seen {
+        // In a folder with very many files a look takes longer: then there are fewer, so that looking stays a small part
+        look_again = LOOK_EVERY.max(looked.elapsed() * 10);
+        // (after a build that was not served there is always one more: what had changed can be back as it was by now)
+        if now == seen && passed_over == 0 {
             continue;
         }
         // Wait until an editor or a checkout has finished writing: two looks in a row that agree
         // (told to stop meanwhile: files that keep changing must not hold that back)
         while !stopping() {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(SETTLED_AFTER);
             let again = snapshot(&roots);
             if again == now {
                 break;
@@ -1618,22 +1632,37 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         let changed = changed_between(&seen, &now);
         println!();
-        println!(
-            "Changed: {}{}. Building",
-            changed
-                .iter()
-                .take(5)
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-            if changed.len() > 5 {
-                format!(" and {} more", changed.len() - 5)
-            } else {
-                String::new()
-            }
-        );
+        if changed.is_empty() {
+            println!(
+                "Building again: the files are as they were for the build that was not served"
+            );
+        } else {
+            println!(
+                "Changed: {}{}. Building",
+                changed
+                    .iter()
+                    .take(5)
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if changed.len() > 5 {
+                    format!(" and {} more", changed.len() - 5)
+                } else {
+                    String::new()
+                }
+            );
+        }
         seen = now;
-        let outcome = match launch(&site, false, &mut live) {
+        // A build that passes while files have changed again is of files that are no longer there: the next one has them,
+        // and the open page would load twice. At most two in a row are passed over, so that files that keep changing
+        // (or a build that writes into what is watched) do not keep every new build from being served
+        let changed_again = || {
+            let after = snapshot(&roots);
+            let mut before = seen.clone();
+            lock_written_by_build(&mut before, &after, &build_lock(&site.dir));
+            passed_over < PASSED_OVER_AT_MOST && after != before
+        };
+        let outcome = match launch(&site, false, &mut live, changed_again) {
             Ok(outcome) => outcome,
             Err(why) => {
                 println!("Failed: {why}");
@@ -1642,6 +1671,14 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         };
         if stopping() {
             continue;
+        }
+        if outcome == Launched::PassedOver {
+            passed_over += 1;
+            println!(
+                "Built, and files changed again meanwhile: not served. The next build has them"
+            );
+        } else {
+            passed_over = 0;
         }
         if outcome == Launched::No {
             println!(
@@ -1739,6 +1776,7 @@ fn options(args: &[String], command: &str) -> Result<Asked, String> {
             no_build,
             hosts,
             access_email,
+            watch: false,
         },
         port,
         fresh,
@@ -1772,6 +1810,8 @@ struct Site {
     hosts: Vec<String>,
     /// `--access-email`: the person the stand-in for Cloudflare Access signs for
     access_email: Option<String>,
+    /// Changes are built and served while it runs (`hermet dev` without `--no-watch` and `--no-build`)
+    watch: bool,
 }
 
 /// The address given to `--access-email`: one address, as Cloudflare Access gives it to the site.
@@ -1855,10 +1895,21 @@ struct Live {
     base_path: String,
     #[allow(dead_code)]
     admin_file: AdminFile,
+    /// The way to the one that runs, to say that another takes its place
+    admin: Admin,
     record: (crate::record::Record, crate::record::Facts),
     /// Local variables and migration files, which are outside the build record.
     signature: u64,
 }
+
+/// How often the watched files are looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// How long the files have to stay as they are before a change is built.
+const SETTLED_AFTER: Duration = Duration::from_millis(50);
+
+/// How many builds in a row are not served because files changed again while they ran.
+const PASSED_OVER_AT_MOST: u32 = 2;
 
 /// How long a stopping workerd is given after SIGTERM before SIGKILL.
 const STOP_WAIT: Duration = Duration::from_secs(5);
@@ -2079,14 +2130,23 @@ enum Launched {
     New,
     /// The build is the one already served: nothing was restarted
     Same,
+    /// The build passed, and it was not served: files changed again while it ran
+    PassedOver,
     /// It stopped, with its reason printed
     No,
 }
 
 /// One build and start: what `hermet dev` does once at start, and again for each change while watching. A version in `live` is served until the new build has passed; it is stopped
-/// just before the new one starts, and `live` is the new one when this returns `Launched::New`.
-fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched, String> {
+/// just before the new one starts, and `live` is the new one when this returns `Launched::New`. `changed_again` is asked
+/// before that, once the build has passed: whether a later build is to be served in this one's place.
+fn launch(
+    site: &Site,
+    fresh: bool,
+    live: &mut Option<Live>,
+    changed_again: impl Fn() -> bool,
+) -> Result<Launched, String> {
     let (env, dir, port, no_build) = (&site.env, &site.dir, site.port, site.no_build);
+    let workerd = workerd::Checked::begin();
     // Local secret values are read first: a line that cannot be read stops before anything is built
     let vars_file = dir.join(VARS_FILE);
     let local = match fs::read_to_string(&vars_file) {
@@ -2107,6 +2167,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         env.as_deref(),
         no_build,
         live.as_ref().map(|run| &run.record),
+        &workerd,
         |me, mode| unsupported(me, mode, &local_names),
     )?
     else {
@@ -2145,6 +2206,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         println!("Built: the same as what is served now (nothing a visitor or the Worker sees changed). It keeps running");
         return Ok(Launched::Same);
     }
+    if live.is_some() && changed_again() {
+        return Ok(Launched::PassedOver);
+    }
 
     // Bindings: vars from cloudflare.rs, then .dev.vars (a name in both takes the local value)
     let mut text: Vec<(String, String)> = Vec::new();
@@ -2173,7 +2237,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     let (queues, consumers) = (me.queue_producers(), me.queue_consumer_settings());
     let (classes, objects) = (me.durable_object_classes(), me.durable_object_bindings());
 
-    let bin = match workerd::binary() {
+    let bin = match workerd.binary() {
         Ok(bin) => bin,
         Err(why) => {
             println!("Failed: {why}. {STOPPED}");
@@ -2234,6 +2298,12 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     // A new build takes the place of the version served until now: that one is stopped first (same port, same storage)
     let replacing = live.is_some();
     if let Some(old) = live.take() {
+        // Its open pages and WebSockets first (front.js): workerd waits for every connection when it stops, so one that
+        // no one ends would take all of STOP_WAIT. A request being answered has that time to finish. Without an answer
+        // here it is stopped all the same
+        let _ = old
+            .admin
+            .post_within("/closing", String::new(), Duration::from_secs(1));
         old.stop();
     }
     // The port must be free now: a server already on it would answer in this one's place
@@ -2377,6 +2447,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         redirects: redirects_text.clone().unwrap_or_default(),
         hosts: site.hosts.clone(),
         access_email: site.access_email.clone(),
+        watch: site.watch,
         crons: crons.clone(),
         queues: queues.clone(),
         consumers: consumers.clone(),
@@ -2637,6 +2708,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         port,
         base_path: me.base_path.clone(),
         admin_file,
+        admin,
         record,
         signature,
     });
@@ -3035,6 +3107,7 @@ mod tests {
             base_path: String::new(),
             redirects: "/old /new 301\n".to_string(),
             access_email: None,
+            watch: false,
             hosts: vec!["dev.example.test".to_string()],
             crons: vec!["0 0 1 1 *".to_string()],
             queues: vec![("JOBS".to_string(), "my-\"jobs".to_string())],

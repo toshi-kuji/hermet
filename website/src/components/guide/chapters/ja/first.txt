@@ -103,8 +103,8 @@ Change the first line to `<h1>Hello from {name}!</h1>`, and save the file.
 If you deployed the site: run `hermet deploy` again, then open the same URL again.
 サイトをデプロイした場合: もう一度`hermet deploy`を実行し、同じURLを開き直します。
 
-If you run the site locally: when you save a file, `hermet dev` prints the files that changed and builds again. When the build finishes and the new version takes over, reload the page in your browser. (During the switch, which takes about a second, you may get a 503.) If the build fails, the error is printed and the previous version keeps running. To turn off watching for changes, add `--no-watch`.
-サイトをローカルで動かしている場合: ファイルを保存すると、`hermet dev`が、変わったファイルを表示してビルドし直します。ビルドが終わって新しいバージョンに切り替わったら、ブラウザでページを再読み込みします（切り替わりには約1秒かかり、その間は503が返ることがあります）。ビルドに失敗したときは、エラーが表示され、前のバージョンが動き続けます。変更の監視を止めるには、`--no-watch`を付けます。
+If you run the site locally: when you save a file, `hermet dev` prints the files that changed and builds again. When the build finishes and the new version takes over, the page in your browser loads again by itself. (During the switch, which is short, a request may fail or get a 503.) If the build fails, the error is printed and the previous version keeps running. To turn off watching for changes, add `--no-watch`.
+サイトをローカルで動かしている場合: ファイルを保存すると、`hermet dev`が、変わったファイルを表示してビルドし直します。ビルドが終わって新しいバージョンに切り替わると、ブラウザで開いているページが自動で再読み込みされます（切り替わる短い間は、リクエストが失敗したり、503が返ったりすることがあります）。ビルドに失敗したときは、エラーが表示され、前のバージョンが動き続けます。変更の監視を止めるには、`--no-watch`を付けます。
 
 If the page shows "Hello from Hermet!", it works. This file has only the content of the page. The document around it (`<head>`, `<body>`) is the shared layout, `src/components/layout.html`, which every page goes into. In the layout, `{hermet:head}` is where Hermet puts the tags that load CSS and JavaScript (JS), among other things. It is there once, inside `<head>`.
 ページに「{en:Hello from Hermet!}」と表示されれば成功です。このファイルにあるのは、ページの内容だけです。それを囲む文書（`<head>`、`<body>`）は共通のレイアウトの`src/components/layout.html`で、すべてのページがこの中に入ります。レイアウトの`{hermet:head}`は、CSSやJavaScript（JS）を読み込むタグなどを、Hermetが入れる場所です。`<head>`の中に1つだけ書きます。

@@ -34,6 +34,9 @@ pub mod json;
 pub mod prerender;
 pub mod service_worker;
 pub mod target;
+/// The TOML reader, for the CLI: the same one everywhere a `Cargo.toml` is read.
+#[doc(hidden)]
+pub use toml;
 
 pub use diag::{Diagnostic, Severity};
 /// The environment variable a build script takes the mode from (`HERMET_MODE`). The CLI sets it for the builds it starts.
@@ -1479,6 +1482,61 @@ pub fn tool_backtrace_off() -> Option<(&'static str, &'static str)> {
 
 fn backtrace_off_unless_set(set: Option<&std::ffi::OsStr>) -> Option<(&'static str, &'static str)> {
     set.is_none().then_some((LIB_BACKTRACE_ENV, "0"))
+}
+
+/// The environment variable Cargo reads in place of `debug` in the manifest's `[profile.dev]`.
+pub const DEV_DEBUG_ENV: &str = "CARGO_PROFILE_DEV_DEBUG";
+
+/// Cargo's home (`CARGO_HOME`, or `.cargo` in the home folder): where its configuration for every project is.
+pub fn cargo_home() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    set("CARGO_HOME").map(PathBuf::from).or_else(|| {
+        set(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(|home| PathBuf::from(home).join(".cargo"))
+    })
+}
+
+/// What `hermet dev` starts Cargo with so that a build for development has no debug information:
+/// `(CARGO_PROFILE_DEV_DEBUG, "0")`. Writing it, and for the Wasm taking it out again, was a good part of the time from a
+/// saved file to the finished build (Issue #686), and a browser or `workerd` shows none of it. The file and line of a
+/// panic's message do not come from it; the lines of a backtrace of the render program do.
+///
+/// `None` when the site says itself what it wants, which is then left as it is: the variable is set, or `debug` is in
+/// `[profile.dev]` of a `Cargo.toml` (the site's or one above it: Cargo reads the workspace's) or of Cargo's configuration.
+/// A file that cannot be read as TOML, and a configuration that includes others, count as saying it: the variable would
+/// take their place unseen.
+pub fn development_debug_off(root: &Path) -> Option<(&'static str, &'static str)> {
+    (std::env::var_os(DEV_DEBUG_ENV).is_none() && !names_dev_debug(root, cargo_home().as_deref()))
+        .then_some((DEV_DEBUG_ENV, "0"))
+}
+
+fn names_dev_debug(root: &Path, cargo_home: Option<&Path>) -> bool {
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let configs = |dir: PathBuf| [dir.join("config.toml"), dir.join("config")];
+    let files = root
+        .ancestors()
+        .flat_map(|dir| {
+            let [a, b] = configs(dir.join(".cargo"));
+            [dir.join("Cargo.toml"), a, b]
+        })
+        .chain(
+            cargo_home
+                .map(|d| configs(d.to_path_buf()))
+                .into_iter()
+                .flatten(),
+        );
+    files
+        .into_iter()
+        .any(|file| match fs::read_to_string(&file) {
+            Ok(text) => text.parse::<toml::Table>().map_or(true, |t| {
+                let named = t
+                    .get("profile")
+                    .and_then(|p| p.get("dev"))
+                    .is_some_and(|dev| dev.get("debug").is_some());
+                named || (t.contains_key("include") && !file.ends_with("Cargo.toml"))
+            }),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound && !file.is_dir(),
+        })
 }
 
 /// Which of `static/` and `public/` are in the site folder now, as the value of [`FOLDERS_ENV`]: the names that are
@@ -3498,6 +3556,50 @@ pub(crate) mod tests {
                 "{set:?}"
             );
         }
+    }
+
+    /// A build for development has no debug information, unless a file that Cargo reads says what the site wants
+    #[test]
+    fn a_debug_setting_of_the_site_is_left_as_it_is() {
+        let top = std::env::temp_dir().join(format!("hermet-dev-debug-{}", std::process::id()));
+        let (site, home) = (top.join("work/site"), top.join("home"));
+        std::fs::create_dir_all(&site).unwrap();
+        let named = || super::names_dev_debug(&site, Some(&home));
+        std::fs::write(
+            site.join("Cargo.toml"),
+            "[profile.release]\ndebug = true\n[profile.dev]\nopt-level = 1\n",
+        )
+        .unwrap();
+        assert!(!named());
+        for (file, text, expected) in [
+            ("work/site/Cargo.toml", "[profile.dev]\ndebug = 1\n", true),
+            ("work/site/Cargo.toml", "profile.dev.debug = false\n", true),
+            ("work/site/Cargo.toml", "not TOML", true),
+            // The workspace the site is a member of
+            ("work/Cargo.toml", "[profile.dev]\ndebug = true\n", true),
+            ("work/Cargo.toml", "[workspace]\n", false),
+            (
+                "work/site/.cargo/config.toml",
+                "[profile.dev]\ndebug = 2\n",
+                true,
+            ),
+            (".cargo/config", "[profile.dev]\ndebug = 2\n", true),
+            (".cargo/config.toml", "include = [\"x.toml\"]\n", true),
+            ("home/config.toml", "[profile.dev]\ndebug = 2\n", true),
+            ("home/config.toml", "[net]\noffline = false\n", false),
+        ] {
+            let path = top.join(file);
+            let before = std::fs::read(&path).ok();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(named(), expected, "{file}: {text}");
+            match before {
+                Some(before) => std::fs::write(&path, before).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            assert!(!named());
+        }
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     /// A test site's configuration: mode default of a cloudflare.rs with a Worker name and a compatibility date, evaluated
