@@ -2803,7 +2803,10 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     };
     let name = worker_name(&me)?;
-    let Some((api, value)) = prepare_and_connect(auth, &me, &words, || secret_value().map(Some))?
+    let options = d1::target_options(&words.flag, None, &dir);
+    let again = format!("hermet secret put {key}{options}");
+    let Some((api, value)) =
+        prepare_and_connect(auth, &me, &words, || secret_value(&again).map(Some))?
     else {
         return Ok(ExitCode::from(1));
     };
@@ -2822,7 +2825,6 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         println!("Set secret {key} on {name} ({})", words.target);
         return Ok(ExitCode::SUCCESS);
     }
-    let options = d1::target_options(&words.flag, None, &dir);
     // The Worker does not exist yet (10007). A Secret can only be set once the Worker exists, so ask for a deploy first
     if reply.codes().contains(&10007) {
         println!("Failed: the Worker {name} does not exist yet. Nothing was written");
@@ -2837,7 +2839,7 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
             &reply.codes(),
             &format!("the Worker {name}"),
             "deploy",
-            &format!("hermet secret put {key}{options}"),
+            &again,
         ) {
             println!("  {line}");
         }
@@ -2845,8 +2847,9 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::from(1))
 }
 
-/// The value of a secret, from standard input. One newline at its end is not part of it.
-pub(crate) fn secret_value() -> Result<String, String> {
+/// The value of a secret, from standard input. One newline at its end is not part of it. `again`: the command as it was
+/// given, for the message that says how to pass a value. Without its options, it could put the secret in production.
+pub(crate) fn secret_value(again: &str) -> Result<String, String> {
     let mut value = String::new();
     std::io::stdin()
         .read_to_string(&mut value)
@@ -2858,7 +2861,7 @@ pub(crate) fn secret_value() -> Result<String, String> {
         }
     }
     if value.is_empty() {
-        return Err("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | hermet secret put KEY)".to_string());
+        return Err(format!("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | {again})"));
     }
     Ok(value)
 }

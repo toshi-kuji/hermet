@@ -743,8 +743,9 @@ pub(crate) fn put_secret(
     if me.sent_bindings().iter().any(|(own, _)| own == key) {
         return Err(format!("{key} is the name of a binding or variable that {} gives Previews, and hermet preview would put that in the secret's place. Give the secret another name", hermet_build::CONFIG_RS));
     }
+    let again = put_command(key, name, dir);
     let Some((api, value)) = deploy::prepare_and_connect(auth, &me, &words, || {
-        let value = deploy::secret_value()?;
+        let value = deploy::secret_value(&again)?;
         // The Previews Base takes a larger one, and then no Preview that is made with it can be deployed
         if value.len() > codes::KB5_HIGH {
             return Err(format!("the value has {} bytes, and Cloudflare takes up to 5 KB ({} bytes) for a secret. {NOTHING_SET}", value.len(), codes::KB5_HIGH));
@@ -777,9 +778,10 @@ pub(crate) fn put_secret(
                     "  the names: hermet preview list{}",
                     d1::target_options("", None, dir)
                 );
+                // Not the command without a name: it would give the secret to every Preview made later
                 println!(
-                    "  for the Previews made from now on: {}",
-                    put_command(key, None, dir)
+                    "  to make it: hermet preview{}",
+                    d1::target_options(&format!(" --name {}", d1::shell_word(&shown)), None, dir)
                 );
                 return Ok(ExitCode::from(1));
             };
@@ -843,7 +845,6 @@ pub(crate) fn put_secret(
     if !reply.ok() {
         println!("Failed: setting the secret ({})", reply.describe_codes());
         println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
-        let again = put_command(key, name, dir);
         for line in codes::secret(&reply.codes(), &of, "run hermet preview", &again) {
             println!("  {line}");
         }
@@ -892,7 +893,8 @@ fn taken(before: &[(String, Json)], key: &str) -> Option<String> {
         })
 }
 
-/// What the answer to a secret that was set does not show: the secret, or a binding that was there before.
+/// What the answer to a secret that was set does not show: the secret, or a binding that was there before, as
+/// what it was (its type).
 fn not_there(
     before: &[(String, Json)],
     key: &str,
@@ -902,15 +904,19 @@ fn not_there(
     let set = after
         .iter()
         .any(|(name, binding)| name == key && is_secret(binding));
+    let stays = |(name, binding): &(String, Json)| {
+        after
+            .iter()
+            .any(|(after, now)| after == name && now.get("type") == binding.get("type"))
+    };
     (!set)
         .then(|| key.to_string())
         .into_iter()
         .chain(
             before
                 .iter()
-                .map(|(name, _)| name)
-                .filter(|name| *name != key && !after.iter().any(|(after, _)| after == *name))
-                .cloned(),
+                .filter(|binding| binding.0 != key && !stays(binding))
+                .map(|(name, _)| name.clone()),
         )
         .collect()
 }
@@ -1584,6 +1590,37 @@ mod tests {
             let plan = planned(&site, &site, &answers).0.ok().unwrap();
             assert_eq!(plan.production_secrets, names);
         }
+    }
+
+    /// A secret was set when the answer shows it, and everything that was there before as what it was.
+    #[test]
+    fn a_secret_that_was_set_changes_nothing_else() {
+        let env = |text: &str| bindings(&Json::parse(&format!(r#"{{"env":{text}}}"#)).unwrap());
+        const KEY: &str = r#""HERMET_SESSION_KEY_1":{"type":"secret_text"}"#;
+        const DB: &str = r#""DB":{"type":"d1","id":"x"}"#;
+        const TOKEN: &str = r#""TOKEN":{"type":"secret_text"}"#;
+        let before = env(&format!("{{{KEY},{DB}}}")).unwrap();
+        let lost = |after: &str| not_there(&before, "TOKEN", env(after).as_deref());
+        assert!(lost(&format!("{{{DB},{KEY},{TOKEN}}}")).is_empty());
+        assert_eq!(lost(&format!("{{{KEY},{TOKEN}}}")), ["DB"]);
+        // The same name, and something else
+        let key = r#""HERMET_SESSION_KEY_1":{"type":"plain_text","text":"x"}"#;
+        assert_eq!(
+            lost(&format!("{{{key},{DB},{TOKEN}}}")),
+            ["HERMET_SESSION_KEY_1"]
+        );
+        let token = r#""TOKEN":{"type":"plain_text","text":"x"}"#;
+        assert_eq!(lost(&format!("{{{KEY},{DB},{token}}}")), ["TOKEN"]);
+        // An answer that cannot be read shows nothing
+        for after in [
+            "null",
+            r#"{"HERMET_SESSION_KEY_1":{},"DB":{"type":"d1"},"TOKEN":{"type":"secret_text"}}"#,
+        ] {
+            assert_eq!(lost(after), ["TOKEN", "HERMET_SESSION_KEY_1", "DB"]);
+        }
+        // A secret that was there is replaced
+        let again = env(&format!("{{{TOKEN}}}")).unwrap();
+        assert!(not_there(&again, "TOKEN", Some(&again)).is_empty());
     }
 
     /// What an upload says about secrets and about bindings that are gone. A key of the Previews Base is never taken over.

@@ -632,12 +632,33 @@ fn a_secret_of_previews_is_set_where_it_is_said() {
         assert!(!ok && out.contains(said) && log.is_empty(), "{said}: {out}");
     }
 
+    // Without a value, the example is the command that was given: without its options it would be for production
+    for options in [
+        "--preview",
+        "--preview --name fix/Login",
+        "--mode local",
+        "",
+    ] {
+        let args: Vec<&str> = ["TOKEN"]
+            .into_iter()
+            .chain(options.split_whitespace())
+            .collect();
+        let (ok, out, log) = put_value(&args, "");
+        let command = args.join(" ");
+        assert!(
+            !ok && out.contains(&format!("| hermet secret put {command}{here})"))
+                && writes(&log).is_empty(),
+            "{options}: {out}"
+        );
+    }
+
     // 1. No Worker. With a name, nothing is made. Without one, the Worker is made with the secret, in one request
     let (ok, out, log) = put(&["TOKEN", "--preview", "--name", "fix/Login"]);
     assert!(
         !ok && out.contains("has no Preview named fix/Login. Nothing was written")
             && out.contains(&format!("hermet preview list{here}\n"))
-            && out.contains(&format!("hermet secret put TOKEN --preview{here}\n"))
+            && out.contains(&format!("hermet preview --name fix/Login{here}\n"))
+            && !out.contains("hermet secret put")
             && writes(&log).is_empty(),
         "{out}"
     );
@@ -673,6 +694,10 @@ fn a_secret_of_previews_is_set_where_it_is_said() {
             format!(r#"{{"previews_base_config":{{{env}}}}}"#)
         )]
     );
+
+    // The largest value Cloudflare takes
+    let (ok, out, _) = put_value(&["LARGE", "--preview"], &"x".repeat(5120));
+    assert!(ok && out.contains("Set secret LARGE"), "{out}");
 
     // 3. One Preview: not before it has a deployment, and then only the secret is sent
     let named = ["TOKEN", "--preview", "--name", "fix/Login"];
