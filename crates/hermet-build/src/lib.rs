@@ -1487,12 +1487,31 @@ fn backtrace_off_unless_set(set: Option<&std::ffi::OsStr>) -> Option<(&'static s
 /// The environment variable Cargo reads in place of `debug` in the manifest's `[profile.dev]`.
 pub const DEV_DEBUG_ENV: &str = "CARGO_PROFILE_DEV_DEBUG";
 
-/// Cargo's home (`CARGO_HOME`, or `.cargo` in the home folder): where its configuration for every project is.
-pub fn cargo_home() -> Option<PathBuf> {
-    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-    set("CARGO_HOME").map(PathBuf::from).or_else(|| {
+/// The folder a Cargo started in `root` sees itself in, whose configuration and the ones above it it reads. On Unix the
+/// system gives it without symbolic links: for a site reached through one, the folders above are the real folder's.
+pub fn cargo_folder(root: &Path) -> PathBuf {
+    let real = if cfg!(unix) {
+        fs::canonicalize(root)
+    } else {
+        std::path::absolute(root)
+    };
+    real.unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// Cargo's home (`CARGO_HOME`, or `.cargo` in the home folder): where its configuration for every project is. `folder`:
+/// where Cargo is started ([`cargo_folder`]), which a relative `CARGO_HOME` starts from.
+pub fn cargo_home(folder: &Path) -> Option<PathBuf> {
+    cargo_home_in(folder, |name| std::env::var_os(name))
+}
+
+fn cargo_home_in(
+    folder: &Path,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty());
+    set("CARGO_HOME").map(|home| folder.join(home)).or_else(|| {
         set(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .map(|home| PathBuf::from(home).join(".cargo"))
+            .map(|home| folder.join(home).join(".cargo"))
     })
 }
 
@@ -1513,7 +1532,7 @@ pub fn development_debug_off(root: &Path) -> Option<(&'static str, &'static str)
 /// Where a site's settings for Cargo can be. The tests make one of their own, so that the settings of the developer who
 /// runs them do not count.
 pub(crate) struct CargoSettings {
-    /// The site folder and every folder above it
+    /// The site folder and every folder above it ([`cargo_folder`])
     pub(crate) folders: Vec<PathBuf>,
     pub(crate) home: Option<PathBuf>,
     /// [`DEV_OPT_LEVEL_ENV`] is set
@@ -1524,10 +1543,10 @@ pub(crate) struct CargoSettings {
 
 impl CargoSettings {
     pub(crate) fn of(root: &Path) -> CargoSettings {
-        let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+        let root = cargo_folder(root);
         CargoSettings {
             folders: root.ancestors().map(Path::to_path_buf).collect(),
-            home: cargo_home(),
+            home: cargo_home(&root),
             opt_level_env: std::env::var_os(DEV_OPT_LEVEL_ENV).is_some(),
             jobs_env: std::env::var_os(JOBS_ENV).map(|v| v.to_string_lossy().into_owned()),
         }
@@ -3815,6 +3834,61 @@ pub(crate) mod tests {
             settings.jobs_env = Some(value.to_string());
             assert_eq!(super::jobs_set(&settings, 8), expected, "{value}");
         }
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// The settings are looked for where a Cargo started in the site looks: above the real folder of a site reached
+    /// through a symbolic link, and in a relative `CARGO_HOME` from the site. Cargo itself says which folder it is in.
+    #[test]
+    fn the_settings_are_read_where_cargo_reads_them() {
+        let top = std::env::temp_dir().join(format!("hermet-cargo-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let real = top.join("real/site");
+        std::fs::create_dir_all(real.join("src")).unwrap();
+        std::fs::write(real.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            real.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.0.0\"\n[workspace]\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        let site = {
+            std::fs::create_dir_all(top.join("links")).unwrap();
+            std::os::unix::fs::symlink(&real, top.join("links/site")).unwrap();
+            top.join("links/site")
+        };
+        #[cfg(not(unix))]
+        let site = real.clone();
+        let located = std::process::Command::new(env!("CARGO"))
+            .args(["locate-project", "--message-format", "plain"])
+            .current_dir(&site)
+            .output()
+            .unwrap();
+        assert!(located.status.success(), "{located:?}");
+        let manifest = String::from_utf8(located.stdout).unwrap();
+        let folder = super::cargo_folder(&site);
+        assert_eq!(folder.join("Cargo.toml"), Path::new(manifest.trim_end()));
+
+        std::fs::create_dir_all(top.join("real/.cargo")).unwrap();
+        std::fs::write(top.join("real/.cargo/config.toml"), "build.jobs = 1\n").unwrap();
+        // Its folders are the ones the function finds; the environment of the tests does not count
+        let settings = super::CargoSettings {
+            jobs_env: None,
+            ..super::CargoSettings::of(&site)
+        };
+        assert_eq!(super::jobs_set(&settings, 8), Some(1));
+
+        let home = |value: &'static str| {
+            super::cargo_home_in(&folder, |name| (name == "CARGO_HOME").then(|| value.into()))
+        };
+        assert_eq!(home("own-home"), Some(folder.join("own-home")));
+        assert_eq!(home(""), None);
+        let elsewhere = top.join("elsewhere");
+        assert_eq!(
+            super::cargo_home_in(&folder, |name| (name == "CARGO_HOME")
+                .then(|| elsewhere.clone().into_os_string())),
+            Some(elsewhere)
+        );
         std::fs::remove_dir_all(&top).unwrap();
     }
 
