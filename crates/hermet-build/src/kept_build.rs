@@ -1,0 +1,531 @@
+//! What worker-build wrote, kept for the next build (Issue #762).
+//!
+//! worker-build runs wasm-bindgen and wasm-opt each time, also when Cargo found nothing to compile: a change of Markdown
+//! alone, or of the Rust of a page that is generated at build time, gives the same Wasm as before. When everything
+//! worker-build makes its files from is the same as for the kept ones, those are put into `build/` again and worker-build
+//! is not started.
+//!
+//! What they are made from ([`Inputs`]), each compared by its contents:
+//! - the Wasm that Cargo compiled. What wasm-bindgen takes from the code is in it,
+//!   except for the `package.json` of a crate that imports npm packages, which is compared too
+//! - worker-build itself (the version of wasm-opt is fixed in it) and its arguments
+//! - `Cargo.lock` (the version of wasm-bindgen is the one in it), and the `Cargo.toml` of the site and of the folders above
+//!   it, up to the one with the lock file (the name of the package, the settings of the two tools)
+//! - the environment variables the tools read, and a tool that one of them names in place of worker-build's own
+//!
+//! Anything that cannot be told (a file that cannot be read, a tool that is a script and can start anything) means that
+//! worker-build is started as always. So does a kept file that is not as it was written.
+
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, SystemTime},
+};
+
+use hermet_syntax::sha256;
+
+use crate::{hex, json::Json};
+
+/// The folder worker-build writes, relative to the site's.
+const BUILD: &str = "build";
+/// Files beside the Wasm that worker-build takes away when it did not write them.
+const SIDECARS: &str = "index_bg.wasm.";
+
+/// What decides the files of worker-build, apart from what Cargo read and wrote ([`compiled`]), and whether the kept ones are as they were written.
+/// Read while Cargo runs: with the
+/// tools named in the environment it takes a few tenths of a second.
+pub(crate) struct Inputs {
+    /// One line for each
+    text: String,
+    /// What the kept files were made from. `None`: there are none, or not as they were written
+    kept: Option<String>,
+}
+
+/// Where the files of a build are kept: for development and for a deploy apart, so that one does not take the place of
+/// the other.
+fn folder(root: &Path, worker_build: &Command) -> PathBuf {
+    let development = worker_build.get_args().any(|a| a == "--dev");
+    let name = if development { "dev" } else { "release" };
+    root.join(".hermet/worker-build").join(name)
+}
+
+impl Inputs {
+    /// `None` when they cannot be told.
+    pub(crate) fn of(root: &Path, worker_build: &Command) -> Option<Inputs> {
+        let text = Inputs::text(root, worker_build)?;
+        let kept = folder(root, worker_build);
+        let read = |name: &str| fs::read_to_string(kept.join(name)).ok();
+        let intact = read("files").is_some_and(|was| hashes(&kept.join(BUILD)).ok() == Some(was));
+        let kept = read("made-from").filter(|_| intact);
+        Some(Inputs { text, kept })
+    }
+
+    fn text(root: &Path, worker_build: &Command) -> Option<String> {
+        // A script can start any other program, which this does not see
+        let tool = |path: &Path| {
+            let bytes = fs::read(path).ok().filter(|b| !b.starts_with(b"#!"))?;
+            Some(hex(&sha256(&bytes)))
+        };
+        let mut text = format!("hermet {}\n", env!("CARGO_PKG_VERSION"));
+        for arg in worker_build.get_args() {
+            let _ = writeln!(text, "argument {arg:?}");
+        }
+        let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        for (name, value) in worker_build.get_envs() {
+            match value {
+                Some(value) => env.insert(name.to_owned(), value.to_owned()),
+                None => env.remove(name),
+            };
+        }
+        let site = crate::cargo_folder(root);
+        let path = env.get(path_name(&env));
+        let program = executable(&site, worker_build.get_program(), path)?;
+        let _ = writeln!(text, "worker-build {}", tool(&program)?);
+        for (name, value) in &env {
+            let upper = name.to_string_lossy().to_uppercase();
+            let read = ["WASM", "BINARYEN", "COREDUMP", "RUN_TO_COMPLETION"];
+            if !read.iter().any(|start| upper.starts_with(start)) {
+                continue;
+            }
+            let value_hash = hex(&sha256(value.as_encoded_bytes()));
+            let _ = writeln!(text, "{name:?} {value_hash}");
+            if upper.ends_with("_BIN") {
+                let named = executable(&site, value, path)?;
+                let _ = writeln!(text, "{name:?} is {}", tool(&named)?);
+            }
+        }
+        Some(text)
+    }
+
+    fn with(&self, compiled: &str) -> String {
+        format!("{}{compiled}", self.text)
+    }
+
+    /// Puts the kept files into `build/` if they were made from `compiled` and the rest. `false`: worker-build is needed.
+    pub(crate) fn put_back(&self, root: &Path, worker_build: &Command, compiled: &str) -> bool {
+        let build = root.join(BUILD);
+        // The lock of worker-build: another one is running, or stopped half way. That is for worker-build to tell
+        if self.kept.as_ref() != Some(&self.with(compiled)) || build.join(".tmp").exists() {
+            return false;
+        }
+        let from = folder(root, worker_build).join(BUILD);
+        let put = || -> std::io::Result<()> {
+            fs::create_dir_all(&build)?;
+            for entry in fs::read_dir(&build)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if from.join(&name).exists() || name.to_string_lossy().starts_with(SIDECARS) {
+                    remove(&entry.path())?;
+                }
+            }
+            copy(&from, &build, &|_| true)
+        };
+        put().is_ok()
+    }
+
+    /// Keeps what worker-build, started at `started`, wrote into `build/`. Nothing is kept when that fails: the next build
+    /// starts worker-build. `messages` is what Cargo printed ([`compiled`]), to look at its files again: a file saved while it ran
+    /// can have given it another Wasm than the one this build began with, and then nothing is kept either.
+    pub(crate) fn keep(
+        &self,
+        root: &Path,
+        worker_build: &Command,
+        compiled: &str,
+        messages: &[u8],
+        started: SystemTime,
+    ) {
+        let kept = folder(root, worker_build);
+        let new = kept.with_extension("new");
+        let build = root.join(BUILD);
+        // `build/` can have files of others too. Some file systems keep the time in steps of two seconds
+        let since = started - Duration::from_secs(2);
+        let written = |path: &Path| {
+            fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at >= since)
+        };
+        let copied = || -> std::io::Result<()> {
+            if new.exists() {
+                fs::remove_dir_all(&new)?;
+            }
+            fs::create_dir_all(&new)?;
+            copy(&build, &new.join(BUILD), &written)?;
+            for name in ["index.js", "index_bg.wasm"] {
+                fs::metadata(new.join(BUILD).join(name))?;
+            }
+            fs::write(new.join("files"), hashes(&new.join(BUILD))?)?;
+            fs::write(new.join("made-from"), self.with(compiled))
+        };
+        let (copied, same) = std::thread::scope(|threads| {
+            let text = threads.spawn(|| Inputs::text(root, worker_build));
+            let now = threads.spawn(|| self::compiled(root, messages));
+            let copied = copied();
+            let same = now.join().expect("reading does not panic").as_deref() == Some(compiled)
+                && text.join().expect("reading does not panic").as_ref() == Some(&self.text);
+            (copied, same)
+        });
+        let keep = || -> std::io::Result<()> {
+            if kept.exists() {
+                fs::remove_dir_all(&kept)?;
+            }
+            // Under its name only when everything is in it
+            fs::rename(&new, &kept)
+        };
+        if copied.is_err() || !same || keep().is_err() {
+            let _ = fs::remove_dir_all(&new);
+        }
+    }
+}
+
+/// What a finished `cargo build --message-format=json-render-diagnostics` (`messages`) compiled, or found compiled, for the
+/// package in `root`, one line for each: the Wasm, the `package.json` beside a crate's `Cargo.toml` (wasm-bindgen reads the
+/// npm packages of a crate from it, and only its path is in the Wasm), the `Cargo.toml` files and `Cargo.lock`.
+pub(crate) fn compiled(root: &Path, messages: &[u8]) -> Option<String> {
+    let file = |path: &Path| fs::read(path).ok().map(|bytes| hex(&sha256(&bytes)));
+    let site = fs::canonicalize(root.join("Cargo.toml")).ok()?;
+    let mut wasm = Vec::new();
+    let mut packages = Vec::new();
+    for line in std::str::from_utf8(messages).ok()?.lines() {
+        // A build script or a macro can print lines of its own
+        let Some(message) = Json::parse(line) else {
+            continue;
+        };
+        if message.get("reason").and_then(Json::str) != Some("compiler-artifact") {
+            continue;
+        }
+        let manifest = Path::new(message.get("manifest_path")?.str()?);
+        let package = manifest.with_file_name("package.json");
+        if package.exists() {
+            packages.push(format!("{package:?} {}\n", file(&package)?));
+        }
+        if fs::canonicalize(manifest).ok()? == site {
+            let files = message.get("filenames")?.list().iter();
+            wasm.extend(
+                files
+                    .filter_map(Json::str)
+                    .filter(|f| f.ends_with(".wasm"))
+                    .map(PathBuf::from),
+            );
+        }
+    }
+    let [wasm] = wasm.as_slice() else {
+        return None;
+    };
+    packages.sort();
+    packages.dedup();
+    let mut text = format!("Wasm {}\n{}", file(wasm)?, packages.concat());
+    let folder = crate::cargo_folder(root);
+    let locked = folder
+        .ancestors()
+        .find(|d| d.join("Cargo.lock").is_file())?;
+    let _ = writeln!(text, "Cargo.lock {}", file(&locked.join("Cargo.lock"))?);
+    for dir in folder.ancestors() {
+        let manifest = dir.join("Cargo.toml");
+        if manifest.is_file() {
+            let _ = writeln!(text, "{manifest:?} {}", file(&manifest)?);
+        }
+        if dir == locked {
+            break;
+        }
+    }
+    Some(text)
+}
+
+/// The name `PATH` has in `env` (`Path` on Windows).
+fn path_name(env: &BTreeMap<OsString, OsString>) -> &std::ffi::OsStr {
+    env.keys()
+        .find(|name| name.to_string_lossy().eq_ignore_ascii_case("PATH"))
+        .map_or(std::ffi::OsStr::new("PATH"), |name| name)
+}
+
+/// The file a variable such as `WASM_OPT_BIN` names: a path from the site's folder, or a program on `PATH`.
+fn executable(site: &Path, named: &std::ffi::OsStr, path: Option<&OsString>) -> Option<PathBuf> {
+    let mut folders = vec![site.to_path_buf()];
+    if Path::new(named).components().count() == 1 {
+        folders = std::env::split_paths(path?).map(|d| site.join(d)).collect();
+    }
+    let exe = PathBuf::from(named).with_extension("exe");
+    folders
+        .iter()
+        .flat_map(|d| [d.join(named), d.join(&exe)])
+        .find(|file| {
+            let Ok(found) = fs::metadata(file) else {
+                return false;
+            };
+            #[cfg(unix)]
+            if std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o111 == 0 {
+                return false;
+            }
+            found.is_file()
+        })
+}
+
+/// Every file under `dir`, one line each: its hash and its path.
+fn hashes(dir: &Path) -> std::io::Result<String> {
+    let mut lines = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let (path, kind) = entry.and_then(|e| Ok((e.path(), e.file_type()?)))?;
+            if kind.is_dir() {
+                folders.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).unwrap_or(&path);
+                lines.push(format!("{} {rel:?}\n", hex(&sha256(&fs::read(&path)?))));
+            }
+        }
+    }
+    lines.sort();
+    Ok(lines.concat())
+}
+
+fn remove(path: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Copies the files and folders directly in `from` that `which` takes, each with everything in it. An error for a link.
+fn copy(from: &Path, to: &Path, which: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let (path, name, kind) =
+            entry.and_then(|e| Ok((e.path(), e.file_name(), e.file_type()?)))?;
+        if !which(&path) {
+            continue;
+        }
+        if kind.is_dir() {
+            copy(&path, &to.join(name), &|_| true)?;
+        } else if kind.is_file() {
+            fs::copy(&path, to.join(name))?;
+        } else {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::prerender::{run_worker_build, Options};
+
+    /// A site, and stand-ins for the programs. `cargo` says it compiled `site.wasm`; `worker-build` counts its runs in
+    /// `runs`, and writes a `build/` that has the Wasm and the value of a variable wasm-bindgen reads in it.
+    struct Site(PathBuf);
+
+    const WORKER_BUILD: &str = r#"use std::fs;
+fn main() {
+    let runs = fs::read_to_string("runs").unwrap_or_default();
+    fs::write("runs", runs + "x").unwrap();
+    fs::create_dir_all("build/snippets/a").unwrap();
+    let value = std::env::var("WASM_BINDGEN_MULTI_VALUE").unwrap_or_default();
+    fs::write("build/index.js", value + VERSION).unwrap();
+    for file in ["site.wasm", "Cargo.toml"] { let _ = fs::rename(format!("saved/{file}"), file); }
+    if fs::metadata("stops").is_ok() { std::process::exit(1); }
+    fs::write("build/snippets/a/inline.js", "a").unwrap();
+    fs::copy("site.wasm", "build/index_bg.wasm").unwrap();
+}
+"#;
+
+    fn executable_file(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    impl Site {
+        fn new(name: &str) -> Site {
+            let dir =
+                std::env::temp_dir().join(format!("hermet-kept-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            let site = Site(dir);
+            site.write("Cargo.toml", "[package]\nname = \"x\"\n");
+            site.write("Cargo.lock", "version = 4\n");
+            site.write("site.wasm", "one");
+            let at = site.0.display();
+            let message = format!(
+                r#"{{"reason":"compiler-artifact","manifest_path":"{at}/Cargo.toml","filenames":["{at}/site.wasm"]}}"#
+            );
+            executable_file(
+                &site.0.join("bin/rustc"),
+                &format!("#!/bin/sh\necho {at}\n"),
+            );
+            executable_file(
+                &site.0.join("bin/cargo"),
+                &format!("#!/bin/sh\ntest ! -e broken && echo '{message}'\n"),
+            );
+            site.worker_build("1");
+            site
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            fs::write(self.0.join(file), text).unwrap();
+        }
+
+        fn worker_build(&self, version: &str) {
+            let source = WORKER_BUILD.replace("VERSION", &format!("{version:?}"));
+            self.write("bin/worker-build.rs", &source);
+            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+            let compiled = Command::new(rustc)
+                .args(["worker-build.rs", "-o", "worker-build"])
+                .current_dir(self.0.join("bin"))
+                .status();
+            assert!(compiled.unwrap().success());
+        }
+
+        /// Builds the site. Whether worker-build was started, and whether the build ended well.
+        fn build_with(&self, arg: &str, env: &[(&str, &str)]) -> (bool, bool) {
+            let runs = || fs::read_to_string(self.0.join("runs")).unwrap_or_default();
+            let before = runs();
+            let mut c = Command::new(self.0.join("bin/worker-build"));
+            let path = format!("{}:/usr/bin:/bin", self.0.join("bin").display());
+            c.arg(arg).current_dir(&self.0).env("PATH", path);
+            c.envs(env.iter().copied());
+            let opts = Options { progress: &|_| {} };
+            let status = run_worker_build(&self.0, c, None, "", &opts).unwrap();
+            (runs() != before, status.success())
+        }
+
+        fn started(&self) -> bool {
+            let (started, success) = self.build_with("--release", &[]);
+            assert!(success);
+            started
+        }
+
+        fn built(&self) -> String {
+            hashes(&self.0.join(BUILD)).unwrap()
+        }
+    }
+
+    impl Drop for Site {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn worker_build_is_started_when_something_it_reads_changed() {
+        let site = Site::new("inputs");
+        assert!(site.started());
+        let first = site.built();
+        assert!(!site.started());
+        for (file, text) in [
+            ("site.wasm", "two"),
+            ("Cargo.lock", "version = 4\n\n"),
+            ("package.json", "{}"),
+            ("package.json", "{\"dependencies\":{}}"),
+            ("Cargo.toml", "[package]\nname = \"y\"\n"),
+        ] {
+            site.write(file, text);
+            assert!(site.started(), "{file}");
+            assert!(!site.started(), "{file}");
+        }
+        assert_ne!(site.built(), first);
+        // Another worker-build of the same path
+        site.worker_build("2");
+        assert!(site.started() && !site.started());
+        // Development and release are kept apart
+        assert_eq!(site.build_with("--dev", &[]), (true, true));
+        assert_eq!(site.build_with("--dev", &[]), (false, true));
+        assert!(!site.started());
+
+        let multi = [("WASM_BINDGEN_MULTI_VALUE", "1")];
+        assert_eq!(site.build_with("--release", &multi), (true, true));
+        assert_eq!(site.build_with("--release", &multi), (false, true));
+        assert!(site.started());
+        // A variable none of the tools reads
+        assert_eq!(
+            site.build_with("--release", &[("EDITOR", "x")]),
+            (false, true)
+        );
+
+        // A tool of the site's own: by its contents, from a path or from PATH. A script is not told from another
+        let tool = site.0.join("bin/opt");
+        executable_file(&tool, "a program");
+        for named in [tool.to_str().unwrap(), "opt", "bin/opt"] {
+            let own = [("WASM_OPT_BIN", named)];
+            assert_eq!(site.build_with("--release", &own), (true, true), "{named}");
+            assert_eq!(site.build_with("--release", &own), (false, true), "{named}");
+            fs::write(&tool, format!("another program for {named}")).unwrap();
+            assert_eq!(site.build_with("--release", &own), (true, true), "{named}");
+        }
+        for (named, text) in [("bin/opt", "#!/bin/sh\n"), ("not-there", "")] {
+            fs::write(&tool, text).unwrap();
+            let own = [("WASM_OPT_BIN", named)];
+            assert_eq!(site.build_with("--release", &own), (true, true), "{named}");
+            assert_eq!(site.build_with("--release", &own), (true, true), "{named}");
+        }
+    }
+
+    #[test]
+    fn kept_files_are_used_only_as_they_were_written() {
+        let site = Site::new("intact");
+        assert!(site.started());
+        let (first, kept) = (site.built(), ".hermet/worker-build/release");
+        // `build/` is made right again, and what others have there stays
+        site.write("build/index.js", "broken");
+        fs::remove_file(site.0.join("build/index_bg.wasm")).unwrap();
+        site.write("build/index_bg.wasm.map", "of another build");
+        site.write("build/notes.txt", "mine");
+        assert!(!site.started());
+        assert_eq!(
+            fs::read_to_string(site.0.join("build/notes.txt")).unwrap(),
+            "mine"
+        );
+        fs::remove_file(site.0.join("build/notes.txt")).unwrap();
+        assert_eq!(site.built(), first);
+
+        let changes: [&dyn Fn(&Path); 5] = [
+            &|kept| fs::write(kept.join("build/index.js"), "changed").unwrap(),
+            &|kept| fs::remove_file(kept.join("build/snippets/a/inline.js")).unwrap(),
+            &|kept| fs::write(kept.join("build/more.js"), "").unwrap(),
+            &|kept| fs::remove_file(kept.join("files")).unwrap(),
+            &|kept| fs::remove_dir_all(kept).unwrap(),
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            change(&site.0.join(kept));
+            assert!(site.started(), "{i}");
+            assert_eq!(site.built(), first, "{i}");
+            assert!(!site.started(), "{i}");
+        }
+        // A copy that was stopped half way is not taken, and is no obstacle
+        fs::create_dir_all(site.0.join(".hermet/worker-build/release.new/build")).unwrap();
+        site.write("site.wasm", "two");
+        assert!(site.started() && !site.started());
+
+        // The lock of a worker-build: for worker-build to wait for
+        fs::create_dir_all(site.0.join("build/.tmp")).unwrap();
+        assert!(site.started());
+        fs::remove_dir_all(site.0.join("build/.tmp")).unwrap();
+
+        // A file saved while worker-build runs: what it wrote is not what this build began with
+        fs::create_dir_all(site.0.join("saved")).unwrap();
+        for file in ["site.wasm", "Cargo.toml"] {
+            let before = fs::read_to_string(site.0.join(file)).unwrap();
+            site.write("site.wasm", &format!("before {file}"));
+            let first = fs::read_to_string(site.0.join(file)).unwrap();
+            site.write(&format!("saved/{file}"), &format!("{before}\n"));
+            assert!(site.started(), "{file}");
+            site.write(file, &first);
+            assert!(site.started() && !site.started(), "{file}");
+        }
+
+        // A build that failed, in Cargo or in worker-build, is not kept
+        site.write("site.wasm", "three");
+        site.write("stops", "");
+        assert_eq!(site.build_with("--release", &[]), (true, false));
+        assert_eq!(site.build_with("--release", &[]), (true, false));
+        fs::remove_file(site.0.join("stops")).unwrap();
+        site.write("broken", "");
+        assert_eq!(site.build_with("--release", &[]), (false, false));
+        fs::remove_file(site.0.join("broken")).unwrap();
+        assert!(site.started() && !site.started());
+    }
+}

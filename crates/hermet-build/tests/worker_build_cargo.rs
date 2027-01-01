@@ -52,6 +52,8 @@ fn cargo_is_started_as_worker_build_starts_it() {
     ] {
         let at = base.join(command.replace([' ', ','], "-"));
         let (hermets, worker_builds) = starts(&at, command);
+        // Hermet asks also which file was compiled. That changes what Cargo prints, and nothing it compiles
+        let hermets = hermets.replacen("--message-format=json-render-diagnostics\n", "", 1);
         assert_eq!(hermets, worker_builds, "{command}");
     }
     fs::remove_dir_all(&base).unwrap();

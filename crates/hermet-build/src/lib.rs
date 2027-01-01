@@ -31,6 +31,7 @@ pub mod entry_point;
 #[cfg(feature = "experimental-island-bundle")]
 mod island_bundle;
 pub mod json;
+mod kept_build;
 pub mod prerender;
 pub mod service_worker;
 pub mod target;

@@ -42,7 +42,10 @@ use hermet_syntax::prerender::{
     check_page, header_blocks, headers_problems, parse_headers, served_url,
 };
 
-use crate::Diagnostic;
+use crate::{
+    kept_build::{self, Inputs},
+    Diagnostic,
+};
 
 /// The environment variable the render program is given the mode's public origin in (`hermet::PUBLIC_ORIGIN_ENV`).
 const PUBLIC_ORIGIN_ENV: &str = "HERMET_PUBLIC_ORIGIN";
@@ -452,8 +455,8 @@ fn steps(
     };
     if matches!(order, Rendering::After) {
         let worker = prepared(root, build, &build_env, None);
-        let (argv, status) =
-            build_worker(root, worker, &|c| inherit_lock(c, lock)).map_err(at(Step::Build))?;
+        let (argv, status) = build_worker(root, worker, &|c| inherit_lock(c, lock), opts)
+            .map_err(at(Step::Build))?;
         ended(&argv, status).map_err(at(Step::Build))?;
         built().map_err(at(Step::Build))?;
     }
@@ -526,7 +529,7 @@ fn steps(
                 one_ended();
                 rendered
             });
-            let worker = build_worker(root, prepared(root, build, &build_env, None), &ready)
+            let worker = build_worker(root, prepared(root, build, &build_env, None), &ready, opts)
                 .and_then(|(argv, status)| ended(&argv, status));
             one_ended();
             if worker.is_ok() {
@@ -867,7 +870,7 @@ pub fn run_worker_build(
     remove_previous(&hermet, &public)?;
     crate::rebuild_if_public_is_stale(root)
         .map_err(|e| format!("cannot write {}: {e}", crate::REBUILD_STAMP))?;
-    let (_, status) = build_worker(root, command, &|c| inherit_lock(c, &lock.file))?;
+    let (_, status) = build_worker(root, command, &|c| inherit_lock(c, &lock.file), opts)?;
     if let (true, Some(main)) = (status.success(), main) {
         crate::assets::publish(root, main, base_path)?;
     }
@@ -876,30 +879,55 @@ pub fn run_worker_build(
 
 /// Starts the build command of the site, and before worker-build the Cargo it would start ([`cargo_before`]). `ready` is
 /// called with each command before it is started. The command that ended last, and how: worker-build is not started after
-/// a Cargo that failed.
+/// a Cargo that failed, and not when what it would write is kept from a build before ([`crate::kept_build`]).
 fn build_worker(
     root: &Path,
-    build: Command,
+    mut build: Command,
     ready: &dyn Fn(&mut Command),
+    opts: &Options,
 ) -> Result<(Vec<String>, std::process::ExitStatus), String> {
-    let start = |mut c: Command| {
-        ready(&mut c);
-        let argv: Vec<String> = std::iter::once(c.get_program())
+    let argv = |c: &Command| -> Vec<String> {
+        std::iter::once(c.get_program())
             .chain(c.get_args())
             .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        match c.status() {
-            Ok(status) => Ok((argv, status)),
-            Err(e) => Err(format!("cannot start {}: {e}", argv[0])),
-        }
+            .collect()
     };
-    if let Some(cargo) = cargo_of(root, &build) {
-        let ended = start(cargo)?;
-        if !ended.1.success() {
-            return Ok(ended);
+    let cannot = |argv: &[String], e: std::io::Error| format!("cannot start {}: {e}", argv[0]);
+    let mut made = None;
+    if let Some(mut cargo) = cargo_of(root, &build) {
+        let named = argv(&cargo);
+        // Cargo says on its standard output which file it compiled. What is for a person is on standard error, as always
+        cargo
+            .arg("--message-format=json-render-diagnostics")
+            .stdout(Stdio::piped());
+        ready(&mut cargo);
+        let (inputs, out) = std::thread::scope(|threads| {
+            let inputs = threads.spawn(|| Inputs::of(root, &build));
+            let out = cargo.spawn().and_then(|c| c.wait_with_output());
+            (inputs.join().expect("reading does not panic"), out)
+        });
+        let out = out.map_err(|e| cannot(&named, e))?;
+        if !out.status.success() {
+            return Ok((named, out.status));
+        }
+        made = inputs
+            .zip(kept_build::compiled(root, &out.stdout))
+            .map(|(inputs, compiled)| (inputs, compiled, out.stdout));
+        if let Some((inputs, compiled, _)) = &made {
+            if inputs.put_back(root, &build, compiled) {
+                (opts.progress)("worker-build is not needed: the Wasm is the same as in the build before, and what worker-build made of it was kept");
+                return Ok((named, out.status));
+            }
         }
     }
-    start(build)
+    let started = std::time::SystemTime::now();
+    let named = argv(&build);
+    ready(&mut build);
+    let status = build.status().map_err(|e| cannot(&named, e))?;
+    if let Some((inputs, compiled, messages)) = made.filter(|_| status.success()) {
+        inputs.keep(root, &build, &compiled, &messages, started);
+    }
+    Ok((named, status))
 }
 
 /// The Cargo command that worker-build, started with `build`, compiles the site with. `None` for another command, and for
