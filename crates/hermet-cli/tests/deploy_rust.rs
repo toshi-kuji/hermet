@@ -54,6 +54,8 @@ impl Mock {
                 on_request(&format!("{} {}", req.0, req.1));
                 let body = if req.1.ends_with("/secrets") {
                     "{\"success\":true,\"errors\":[],\"result\":[]}".to_string()
+                } else if req.0 == "GET" && req.1.ends_with("/subdomain") {
+                    "{\"success\":true,\"errors\":[],\"result\":{\"enabled\":true,\"previews_enabled\":true}}".to_string()
                 } else if req.1.ends_with("/assets-upload-session") && ask_for_files {
                     let text = String::from_utf8_lossy(&req.2).to_string();
                     let hashes: Vec<String> = text.match_indices("\"hash\":\"").map(|(i, m)| format!("\"{}\"", &text[i + m.len()..i + m.len() + 32])).collect();
@@ -345,7 +347,7 @@ fn deploy_sends_to_the_chosen_modes_target() {
     let (code, out) = site.hermet(&["deploy", "--no-build", "--mode", "dev"], &mock, "");
     assert_eq!(code, Some(0), "{out}");
     let script = "/accounts/accountdev/workers/scripts/deploy-site-dev";
-    assert_eq!(mock.writes(), [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{out}");
+    assert_eq!(mock.writes(), [format!("PUT {script}"), format!("PUT {script}/schedules")], "{out}");
     // The metadata is dev's too (the main file and the date both modes share)
     let upload = mock.body_of(&format!("PUT {script}"));
     assert!(upload.contains("\"main_module\":\"index.js\"") && upload.contains("\"compatibility_date\":\"2026-11-13\""), "{upload}");
@@ -360,7 +362,7 @@ fn deploy_sends_to_the_chosen_modes_target() {
     let (code, out) = site.hermet(&["deploy", "--no-build"], &mock, "");
     assert_eq!(code, Some(0), "{out}");
     let script = "/accounts/accountdefault/workers/scripts/deploy-site";
-    assert_eq!(mock.writes(), [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{out}");
+    assert_eq!(mock.writes(), [format!("PUT {script}"), format!("PUT {script}/schedules")], "{out}");
 }
 
 /// The stand-in worker-build leaves the public directory in place, as when Cargo reuses a build.
@@ -1236,7 +1238,7 @@ fn static_generation_runs_with_the_chosen_mode_and_goes_to_its_target() {
         // The generated page and the Worker went to this mode's Worker, in this mode's account
         let script = format!("/accounts/{account}/workers/scripts/{name}");
         let writes = mock.writes();
-        assert_eq!(writes, [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{label}: {out}");
+        assert_eq!(writes, [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules")], "{label}: {out}");
         assert!(mock.body_of(&writes[0]).contains("/notes/hello/index.html"), "{label}: the generated page is not in the list of public files");
         assert!(out.contains("rendering natively (cargo run --locked -p prerender-site-deploy)"), "{label}: {out}");
         assert!(!dir.join(".hermet/prerender").exists(), "{label}: the temporary directory is removed");
@@ -2377,7 +2379,7 @@ fn the_guide_is_built_without_a_token_and_deployed_from_a_clean_checkout() {
     let (code, out) = hermet(&["deploy", "--no-build"], &deploy_job, true, &mock);
     assert_eq!(code, Some(0), "{out}");
     let script = "/accounts/guideaccount/workers/scripts/hermet-guide";
-    assert_eq!(mock.writes(), [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{out}");
+    assert_eq!(mock.writes(), [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules")], "{out}");
     assert!(mock.body_of(&format!("POST {script}/assets-upload-session")).contains(&format!("/{page}")), "the generated page is in the list of public files");
     // Nothing was built in the deploy job (the render package was not run there)
     assert!(!out.contains("rendering natively") && out.contains("--no-build: skipping the build and static generation"), "{out}");
@@ -2552,7 +2554,7 @@ fn static_generation_needs_no_node_wrangler_or_token_and_its_output_deploys() {
         assert_eq!(code, Some(0), "{sample}: {out}");
         assert!(!out.contains("rendering natively") && !out.contains("Build: worker-build"), "{sample}: nothing is built in the deploy job: {out}");
         let script = format!("/accounts/nativeaccount/workers/scripts/{worker}");
-        assert_eq!(mock.writes(), [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{sample}: {out}");
+        assert_eq!(mock.writes(), [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules")], "{sample}: {out}");
         assert!(mock.body_of(&format!("POST {script}/assets-upload-session")).contains(&format!("\"/{page}\"")), "{sample}: the generated page is sent");
         for dir in [build_job, deploy_job] {
             let _ = fs::remove_dir_all(dir);

@@ -252,15 +252,81 @@ pub enum ServiceWorker {
     Removed,
 }
 
+/// The two settings of a Worker beside its domains and routes: its `workers.dev` address and its preview URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Addresses {
+    pub workers_dev: bool,
+    pub preview_urls: bool,
+}
+
+impl Addresses {
+    /// Body sent to the `workers.dev` settings API. Both are always sent: Cloudflare sets one that is missing by itself.
+    pub fn json(&self) -> String {
+        format!(
+            "{{\"enabled\":{},\"previews_enabled\":{}}}",
+            self.workers_dev, self.preview_urls
+        )
+    }
+}
+
 impl Resolved {
-    /// Whether to publish on `workers.dev`. If unset, `true` when there are 0 active routes (same as wrangler 4.172.1).
-    pub fn workers_dev(&self) -> bool {
-        self.table.get("workers_dev").and_then(|v| v.as_bool()).unwrap_or(!has_routes(&self.table))
+    /// `workers_dev` as `cloudflare.rs` has it; `None` when it is left out.
+    pub fn workers_dev_written(&self) -> Option<bool> {
+        self.table.get("workers_dev").and_then(|v| v.as_bool())
     }
 
-    /// Whether preview URLs are enabled. If unset, the same as the resolved `workers_dev` (same as wrangler 4.172.1).
+    /// `preview_urls` as `cloudflare.rs` has it; `None` when it is left out.
+    pub fn preview_urls_written(&self) -> Option<bool> {
+        self.table.get("preview_urls").and_then(|v| v.as_bool())
+    }
+
+    /// Whether a deploy leaves `workers.dev` of a Worker that exists as it is: not written, and no domain or route.
+    pub fn keeps_workers_dev(&self) -> bool {
+        self.workers_dev_written().is_none() && !has_routes(&self.table)
+    }
+
+    /// The same for the preview URLs: not written, and nothing written that turns them off.
+    pub fn keeps_preview_urls(&self) -> bool {
+        self.preview_urls_written().is_none()
+            && match self.workers_dev_written() {
+                Some(on) => on,
+                None => !has_routes(&self.table),
+            }
+    }
+
+    /// Where the Worker answers after a deploy, beside its domains and routes. `now`: what a Worker that exists has;
+    /// `None` for a new one.
+    ///
+    /// What is written in `cloudflare.rs` holds. What is left out never makes an existing Worker reachable in more places
+    /// than before (#755). In this it is stricter than Wrangler (4.177.0), which turns `workers.dev` on again and sends
+    /// no value for the preview URLs, upon which Cloudflare turned those on as well (seen on 2027-01-01).
+    pub fn addresses(&self, now: Option<Addresses>) -> Addresses {
+        let routes = has_routes(&self.table);
+        Addresses {
+            workers_dev: self.workers_dev_written().unwrap_or_else(|| {
+                self.keeps_workers_dev() && now.is_none_or(|now| now.workers_dev)
+            }),
+            // `.workers_dev(true)` beside a domain or a route asks for workers.dev alone
+            preview_urls: self.preview_urls_written().unwrap_or_else(|| {
+                self.keeps_preview_urls() && now.map_or(!routes, |now| now.preview_urls)
+            }),
+        }
+    }
+
+    /// Whether the first deploy of the Worker turns `workers.dev` on ([`Resolved::addresses`] with no Worker yet). Kept for
+    /// programs written for 0.15.0: on a Worker that exists, what a deploy does depends on what the Worker has.
+    pub fn workers_dev(&self) -> bool {
+        self.addresses(None).workers_dev
+    }
+
+    /// The same for the preview URLs.
     pub fn preview_urls(&self) -> bool {
-        self.table.get("preview_urls").and_then(|v| v.as_bool()).unwrap_or(self.workers_dev())
+        self.addresses(None).preview_urls
+    }
+
+    /// The body that sets the two as the first deploy does. Kept like [`Resolved::workers_dev`].
+    pub fn subdomain_json(&self) -> String {
+        self.addresses(None).json()
     }
 
     /// `account_id`. As in Wrangler, it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable.
@@ -674,11 +740,6 @@ impl Resolved {
     /// The custom domains as the domains API takes them: `[{"hostname":"…"}]`.
     pub fn domains_json(&self) -> String {
         format!("[{}]", self.domains().iter().map(|d| format!("{{\"hostname\":{}}}", json_string(d))).collect::<Vec<_>>().join(","))
-    }
-
-    /// Body sent to the `workers.dev` settings API.
-    pub fn subdomain_json(&self) -> String {
-        format!("{{\"enabled\":{},\"previews_enabled\":{}}}", self.workers_dev(), self.preview_urls())
     }
 
     /// Upload metadata (multipart `metadata`). The shape matches `createWorkerUploadForm` in wrangler 4.172.1
@@ -1202,15 +1263,17 @@ id = "kv-alice"
         let w = with("routes = [{ pattern = \"shop.example.com\", custom_domain = true }, \"example.com/api/*\"]");
         assert_eq!(codes(&w), [] as [&str; 0]);
         assert_eq!((resolved(&w).domains(), resolved(&w).routes()), (vec!["shop.example.com".to_string()], vec!["example.com/api/*".to_string()]));
-        assert!(!resolved(&with("routes = [\"example.com/api/*\"]")).workers_dev());
+        assert!(!resolved(&with("routes = [\"example.com/api/*\"]")).addresses(None)
+                .workers_dev);
         let w = with("routes = [{ pattern = \"example.com\", custom_domain = true }, { pattern = \"www.example.com\", custom_domain = true }]");
         assert_eq!(codes(&w), [] as [&str; 0]);
         let r = resolved(&w);
         assert_eq!(r.domains(), ["example.com", "www.example.com"]);
         assert_eq!(r.domains_json(), r#"[{"hostname":"example.com"},{"hostname":"www.example.com"}]"#);
-        // A custom domain is a route: workers.dev and the preview URLs are off unless set (as in Wrangler)
-        assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
-        assert_eq!(resolved(&w.replace("routes =", "workers_dev = true\nroutes =")).subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
+        // A custom domain is a route: workers.dev and the preview URLs are off unless set
+        assert_eq!(
+            r.addresses(None).json(),
+            r#"{"enabled":false,"previews_enabled":false}"#);
         assert_eq!((resolved(BASE).domains(), resolved(BASE).domains_json().as_str()), (Vec::new(), "[]"));
     }
 
@@ -1576,7 +1639,7 @@ id = "kv-alice"
         assert!(with_key.ends_with(r#""keep_bindings":["secret_text","secret_key"]}"#), "{with_key}");
         assert_eq!(me.upload_metadata_with_secrets("index.js", None, &[]), me.upload_metadata("index.js", None));
         assert_eq!(me.schedules_json().unwrap(), r#"[{"cron":"*/5 * * * *"}]"#);
-        assert_eq!(me.subdomain_json(), r#"{"enabled":true,"previews_enabled":false}"#);
+        assert_eq!(me.addresses(None).json(), r#"{"enabled":true,"previews_enabled":false}"#);
         assert_eq!(me.main(), Some("build/index.js"));
     }
 
@@ -1640,19 +1703,84 @@ id = "kv-alice"
         }
     }
 
+    /// Each way to write the two settings, with and without a domain or a route, for a new Worker and for one in each
+    /// state it can be in (#755)
     #[test]
-    fn workers_dev_and_preview_urls_resolve_like_wrangler() {
-        let of = |extra: &str| {
-            let r = resolved(&with(extra));
-            (r.workers_dev(), r.preview_urls())
+    fn a_setting_left_out_never_opens_an_address_of_an_existing_worker() {
+        const ROUTE: &str ="routes = [\"example.com/*\"]\n";
+        const DOMAIN: &str = "routes = [{ pattern = \"example.com\", custom_domain = true }]\n";
+        const STATES: [(bool, bool); 4] =
+            [(false, false), (false, true), (true, false), (true, true)];
+        let of = |extra: &str, now: Option<(bool, bool)>| {
+            let after = resolved(&with(extra)).addresses(now.map(|(workers_dev, preview_urls)| {
+                Addresses {
+                    workers_dev,
+                    preview_urls,
+                }
+            }));
+            (after.workers_dev, after.preview_urls)
         };
-        assert_eq!(of(""), (true, true));
-        assert_eq!(of("workers_dev = false"), (false, false));
-        assert_eq!(of("workers_dev = false\npreview_urls = true"), (false, true));
-        assert_eq!(of("workers_dev = true\npreview_urls = false"), (true, false));
-        // With a route, an unset workers_dev is false
-        assert_eq!(of("routes = [\"example.com/*\"]").0, false);
-        assert_eq!(of("routes = []").0, true);
+        // A new Worker
+        for (extra, after) in [
+            ("", (true, true)),
+            ("routes = []", (true, true)),
+            ("workers_dev = true", (true, true)),
+            ("workers_dev = false", (false, false)),
+            ("preview_urls = false", (true, false)),
+        ] {
+            assert_eq!(of(extra, None), after, "{extra}");
+        }
+        for place in [ROUTE, DOMAIN] {
+            assert_eq!(of(place, None), (false, false));
+            assert_eq!(
+                of(&format!("workers_dev = true\n{place}"), None),
+                (true, false)
+            );
+        }
+        for now in STATES {
+            let (workers_dev, preview_urls) = now;
+            // Both left out: as they are, and off with a domain or a route
+            assert_eq!(of("", Some(now)), now);
+            for place in [ROUTE, DOMAIN] {
+                assert_eq!(of(place, Some(now)), (false, false), "{now:?}");
+            }
+            for place in ["", ROUTE, DOMAIN] {
+                let of = |written: &str| of(&format!("{written}{place}"), Some(now));
+                assert_eq!(of("workers_dev = false\n"), (false, false), "{now:?}");
+                assert_eq!(of("workers_dev = true\n"), (true, preview_urls), "{now:?}");
+                let kept = place.is_empty() && workers_dev;
+                for preview in [false, true] {
+                    assert_eq!(
+                        of(&format!("preview_urls = {preview}\n")),
+                        (kept, preview),
+                        "{now:?}"
+                    );
+                    for on in [false, true] {
+                        assert_eq!(
+                            of(&format!("workers_dev = {on}\npreview_urls = {preview}\n")),
+                            (on, preview),
+                            "{now:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // Whether the state is needed at all
+        for (extra, needed) in [
+            ("", (true, true)),
+            (ROUTE, (false, false)),
+            ("workers_dev = false", (false, false)),
+            ("workers_dev = true", (false, true)),
+            ("preview_urls = true", (true, false)),
+            ("workers_dev = true\npreview_urls = true", (false, false)),
+        ] {
+            let r = resolved(&with(extra));
+            assert_eq!(
+                (r.keeps_workers_dev(), r.keeps_preview_urls()),
+                needed,
+                "{extra}"
+            );
+        }
     }
 
     /// A site configured in cloudflare.rs and only there passes; a missing cloudflare.rs, and each Wrangler configuration file

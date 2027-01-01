@@ -568,8 +568,8 @@ pub mod triggers {
     /// Hermet's own, as [`queue_detached`]: Cloudflare's `cloudflare.config.ts` has no such trigger. To take a route out,
     /// put this in the place of its `triggers::fetch(…)` and deploy. The route is removed only when it is this Worker's.
     /// When another Worker has it, the deploy stops before it writes anything. When it is not there, nothing happens, so
-    /// the line can stay or go. With no `triggers::fetch(…)` and no domain left, `workers.dev` is on again unless
-    /// [`Worker::workers_dev`](crate::Worker::workers_dev) says `false`.
+    /// the line can stay or go. With no `triggers::fetch(…)` and no domain left, `workers.dev` stays off until
+    /// [`Worker::workers_dev`](crate::Worker::workers_dev) says `true`.
     pub fn fetch_detached(pattern: impl Into<String>) -> Trigger {
         Trigger(Kind::FetchDetached(pattern.into(), Vec::new()))
     }
@@ -1263,10 +1263,21 @@ impl Worker {
         self.shared_session_hosts = hosts.into_iter().map(Into::into).collect();
         self
     }
+    /// Whether the Worker answers at its `workers.dev` address. `false` turns its preview URLs off too, unless
+    /// [`Worker::preview_urls`] says `true`. `true` says nothing about them.
+    ///
+    /// Without the call, `workers.dev` is off with a domain ([`Worker::domains`]) or a route ([`triggers::fetch`]). With
+    /// neither, it is on for a new Worker, and a deploy leaves it as it is on a Worker that exists.
     pub fn workers_dev(mut self, on: bool) -> Self {
         self.workers_dev = Some(on);
         self
     }
+    /// Whether versions of the Worker answer at URLs of their own on `workers.dev`. Each version runs with the bindings
+    /// it was uploaded with, so with the data of production.
+    ///
+    /// Without the call, they are off with a domain or a route, and with `.workers_dev(false)`. Otherwise they are on
+    /// for a new Worker, and a deploy leaves them as they are on a Worker that exists. With `.workers_dev(true)` beside a
+    /// domain or a route, they stay as they are too, and are off for a new Worker.
     pub fn preview_urls(mut self, on: bool) -> Self {
         self.preview_urls = Some(on);
         self
@@ -2250,15 +2261,17 @@ impl Resolved {
         self.worker.websockets
     }
 
-    /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain or a route (Wrangler's rule:
-    /// on when there are no routes, and a custom domain is a route).
+    /// Whether the first deploy of the mode's Worker turns `workers.dev` on: as [`Worker::workers_dev`] says, and on
+    /// without it when there is no custom domain and no route. On a Worker that exists, a deploy does not turn on what
+    /// the site leaves out.
     pub fn workers_dev(&self) -> bool {
         self.worker.workers_dev.unwrap_or(self.worker.domains.is_empty() && self.worker.routes.is_empty())
     }
 
-    /// Preview URLs follow `workers_dev` unless set (Wrangler's rule).
+    /// The same for the preview URLs: as [`Worker::preview_urls`] says, and without it on when `workers.dev` is on and
+    /// there is no custom domain and no route.
     pub fn preview_urls(&self) -> bool {
-        self.worker.preview_urls.unwrap_or(self.workers_dev())
+        self.worker.preview_urls.unwrap_or(self.workers_dev() && self.worker.domains.is_empty() && self.worker.routes.is_empty(),)
     }
 
     /// This mode as one environment's configuration in Wrangler's shape (the keys of `wrangler.json`), with nothing left to
@@ -3748,13 +3761,13 @@ mod tests {
             "{}",
             r.wrangler_json()
         );
-        // With a domain, workers.dev and the preview URLs are off unless the site says otherwise (Wrangler's rule)
+        // With a domain, workers.dev and the preview URLs are off unless the site says otherwise, each for itself
         assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
         fn kept(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").domains(["example.com"]).workers_dev(true)))
         }
         let r = evaluate(&Ctx::with_env("default", []), &Site::new(kept)).unwrap();
-        assert_eq!((r.workers_dev(), r.preview_urls()), (true, true));
+        assert_eq!((r.workers_dev(), r.preview_urls()), (true, false));
         // No domain: nothing about routes is written
         let r = eval(&[]).unwrap();
         assert!(!r.wrangler_json().contains("routes") && r.workers_dev(), "{}", r.wrangler_json());
