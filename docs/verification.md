@@ -104,7 +104,21 @@ Not run: a host name that has a DNS record of its own (the token of the check co
 | One domain that another Worker has, attached with `PUT /workers/domains` | Cloudflare refuses it: 409, code 100116 |
 | A domain for Previews alone, on a Worker without a production deployment | Cloudflare refuses it: code 100124 |
 
-Not run: the command that changes domains one by one, against the real API. It was tested against a mock API.
+**The command that changes domains one by one, on 2027-01-01** (built from `db7e8038`, with two throwaway host names, all removed afterwards). After each deploy the account's custom domains were read back.
+
+| Case | What was seen |
+|---|---|
+| First deploy with `.domains([A]).preview_domain(B)` | Both attached: A for production alone, B for Previews alone |
+| `.domains([A])` alone | B stays, and the result names it |
+| `.preview_domain(B)` alone | A stays |
+| B set to serve both through the API, then `.domains([A])` | Stops before anything is written |
+| The same, then `.preview_domain_detached(B)` | Stops before anything is written |
+| The same, then `.domains([A, B])` | Passes, and B still serves both |
+| B serves Previews alone, then `.domains([A]).preview_domain_detached(B)` | B is removed, and A stays. The next deploy with the detached line says that there is nothing to remove |
+| `.domains([B])` in place of `.domains([A])` | B is attached and A is removed |
+| A name that has an A record of its own, added to the list | Not in the plan's `conflicting`. Cloudflare refuses the attachment: 409, code 100117. The deploy stops at the custom domain step. The record and the other domain are unchanged |
+
+Not run: a change made in the dashboard while the command runs. It was tested against a mock API.
 
 ## The `_headers` rule limit and merging
 
