@@ -1412,6 +1412,8 @@ impl Worker {
     ///
     /// - `hermet deploy` attaches it, and leaves the Worker's other domains as they are. It is no production domain:
     ///   `workers.dev` and the preview URLs stay as they are without it.
+    /// - A domain that serves production too (set in the Cloudflare dashboard) keeps doing so: the host itself then answers,
+    ///   with production. With a list in [`Worker::domains`] the deploy stops there instead, and says so.
     /// - Without the call, a deploy leaves such a domain as it is. To take it off, write
     ///   [`Worker::preview_domain_detached`].
     pub fn preview_domain(mut self, domain: impl Into<String>) -> Self {

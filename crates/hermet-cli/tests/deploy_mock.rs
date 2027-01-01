@@ -1811,6 +1811,12 @@ fn custom_domains_against_a_mock_api() {
             r#"{{"hostname":"{host}","service":"with-domains","enabled":true,"previews_enabled":false}}"#
         )
     };
+    // The Worker was there before the deploy, with the domains old.example.com and previews.example.com
+    let had_domains = || {
+        let mock = Mock::start(false);
+        mock.exists_with("with-domains", (true, true));
+        mock
+    };
     let plan_call = format!("POST {script}/domains/changeset?replace_state=true");
     let steps = |calls: &[&str]| -> Vec<String> {
         std::iter::once(plan_call.clone())
@@ -1827,7 +1833,7 @@ fn custom_domains_against_a_mock_api() {
     // The domain for Previews stays. workers.dev is set after the domains.
     // workers.dev goes off, as a domain is a route
     with(".domains([\"shop.example.com\", \"www.shop.example.com\"])");
-    let mock = Mock::start(false);
+    let mock = had_domains();
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     assert_domains_phase(
@@ -1863,10 +1869,20 @@ fn custom_domains_against_a_mock_api() {
         "{out}"
     );
 
+    // 1a. The domains that are to go are those of before the upload. Here the Worker is new, so old.example.com came while the
+    // deploy ran: it stays, and the result says so
+    let mock = Mock::start(false);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(ok && mock.find("DELETE ").is_empty(), "{out}");
+    assert!(
+        out.contains("  domains left as they are (attached or changed at Cloudflare while the deploy ran): old.example.com. The next deploy removes them."),
+        "{out}"
+    );
+
     // 1b. Cron triggers fail while custom domains succeed concurrently: the deploy fails on cron triggers,
     // workers.dev is not changed, custom domains are recorded as applied, and the removed hostname is still surfaced
     // (a retry would no longer see that removal)
-    let mock = Mock::start(false);
+    let mock = had_domains();
     mock.fail_cron(true);
     let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
     assert!(!ok, "{out}");
@@ -1952,7 +1968,7 @@ fn custom_domains_against_a_mock_api() {
 
     // 2d. ... and taken off by name
     with(".preview_domain_detached(\"previews.example.com\")");
-    let mock = Mock::start(false);
+    let mock = had_domains();
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     assert_eq!(
@@ -1971,6 +1987,17 @@ fn custom_domains_against_a_mock_api() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok && mock.find("DELETE ").is_empty(), "{out}");
     assert!(out.contains("  Worker::preview_domain_detached: nothing to remove at gone.example.com (there is no such domain); the line can go\n"), "{out}");
+
+    // 2e. A new Worker that is told to take off another Worker's domain: the deploy stops before anything is written
+    let mock = Mock::start(false);
+    *mock.attached.lock().unwrap() = r#"[{"hostname":"gone.example.com","service":"other-worker","enabled":false,"previews_enabled":true}]"#;
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(!ok && out.contains("Failed: custom domains (gone.example.com is a custom domain of the Worker other-worker. No domain was changed.") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert!(
+        mock.log.lock().unwrap().iter().all(|r| r.method == "GET"),
+        "{:?}",
+        mock.routes()
+    );
 
     // 3. Another Worker's domain and a name with a DNS record: the deploy stops, the list is not sent, and workers.dev is
     // not touched (this mode would turn it off: the site keeps the address it had)

@@ -62,7 +62,7 @@ use crate::{
     access,
     api::{Api, Authentication, Body, Credentials, Reply},
     assets, codes,
-    domains::{self, Changes, Wanted},
+    domains::{self, Changes, Removal, Wanted},
     json::Json,
     manifest_check, print_text,
     record::{self, Facts, Record},
@@ -1077,12 +1077,12 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             routes.join().expect("routes plan thread panicked"),
         )
     });
-    let worker = match access_res {
-        Ok((worker, notes)) => {
+    let (worker, domains_planned) = match access_res {
+        Ok((worker, notes, planned)) => {
             for note in &notes {
                 println!("Token: {note}");
             }
-            worker
+            (worker, planned)
         }
         Err((what, why)) => {
             println!("Failed: {what} ({why}). {NOTHING_WRITTEN}");
@@ -1376,7 +1376,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         &name,
         &schedules,
         &queue_plan.attach,
-        domains_wanted.as_ref(),
+        domains_wanted
+            .as_ref()
+            .map(|wanted| (wanted, domains_planned.as_slice())),
     );
     if post.cron.is_ok() {
         done.push("cron triggers");
@@ -1663,7 +1665,7 @@ fn apply_post_upload(
     name: &str,
     schedules: &str,
     attach: &[Attach],
-    domains: Option<&Wanted>,
+    domains: Option<(&Wanted, &[Removal])>,
 ) -> PostUploadOutcome {
     let run_cron = || {
         api_ok(api.call(
@@ -1693,7 +1695,8 @@ fn apply_post_upload(
                 })
             })
         });
-        let domains_handle = domains.map(|wanted| s.spawn(move || domains::set(api, name, wanted)));
+        let domains_handle = domains
+            .map(|(wanted, planned)| s.spawn(move || domains::set(api, name, wanted, planned)));
         let cron = run_cron();
         let queues = queues_handle.map(|h| h.join().expect("queue attach thread panicked"));
         let domains = domains_handle.map(|h| h.join().expect("custom domains thread panicked"));
@@ -2228,31 +2231,36 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     Ok(plan)
 }
 
-/// The reads that say, before anything is written, whether the token can deploy the Worker. `Ok`: the Worker as it is, and
-/// what to tell about the token.
+/// The reads that say, before anything is written, whether the token can deploy the Worker. `Ok`: the Worker as it is,
+/// what to tell about the token, and the custom domains to remove after the upload.
 /// `Err`: what stops the deploy, and why.
 ///
 /// On a Worker that exists, the custom domains are planned here with the call the step after the upload starts with, so
 /// what would stop that step stops the deploy before the upload. The step plans them again: a name can be taken in between.
+/// It removes no domain that is not in the plan made here. When the read did not say whether the Worker exists, the plan is
+/// made too, and the deploy stops without one: which domains were there before would not be known.
 fn check_access(
     api: &Api,
     name: &str,
     domains: Option<&Wanted>,
-) -> Result<(access::Worker, Vec<String>), (&'static str, String)> {
+) -> Result<(access::Worker, Vec<String>, Vec<Removal>), (&'static str, String)> {
     let worker = access::worker(api, name).map_err(|why| ("token", why))?;
     let Some(wanted) = domains else {
-        return Ok((worker, Vec::new()));
+        return Ok((worker, Vec::new(), Vec::new()));
     };
-    let added = match worker {
-        access::Worker::Exists(_) => {
-            domains::plan(api, name, wanted)
-                .map_err(|why| ("custom domains", why))?
-                .add
+    let stop = |why| ("custom domains", why);
+    let (added, planned) = match worker {
+        access::Worker::Exists(_) | access::Worker::Unknown => {
+            let plan = domains::plan(api, name, wanted).map_err(stop)?;
+            (plan.add, plan.remove)
         }
-        access::Worker::New | access::Worker::Unknown => wanted.hosts(),
+        access::Worker::New => {
+            domains::check_detached(api, name, wanted).map_err(stop)?;
+            (wanted.hosts(), Vec::new())
+        }
     };
     let notes = access::zones(api, &added);
-    Ok((worker, notes))
+    Ok((worker, notes, planned))
 }
 
 /// Check queues and, when the manifest needs a session key, read its Worker's secret names concurrently.
@@ -2503,6 +2511,9 @@ fn report(
     }
     if !changes.gone.is_empty() {
         println!("  Worker::preview_domain_detached: nothing to remove at {} (there is no such domain); the line can go", changes.gone.join(", "));
+    }
+    if !changes.late.is_empty() {
+        println!("  {}", domains::late_line(&changes.late));
     }
     if !kept.is_empty() {
         println!("  {}", domains::kept_line(&kept));
@@ -3668,7 +3679,10 @@ mod tests {
             "app",
             "[]",
             &attach,
-            Some(&wanted),
+            Some((
+                &wanted,
+                &[Removal::of_production("d-old", "old.example.com")],
+            )),
         );
 
         assert!(outcome.cron.is_ok());
@@ -3706,7 +3720,10 @@ mod tests {
             "app",
             "[]",
             &[],
-            Some(&wanted),
+            Some((
+                &wanted,
+                &[Removal::of_production("d-old", "old.example.com")],
+            )),
         );
         let cron_err = outcome.cron.unwrap_err();
         let (changes, result) = outcome.domains.unwrap();
