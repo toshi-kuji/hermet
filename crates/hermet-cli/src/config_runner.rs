@@ -44,6 +44,10 @@ pub(crate) enum Ask<'a> {
     Modes,
     /// Every mode, to the end
     All,
+    /// The same, and what the site gives its Previews (`Site::preview`), which is no mode
+    AllAndPreview,
+    /// The configuration of the site's Previews, made from `default`
+    Preview,
 }
 
 /// What the runner printed (one JSON record per line; see `hermet_config::run_cli`), and whether it reported a problem.
@@ -129,10 +133,13 @@ fn run_runner(site: &Path, config: &Path, config_crate: &Path, ask: Ask) -> Resu
         .arg("--target-dir")
         .arg(runner.join("target"));
     cargo.args(["--target", env!("HERMET_HOST_TARGET"), "--"]);
+    cargo.env_remove(hermet_build::CHECK_PREVIEW_ENV);
     match ask {
         Ask::Mode(mode) => cargo.arg(mode),
         Ask::Modes => cargo.arg("--modes"),
         Ask::All => cargo.arg("--all"),
+        Ask::AllAndPreview => cargo.arg("--all").env(hermet_build::CHECK_PREVIEW_ENV, "1"),
+        Ask::Preview => cargo.arg("--preview"),
     };
     // stderr goes to the user as it is: when cloudflare.rs does not compile, that is where the compiler points at the line
     let output = cargo

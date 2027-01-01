@@ -40,7 +40,7 @@ pub use toml;
 
 pub use diag::{Diagnostic, Severity};
 /// The environment variable a build script takes the mode from (`HERMET_MODE`). The CLI sets it for the builds it starts.
-pub use hermet_config::MODE_ENV;
+pub use hermet_config::{CHECK_PREVIEW_ENV, MODE_ENV};
 
 const PATCH_JS: &str = include_str!("../client/hermet-patch.js");
 

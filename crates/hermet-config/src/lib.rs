@@ -131,6 +131,9 @@ pub enum ConfigError {
     AccountIdInvalid(String),
     /// Modes disagree on binding names or kinds (the generated constants are shared by every mode).
     BindingsDiffer(String),
+    /// What [`Site::preview`] gives does not fit production: a binding is missing or not production's, or one connects to
+    /// what production uses.
+    PreviewInvalid(String),
 }
 
 impl ConfigError {
@@ -148,6 +151,7 @@ impl ConfigError {
             ConfigError::WorkerNameInvalid(_) => "deploy.name_invalid",
             ConfigError::AccountIdInvalid(_) => "deploy.account_id_invalid",
             ConfigError::BindingsDiffer(_) => "config.bindings_differ",
+            ConfigError::PreviewInvalid(_) => "config.preview_invalid",
         }
     }
 }
@@ -166,6 +170,7 @@ impl fmt::Display for ConfigError {
             ConfigError::ModesInvalid(why)
             | ConfigError::Invalid(why)
             | ConfigError::BindingsDiffer(why)
+            | ConfigError::PreviewInvalid(why)
             | ConfigError::CompatibilityDateMissing(why)
             | ConfigError::CompatibilityDateInvalid(why)
             | ConfigError::CompatibilityDateOld(why)
@@ -991,6 +996,21 @@ impl<N: AsRef<str>> BindingFor<N> for bindings::AssetsBinding {
     }
 }
 
+/// Which bindings go under which names in [`Preview::env`]: the ones a Preview does not take from production.
+#[diagnostic::on_unimplemented(
+    message = "this binding cannot be given to `Preview::env` under a name of type `{N}`",
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`; a plain name (`&str`, `String`) takes `bindings::text(…)` or `bindings::json(…)`. Durable Objects, Workers AI, Images and the public files are taken from production: they are not written in a Preview"
+)]
+pub trait PreviewBindingFor<N>: BindingFor<N> {}
+impl PreviewBindingFor<D1> for bindings::D1Binding {}
+impl PreviewBindingFor<Kv> for bindings::KvBinding {}
+impl PreviewBindingFor<R2> for bindings::R2Binding {}
+impl PreviewBindingFor<Email> for bindings::SendEmailBinding {}
+impl PreviewBindingFor<Queue> for bindings::QueueBinding {}
+impl PreviewBindingFor<RateLimit> for bindings::RateLimitBinding {}
+impl<N: AsRef<str>> PreviewBindingFor<N> for bindings::TextBinding {}
+impl<N: AsRef<str>> PreviewBindingFor<N> for bindings::JsonBinding {}
+
 /// A JSON value for `bindings::json` and `Worker::observability`. There is no null: the resolved configuration is checked
 /// and sent through the same structures that read `wrangler.toml`, which has no null either, so a null could only be dropped.
 #[derive(Debug, Clone, PartialEq)]
@@ -1674,6 +1694,57 @@ impl Default for Config {
 /// The signature of a mode's function.
 pub type ConfigFn = fn(&Ctx) -> Result<Config, ConfigError>;
 
+/// The function that gives what a site's Previews use ([`Site::preview`]).
+pub type PreviewFn = fn(&Ctx) -> Result<Preview, ConfigError>;
+
+/// What the site's Previews connect to, given by the function of [`Site::preview`]:
+///
+/// ```
+/// use hermet_config::*;
+/// const DB: D1 = D1::binding("DB");
+///
+/// fn preview(_: &Ctx) -> Result<Preview, ConfigError> {
+///     Ok(Preview::new().env(DB, bindings::d1().id("the ID of a database for Previews")))
+/// }
+/// ```
+///
+/// It is the difference from the `default` mode, and only what a Preview must not share with production has a place in it.
+/// Everything else (the Worker's name, the compatibility date, the build, Durable Objects, Workers AI, Images, the public
+/// files) is production's, and writing it here does not compile:
+///
+/// ```compile_fail
+/// use hermet_config::*;
+/// const AI: Ai = Ai::binding("AI");
+/// let _ = Preview::new().env(AI, bindings::ai());
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    /// Holds what `env` was given, and nothing else
+    worker: Worker,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Preview {
+    pub fn new() -> Self {
+        Preview {
+            worker: Worker::new(""),
+        }
+    }
+
+    /// A binding or a value of production, for Previews: the same name as in [`Worker::env`], and another database,
+    /// namespace, bucket or queue. Every one that production has must be given, so that none is forgotten. A value that may be
+    /// the same is written here too.
+    pub fn env<N, B: PreviewBindingFor<N>>(mut self, name: N, binding: B) -> Self {
+        binding.add(name, &mut self.worker);
+        self
+    }
+}
+
 /// A site's modes: one function for `default`, and one per named mode. What `cloudflare.rs` returns from `pub fn site()`.
 ///
 /// The list of modes and the function each one calls come from this one registration. A mode that is not registered is
@@ -1682,6 +1753,8 @@ pub type ConfigFn = fn(&Ctx) -> Result<Config, ConfigError>;
 pub struct Site {
     default: ConfigFn,
     modes: Vec<(String, ConfigFn)>,
+    /// The functions given to [`Site::preview`]. More than one is a mistake, said when they are evaluated
+    previews: Vec<PreviewFn>,
 }
 
 impl Site {
@@ -1690,7 +1763,21 @@ impl Site {
         Site {
             default,
             modes: Vec::new(),
+            previews: Vec::new(),
         }
+    }
+
+    /// What Cloudflare's Worker Previews of the site use in place of production's storage and values ([`Preview`]).
+    ///
+    /// A Preview is no mode: it is made on the Worker of the `default` mode, and takes the rest of its configuration from
+    /// there. The function is called by `hermet check` and by the commands for Previews, and not by a build or a deploy,
+    /// so an environment variable that it reads is needed by those alone. `ctx.mode()` is `default` in it.
+    ///
+    /// A site without D1, KV, R2, queues to send to, Rate Limiting, email and values (`bindings::text`, `bindings::json`)
+    /// needs no call.
+    pub fn preview(mut self, preview: PreviewFn) -> Self {
+        self.previews.push(preview);
+        self
     }
 
     /// Registers a named mode. A name is ASCII letters, digits, `-` and `_`, and does not start with `-` (it is typed as
@@ -1761,7 +1848,11 @@ pub struct Resolved {
 /// Evaluates one mode: the registration and the mode name are checked, then that mode's function runs (and no other),
 /// then the result is checked.
 pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
-    let mut config = site.function(ctx.mode())?(ctx)?;
+    resolve(ctx.mode(), site.function(ctx.mode())?(ctx)?)
+}
+
+/// Checks what a mode's function returned.
+fn resolve(mode: &str, mut config: Config) -> Result<Resolved, ConfigError> {
     let worker = config.worker.clone().ok_or_else(|| {
         ConfigError::Invalid(
             "the configuration has no Worker (call .worker(Worker::new(...)))".into(),
@@ -2612,7 +2703,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         return Err(ConfigError::Invalid(format!("{} names both a binding and a consumer. Give the consumer another name: the site's code gets one constant for each", c.consumer)));
     }
     Ok(Resolved {
-        mode: ctx.mode().to_string(),
+        mode: mode.to_string(),
         config,
         worker,
     })
@@ -2739,6 +2830,164 @@ fn is_calendar_date(date: &str) -> bool {
         _ => return false,
     };
     (1..=days).contains(&day)
+}
+
+/// The configuration of the site's Previews: `production` (the `default` mode, evaluated), with what [`Site::preview`] gives
+/// in the place of its storage and values, and without what starts or publishes production (domains, routes, schedules,
+/// queues it receives from). `Err` when something is missing or connects to what production uses.
+pub fn evaluate_preview(
+    ctx: &Ctx,
+    site: &Site,
+    production: &Resolved,
+) -> Result<Resolved, ConfigError> {
+    let given = match site.previews.as_slice() {
+        [] => Preview::new(),
+        [preview] => preview(ctx)?,
+        _ => {
+            return Err(ConfigError::PreviewInvalid(
+                "Site::preview is called twice. A site has one configuration for its Previews"
+                    .to_string(),
+            ))
+        }
+    };
+    let mut config = production.config.clone();
+    config.worker = Some(preview_worker(
+        &production.worker,
+        given.worker,
+        site.previews.is_empty(),
+    )?);
+    let preview = resolve(production.mode(), config)?;
+    let shared = shared_with_production(&production.worker, &preview.worker);
+    if !shared.is_empty() {
+        return Err(ConfigError::PreviewInvalid(format!(
+            "{}. A Preview would read and write what production uses: give it one of its own",
+            shared.join("; ")
+        )));
+    }
+    Ok(preview)
+}
+
+/// Production's Worker with the bindings and values of its Previews. Every name that is missing is said at once.
+fn preview_worker(
+    production: &Worker,
+    given: Worker,
+    undeclared: bool,
+) -> Result<Worker, ConfigError> {
+    // These hold no data of production: a Preview has objects of its own, and the other two are calls
+    let taken = |storage: &Storage| {
+        matches!(
+            storage,
+            Storage::DurableObject(_) | Storage::Ai | Storage::Images
+        )
+    };
+    let missing: Vec<String> = production
+        .storage
+        .iter()
+        .filter(|(name, storage)| !taken(storage) && !given.storage.iter().any(|(n, _)| n == name))
+        .map(|(name, storage)| format!("{name} ({})", kind_words(storage)))
+        .chain(
+            production
+                .vars
+                .iter()
+                .filter(|(name, _)| !given.vars.iter().any(|(n, _)| n == name))
+                .map(|(name, _)| format!("{name} (a value)")),
+        )
+        .collect();
+    if !missing.is_empty() {
+        let missing = missing.join(", ");
+        return Err(ConfigError::PreviewInvalid(if undeclared {
+            format!("the Previews of this site need what they use in place of production's {missing}. Add .preview(preview) to the Site, with a function that gives each: Ok(Preview::new().env(NAME, …))")
+        } else {
+            format!("production has {missing}, and the function of Site::preview does not give it. Add it with Preview::env (a value that may be the same is written there too)")
+        }));
+    }
+    for (name, storage) in &given.storage {
+        match production.storage.iter().find(|(n, _)| n == name) {
+            Some((_, production)) if kind_words(production) == kind_words(storage) => {}
+            Some((_, production)) => {
+                return Err(ConfigError::PreviewInvalid(format!("the binding {name} is {} in production and {} in Site::preview. The site's code uses one constant for both", kind_words(production), kind_words(storage))))
+            }
+            None => {
+                return Err(ConfigError::PreviewInvalid(format!("the binding {name} ({}) is in Site::preview and not in production (the mode default). Previews have the same bindings", kind_words(storage))))
+            }
+        }
+    }
+    let mut storage: Vec<(&'static str, Storage)> = production
+        .storage
+        .iter()
+        .filter(|(_, storage)| taken(storage))
+        .cloned()
+        .collect();
+    storage.extend(given.storage);
+    Ok(Worker {
+        storage,
+        vars: given.vars,
+        not_given: given.not_given,
+        crons: Vec::new(),
+        consumers: Vec::new(),
+        detached: Vec::new(),
+        trigger_misuse: Vec::new(),
+        routes: Vec::new(),
+        routes_detached: Vec::new(),
+        shared_session_hosts: Vec::new(),
+        domains: Vec::new(),
+        preview_domain: None,
+        preview_domains_detached: Vec::new(),
+        ..production.clone()
+    })
+}
+
+/// What the Previews would share with production by this file, in words. Compared across binding names: production's `DB`
+/// under the name `ARCHIVE` is still production's database.
+fn shared_with_production(production: &Worker, preview: &Worker) -> Vec<String> {
+    let mut shared = Vec::new();
+    for (name, storage) in &preview.storage {
+        let same = production
+            .storage
+            .iter()
+            .find(|(_, other)| match (storage, other) {
+                (Storage::D1(a), Storage::D1(b)) => a.id.eq_ignore_ascii_case(&b.id),
+                (Storage::Kv(a), Storage::Kv(b)) => a.id.eq_ignore_ascii_case(&b.id),
+                // Buckets of one name in two jurisdictions are two buckets
+                (Storage::R2(a), Storage::R2(b)) => {
+                    let jurisdiction = |b: &R2Bucket| {
+                        b.jurisdiction
+                            .clone()
+                            .unwrap_or_else(|| "default".to_string())
+                    };
+                    a.name == b.name && jurisdiction(a) == jurisdiction(b)
+                }
+                (Storage::Queue(a), Storage::Queue(b)) => a.queue == b.queue,
+                // Calls are counted per namespace, across Workers
+                (Storage::RateLimit(a), Storage::RateLimit(b)) => a.namespace == b.namespace,
+                _ => false,
+            });
+        if let Some((other, _)) = same {
+            shared.push(format!(
+                "{name} in Site::preview connects to what production's {other} does ({})",
+                kind_words(storage)
+            ));
+            continue;
+        }
+        // A message to a queue that production receives from would be handled by production
+        if let Storage::Queue(q) = storage {
+            for c in &production.consumers {
+                let what = if c.queue.as_ref() == Some(&q.queue) {
+                    "the queue"
+                } else if c.dead_letter_queue.as_ref() == Some(&q.queue) {
+                    "the dead letter queue"
+                } else {
+                    continue;
+                };
+                shared.push(format!(
+                    "{name} in Site::preview sends to {what} of production's consumer {} ({})",
+                    c.consumer, q.queue
+                ));
+                break;
+            }
+        }
+    }
+    shared
 }
 
 /// Evaluates every mode with the process environment, each with its own context. For commands that look at the whole site
@@ -3464,6 +3713,10 @@ const OBJECT_STORAGE: [&str; 2] = ["sqlite", "legacy-kv"];
 /// The name of the environment variable a build script takes the mode from.
 pub const MODE_ENV: &str = "HERMET_MODE";
 
+/// Set by `hermet check` for the runner: `--all` then also checks what [`Site::preview`] gives. A variable and not an
+/// argument, because the site may have an earlier `hermet-config`, which refuses an argument it does not know.
+pub const CHECK_PREVIEW_ENV: &str = "HERMET_CHECK_PREVIEW";
+
 /// Evaluation from a site's `build.rs`: the mode comes from `HERMET_MODE` (`default` only if unset; empty is an unknown mode), and Cargo is told to run
 /// the build script again when that variable, or any variable the configuration read through `ctx.require_env`, changes.
 /// Without those lines Cargo reuses the previous run, and a changed storage ID or developer name would keep its old value.
@@ -3494,7 +3747,8 @@ pub fn evaluate_in_build_script(site: &Site) -> Result<Resolved, ConfigError> {
 /// The entry point of the small runner program the CLI builds around a site's `cloudflare.rs`:
 /// - `runner <mode>` evaluates that mode. Only that mode's function is called.
 /// - `runner --modes` lists the modes. No function is called, so it needs no environment variables.
-/// - `runner --all` evaluates every mode, to the end.
+/// - `runner --all` evaluates every mode, to the end. With [`CHECK_PREVIEW_ENV`] set, also what [`Site::preview`] gives.
+/// - `runner --preview` evaluates `default`, and the configuration of its Previews from it.
 ///
 /// **Output: one JSON object per line** (a text with a tab or a line break in it stays one record, and what a record is about
 /// is a field, not its position):
@@ -3506,7 +3760,9 @@ pub fn evaluate_in_build_script(site: &Site) -> Result<Resolved, ConfigError> {
 ///   (`"modes":[…]`: the same Worker name in the same account).
 /// - `{"result":"skipped","mode":…,"code":"config.env_missing","message":…}` (`--all` only): only a variable is not set
 ///   (a developer's mode on another machine: not a mistake in the site).
-/// - `{"result":"warning","mode":null,"modes":[…],"code":"config.name_shared","message":…}` (`--all` only).
+/// - `{"result":"warning","mode":null,"modes":[…],"code":"config.name_shared","message":…}` (`--all` only). With the code
+///   `config.preview_skipped`: only a variable that the function of `Site::preview` reads is not set.
+/// - `{"result":"preview","mode":"default",…}`: the answer to `--preview`, with the fields of an `ok` record.
 ///
 /// Exit codes: 0 done; 1 at least one `error` record was printed (`skipped` and `warning` do not count); 2 usage.
 ///
@@ -3534,14 +3790,42 @@ pub fn run_cli(site: &Site) -> std::process::ExitCode {
             ),
         },
         [flag] if flag == "--all" => match evaluate_all(site) {
-            Ok(all) => all_report(all),
+            Ok(all) => {
+                let preview = std::env::var_os(CHECK_PREVIEW_ENV)
+                    .and_then(|_| preview_problem(&Ctx::from_process("default"), site, &all));
+                let (mut lines, mut failed) = all_report(all);
+                if let Some((line, error)) = preview {
+                    lines.push(line);
+                    failed |= error;
+                }
+                (lines, failed)
+            }
             Err(e) => (
                 vec![record("error", None, &[], e.code(), &e.to_string())],
                 true,
             ),
         },
+        [flag] if flag == "--preview" => {
+            let ctx = Ctx::from_process("default");
+            match evaluate(&ctx, site) {
+                Ok(production) => match evaluate_preview(&ctx, site, &production) {
+                    Ok(preview) => (vec![resolved_record("preview", &preview)], false),
+                    Err(e) => (vec![preview_record("error", e.code(), &e)], true),
+                },
+                Err(e) => (
+                    vec![record(
+                        "error",
+                        Some("default"),
+                        &[],
+                        e.code(),
+                        &e.to_string(),
+                    )],
+                    true,
+                ),
+            }
+        }
         [mode] => match evaluate(&Ctx::from_process(mode), site) {
-            Ok(resolved) => (vec![ok_record(&resolved)], false),
+            Ok(resolved) => (vec![resolved_record("ok", &resolved)], false),
             // A registration problem is not this mode's: nothing was evaluated
             Err(e @ ConfigError::ModesInvalid(_)) => (
                 vec![record("error", None, &[], e.code(), &e.to_string())],
@@ -3553,7 +3837,7 @@ pub fn run_cli(site: &Site) -> std::process::ExitCode {
             ),
         },
         _ => {
-            eprintln!("usage: <runner> <mode> | --modes | --all");
+            eprintln!("usage: <runner> <mode> | --modes | --all | --preview");
             return ExitCode::from(2);
         }
     };
@@ -3567,9 +3851,39 @@ pub fn run_cli(site: &Site) -> std::process::ExitCode {
     }
 }
 
-/// A mode's resolved configuration as one record: `{"result":"ok",` followed by the fields of [`Resolved::to_json`].
-fn ok_record(resolved: &Resolved) -> String {
-    format!("{{\"result\":\"ok\",{}", &resolved.to_json()[1..])
+/// A resolved configuration as one record: `{"result":"ok",` followed by the fields of [`Resolved::to_json`].
+fn resolved_record(result: &str, resolved: &Resolved) -> String {
+    format!(
+        "{{\"result\":{},{}",
+        json_string(result),
+        &resolved.to_json()[1..]
+    )
+}
+
+/// A problem with what [`Site::preview`] gives. It is not a mode's.
+fn preview_record(result: &str, code: &str, why: &ConfigError) -> String {
+    record(result, None, &[], code, &format!("for Previews: {why}"))
+}
+
+/// Checks what [`Site::preview`] gives, for `hermet check`: the record to print, and whether it is an error. `None` when
+/// there is nothing to say: the site has no such call, `default` could not be evaluated (said already), or all is well.
+fn preview_problem(
+    ctx: &Ctx,
+    site: &Site,
+    all: &[(String, Result<Resolved, ConfigError>)],
+) -> Option<(String, bool)> {
+    if site.previews.is_empty() {
+        return None;
+    }
+    let (_, production) = all.iter().find(|(mode, _)| mode == "default")?;
+    match evaluate_preview(ctx, site, production.as_ref().ok()?) {
+        Ok(_) => None,
+        Err(e @ ConfigError::EnvMissing(_)) => Some((
+            preview_record("warning", "config.preview_skipped", &e),
+            false,
+        )),
+        Err(e) => Some((preview_record("error", e.code(), &e), true)),
+    }
 }
 
 /// A problem as one record. `mode` is the mode it is about, if it is about one; `modes` lists several when it is about them together.
@@ -3601,7 +3915,7 @@ fn all_report(all: Vec<(String, Result<Resolved, ConfigError>)>) -> (Vec<String>
     for (mode, result) in all {
         match result {
             Ok(r) => {
-                lines.push(ok_record(&r));
+                lines.push(resolved_record("ok", &r));
                 resolved.push(r);
             }
             Err(e @ ConfigError::EnvMissing(_)) => lines.push(record(
@@ -6206,5 +6520,222 @@ mod tests {
             ),
             (true, true, "worker-build --release")
         );
+    }
+
+    const CACHE: Kv = Kv::binding("CACHE");
+    const FILES: R2 = R2::binding("FILES");
+    const SEND: Queue = Queue::binding("SEND");
+    const SLOW: RateLimit = RateLimit::binding("SLOW");
+    const MODEL: Ai = Ai::binding("MODEL");
+
+    /// Production with one binding of each kind that a Preview has to give, and what it takes as it is
+    fn production(_: &Ctx) -> Result<Config, ConfigError> {
+        Ok(base()
+            .public_origin("https://example.com")
+            .account_id("0123456789abcdef0123456789abcdef")
+            .worker(
+                Worker::new("shop")
+                    .compatibility_date("2026-11-13")
+                    .env(DB, bindings::d1().id("prod-id").name("shop"))
+                    .env(CACHE, bindings::kv().id("prod-kv"))
+                    .env(FILES, bindings::r2().name("files"))
+                    .env(SEND, bindings::queue().name("out"))
+                    .env(SLOW, bindings::rate_limit().namespace("1").simple(3, 60))
+                    .env(MODEL, bindings::ai())
+                    .env("GREETING", bindings::text("hello"))
+                    .triggers([
+                        triggers::scheduled("* * * * *"),
+                        triggers::queue(Consumer::named("WORK"))
+                            .name("in")
+                            .dead_letter_queue("dead"),
+                    ])
+                    .domains(["example.com"])
+                    .preview_domain("preview.example.com"),
+            ))
+    }
+    fn own() -> Preview {
+        Preview::new()
+            .env(DB, bindings::d1().id("own-id"))
+            .env(CACHE, bindings::kv().id("own-kv"))
+            .env(FILES, bindings::r2().name("own-files"))
+            .env(SEND, bindings::queue().name("own-out"))
+            .env(SLOW, bindings::rate_limit().namespace("2").simple(3, 60))
+            .env("GREETING", bindings::text("hello"))
+    }
+    fn previewed(site: &Site) -> Result<Resolved, ConfigError> {
+        let ctx = Ctx::with_env("default", []);
+        evaluate_preview(&ctx, site, &evaluate(&ctx, site)?)
+    }
+
+    #[test]
+    fn previews_take_from_production_all_but_what_they_connect_to() {
+        let site = Site::new(production).preview(|_| Ok(own()));
+        let r = previewed(&site).unwrap();
+        assert_eq!((r.mode(), r.worker_name()), ("default", "shop"));
+        assert_eq!(r.public_origin(), Some("https://example.com"));
+        let json = r.to_json();
+        for own in [
+            "own-id",
+            "own-kv",
+            "own-files",
+            "own-out",
+            "MODEL",
+            "0123456789abcdef",
+        ] {
+            assert!(json.contains(own), "{own}: {json}");
+        }
+        for not in [
+            "prod-",
+            "\"files\"",
+            "* * * * *",
+            "example.com\"]",
+            "preview.example.com",
+        ] {
+            assert!(!json.contains(not), "{not}: {json}");
+        }
+        assert!(r.crons().is_empty() && r.domains().is_empty() && r.preview_domain().is_none());
+        // It is no mode, and the modes know nothing of it
+        assert_eq!(site.mode_names().unwrap(), ["default"]);
+        let all = all_report(evaluate_all(&site).unwrap());
+        assert!(!all.1 && all.0.len() == 1, "{all:?}");
+    }
+
+    #[test]
+    fn previews_need_no_call_without_something_of_their_own() {
+        fn plain(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(base().worker(
+                Worker::new("shop")
+                    .compatibility_date("2026-11-13")
+                    .env(MODEL, bindings::ai())
+                    .env("ASSETS", bindings::assets()),
+            ))
+        }
+        assert!(previewed(&Site::new(plain)).is_ok());
+        // Every name that is missing is said at once, and what to write
+        let why = previewed(&Site::new(production)).unwrap_err();
+        assert_eq!(why.code(), "config.preview_invalid");
+        let why = why.to_string();
+        assert!(why.contains("DB (a D1 database), CACHE (a KV namespace), FILES (an R2 bucket), SEND (a queue to send to), SLOW (a Rate Limiting binding), GREETING (a value)") && why.contains("Add .preview(preview) to the Site"), "{why}");
+        let why = previewed(&Site::new(default).preview(|_| Ok(Preview::new())))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.starts_with("production has DB (a D1 database), and the function of Site::preview does not give it"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn previews_share_nothing_with_production() {
+        const OTHER: D1 = D1::binding("OTHER");
+        fn two(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(base().worker(
+                Worker::new("shop")
+                    .compatibility_date("2026-11-13")
+                    .env(DB, bindings::d1().id("abc-1"))
+                    .env(OTHER, bindings::d1().id("abc-2")),
+            ))
+        }
+        // Under another binding's name, and in other letters
+        let why = previewed(&Site::new(two).preview(|_| {
+            Ok(Preview::new()
+                .env(DB, bindings::d1().id("own"))
+                .env(OTHER, bindings::d1().id("ABC-1")))
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            why.starts_with(
+                "OTHER in Site::preview connects to what production's DB does (a D1 database)"
+            ),
+            "{why}"
+        );
+        let cases: [(PreviewFn, &str); 7] = [
+            (|_| Ok(with(CACHE, bindings::kv().id("prod-kv"))), "CACHE in Site::preview connects to what production's CACHE does (a KV namespace)"),
+            (|_| Ok(with(FILES, bindings::r2().name("files").jurisdiction("default"))), "FILES in Site::preview connects to"),
+            (|_| Ok(with(SEND, bindings::queue().name("out"))), "SEND in Site::preview connects to"),
+            (|_| Ok(with(SEND, bindings::queue().name("in"))), "SEND in Site::preview sends to the queue of production's consumer WORK (in)"),
+            (|_| Ok(with(SEND, bindings::queue().name("dead"))), "SEND in Site::preview sends to the dead letter queue of production's consumer WORK (dead)"),
+            (|_| Ok(with(SLOW, bindings::rate_limit().namespace("1").simple(9, 10))), "SLOW in Site::preview connects to"),
+            (|_| Ok(own().env(OTHER, bindings::d1().id("more"))), "the binding OTHER (a D1 database) is in Site::preview and not in production"),
+        ];
+        for (preview, said) in cases {
+            let why = previewed(&Site::new(production).preview(preview)).unwrap_err();
+            assert_eq!(why.code(), "config.preview_invalid", "{why}");
+            assert!(why.to_string().starts_with(said), "{why}");
+        }
+        // A bucket of the same name in another jurisdiction is another bucket
+        assert!(previewed(
+            &Site::new(production)
+                .preview(|_| Ok(with(FILES, bindings::r2().name("files").jurisdiction("eu"))))
+        )
+        .is_ok());
+    }
+
+    /// `own()` with one binding in place of its own
+    fn with<N, B: PreviewBindingFor<N>>(name: N, binding: B) -> Preview {
+        let one = Preview::new().env(name, binding);
+        let mut all = own();
+        for (name, storage) in one.worker.storage {
+            all.worker
+                .storage
+                .iter_mut()
+                .find(|(n, _)| *n == name)
+                .unwrap()
+                .1 = storage;
+        }
+        all
+    }
+
+    #[test]
+    fn mistakes_in_a_preview_are_found_as_in_a_mode() {
+        for (preview, code, said) in [
+            (
+                (|_| Ok(Preview::new().env(DB, bindings::d1()))) as PreviewFn,
+                "config.invalid",
+                "the database ID of DB is not given",
+            ),
+            (
+                |_| Ok(Preview::new().env(DB, bindings::d1().id("<preview-id>"))),
+                "deploy.placeholder",
+                "still a placeholder",
+            ),
+            (
+                |ctx| Ok(Preview::new().env(DB, bindings::d1().id(ctx.require_env("PREVIEW_DB")?))),
+                "config.env_missing",
+                "PREVIEW_DB is not set",
+            ),
+        ] {
+            let site = Site::new(default).preview(preview);
+            let why = previewed(&site).unwrap_err();
+            assert!(
+                why.code() == code && why.to_string().contains(said),
+                "{why}"
+            );
+            // hermet check: an error, or a warning when only a variable is missing
+            let ctx = Ctx::with_env("default", []);
+            let all = [("default".to_string(), evaluate(&ctx, &site))];
+            let (line, error) = preview_problem(&ctx, &site, &all).unwrap();
+            assert_eq!(error, code != "config.env_missing");
+            assert!(
+                line.contains("\"mode\":null") && line.contains("for Previews: "),
+                "{line}"
+            );
+            assert_eq!(line.contains("config.preview_skipped"), !error, "{line}");
+        }
+        let twice = Site::new(default)
+            .preview(|_| Ok(Preview::new()))
+            .preview(|_| Ok(Preview::new()));
+        assert!(previewed(&twice)
+            .unwrap_err()
+            .to_string()
+            .contains("called twice"));
+        // A deploy and a build do not call it
+        fn never_called(_: &Ctx) -> Result<Preview, ConfigError> {
+            panic!("only hermet check and the commands for Previews call this");
+        }
+        let site = Site::new(default).preview(never_called);
+        assert!(evaluate(&Ctx::with_env("default", []), &site).is_ok());
+        evaluate_all(&site).unwrap();
     }
 }

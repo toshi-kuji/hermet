@@ -788,6 +788,64 @@ fn dev(ctx: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new(
     assert!(out.contains("error [config.bindings_differ] cloudflare.rs: the binding STORE is a KV namespace in mode default and a D1 database in mode dev. A binding name must be the same kind in every mode"), "{out}");
 }
 
+/// `hermet check` finds what stops a Preview before one is made. A deploy's own checks do not evaluate it
+#[test]
+fn the_configuration_for_previews_is_checked_with_the_modes() {
+    let site = |call: &str, preview: &str| {
+        Site::new(
+            "previews",
+            &format!(
+                r#"use hermet_config::*;
+const STORE: Kv = Kv::binding("STORE");
+pub fn site() -> Site {{ Site::new(default){call} }}
+fn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().worker(Worker::new("previews-site").compatibility_date("2026-11-13").env(STORE, bindings::kv().id("0123456789abcdef0123456789abcdef")))) }}
+#[allow(dead_code)]
+fn preview(_ctx: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(STORE, bindings::kv().id({preview}))) }}
+"#
+            ),
+        )
+    };
+    let check = |site: &Site, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .arg("check")
+            .args(args)
+            .current_dir(&site.0)
+            .env("PATH", path_with_worker_build())
+            .env_remove("HERMET_MODE")
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let call = ".preview(preview)";
+    let shared = site(call, "\"0123456789ABCDEF0123456789abcdef\"");
+    let (code, out) = check(&shared, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("error [config.preview_invalid] cloudflare.rs: for Previews: STORE in Site::preview connects to what production's STORE does (a KV namespace)"), "{out}");
+    // A mode that is named is checked alone
+    let (code, out) = check(&shared, &["--mode", "default"]);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out) = check(
+        &site(call, "_ctx.require_env(\"HERMET_CHECK_TEST_PREVIEW_ID\")?"),
+        &[],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("warning [config.preview_skipped] cloudflare.rs: for Previews: ")
+            && out.contains("HERMET_CHECK_TEST_PREVIEW_ID is not set"),
+        "{out}"
+    );
+
+    // A site that has no Previews is told nothing
+    for (call, own) in [("", "x"), (call, "ffff456789abcdef0123456789abcdef")] {
+        let (code, out) = check(&site(call, &format!("\"{own}\"")), &[]);
+        assert!(code == 0 && !out.contains("preview"), "{out}");
+    }
+}
+
 fn copy(from: &Path, to: &Path) {
     if from.is_dir() {
         fs::create_dir_all(to).unwrap();

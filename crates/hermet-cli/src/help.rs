@@ -471,6 +471,8 @@ cloudflare.rs binds to <BINDING> in one mode, in order. The database must exist
 
 Options:
   --mode <name>    Mode whose database is used (default: "default")
+  --preview        Use the database for Previews (Site::preview in
+                   cloudflare.rs). Stops if production has it now
   --from <folder>  Folder of the SQL files (default: db/migrations/<BINDING>)
   --plan           Show the database and the files not applied yet, and write
                    nothing (or --dry-run)
@@ -480,7 +482,8 @@ Options:
                    With --plan, show the comparison only
   --dir <folder>   Site folder (default: the current folder)
 
---check and --mark-applied cannot be used together.
+--check and --mark-applied cannot be used together, nor can --mode and
+--preview.
 
 Records: each file and its record in the table hermet_d1_migrations go in one
 batch, so a file that fails leaves neither. A recorded file whose content

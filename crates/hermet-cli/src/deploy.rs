@@ -158,6 +158,14 @@ impl Words {
             account: crate::api::IN_CLOUDFLARE_RS,
         }
     }
+
+    fn of_previews() -> Words {
+        Words {
+            target: "Previews".to_string(),
+            flag: " --preview".to_string(),
+            account: crate::api::IN_CLOUDFLARE_RS,
+        }
+    }
 }
 
 /// Pre-deploy checks: the same ones as `hermet check --deploy`. If there are problems, prints them and returns `None` (no API calls).
@@ -181,13 +189,30 @@ pub(crate) fn guard(
     hermet_version: bool,
     stopped: &str,
 ) -> Result<Option<Checked>, String> {
+    let target = crate::Target::Mode(env);
+    guard_target(dir, target, will_build, hermet_version, stopped)
+}
+
+/// [`guard`] for the configuration of the site's Previews (`Site::preview`), without a build. It is evaluated from that of
+/// `default`, which stops here when the two connect to the same storage.
+pub(crate) fn guard_preview(dir: &Path, stopped: &str) -> Result<Option<Checked>, String> {
+    guard_target(dir, crate::Target::Preview, false, false, stopped)
+}
+
+fn guard_target(
+    dir: &Path,
+    target: crate::Target,
+    will_build: bool,
+    hermet_version: bool,
+    stopped: &str,
+) -> Result<Option<Checked>, String> {
     let files = target::diagnose_config_files(dir);
     if !files.is_empty() {
         print_text(&files);
         println!("Problems: {}. {stopped}", files.len());
         return Ok(None);
     }
-    let (mut found, resolved) = crate::gather_rust(dir, env, true, false, hermet_version);
+    let (mut found, resolved) = crate::gather_rust(dir, target, true, false, hermet_version);
     let mut worker_build = None;
     if will_build {
         let (tool, path) = match &resolved {
@@ -210,6 +235,10 @@ pub(crate) fn guard(
         println!("Problems: {errors}. {stopped}");
         return Ok(None);
     }
+    let env = match target {
+        crate::Target::Mode(env) => env,
+        crate::Target::Preview => None,
+    };
     let mode = env.unwrap_or("default").to_string();
     let Some(me) = resolved else {
         // Not reachable through gather_rust (no result for the mode is an error there); kept so that a target is never guessed
@@ -222,7 +251,10 @@ pub(crate) fn guard(
         println!("Problems: asked for mode {mode}, but the evaluated configuration is of mode {got}. {stopped}");
         return Ok(None);
     }
-    let words = Words::of(&mode, env);
+    let words = match target {
+        crate::Target::Mode(_) => Words::of(&mode, env),
+        crate::Target::Preview => Words::of_previews(),
+    };
     Ok(Some(Checked {
         me,
         worker_build,
@@ -233,7 +265,7 @@ pub(crate) fn guard(
 
 /// The target Worker name. Checked again before it goes into the API path (`/workers/scripts/<name>`)
 /// (the checks (`guard`) verify the same thing; this guard keeps the path from being built if this is called without them).
-fn worker_name(me: &Resolved) -> Result<String, String> {
+pub(crate) fn worker_name(me: &Resolved) -> Result<String, String> {
     let name = me.name.clone().ok_or("cannot determine the Worker name")?;
     match target::worker_name_problem(&name) {
         Some(problem) => Err(problem),

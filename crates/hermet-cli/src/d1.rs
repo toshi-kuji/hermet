@@ -1,4 +1,4 @@
-//! `hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan]` (2026-11-27).
+//! `hermet d1 migrate <BINDING> [--mode <name> | --preview] [--from <folder>] [--plan]` (2026-11-27).
 //!
 //! Applies numbered SQL files to a D1 database that already exists and that the mode's `cloudflare.rs` binds to `<BINDING>`,
 //! through the Cloudflare REST API (no Wrangler, no Node.js). Creating the database is not Hermet's: it is done once, outside.
@@ -41,6 +41,10 @@
 //!   definition is compared with the names those later statements leave ([`references`]).
 //! - `--check` and `--mark-applied` together are refused (the exit status of `--check` would say 0 while files are left).
 //!
+//! - `--preview` takes the database that the site gives its Previews (`Site::preview`) in place of a mode's. When a version of
+//!   the Worker that is deployed now has the same database, or that cannot be read, the command stops before it reads or
+//!   writes the database, with `--plan` and `--check` too.
+//!
 //! The checks are those of `hermet check --deploy` for the mode (no build). A D1 ID that is not a UUID (the IDs of local-only
 //! modes) stops before any API call.
 
@@ -59,6 +63,7 @@ use crate::{
     api::{Api, Authentication, Body},
     deploy::{self, Checked},
     json::Json,
+    production,
 };
 
 /// The table that records applied files
@@ -1703,6 +1708,20 @@ fn database(checked: &Checked, binding: &str) -> Result<(String, Option<String>)
     ))
 }
 
+/// Whether the database for Previews is one that production has in a version deployed now, under any name. The comparison with
+/// production's part of `cloudflare.rs` was made when the configuration was evaluated.
+fn not_in_production(api: &Api, checked: &Checked, binding: &str, db: &str) -> Result<(), String> {
+    let name = deploy::worker_name(&checked.me)?;
+    let used = production::databases(api, &name).map_err(|why| format!("whether production uses this database is not known, as what the Worker {name} connects to could not be read ({why})"))?;
+    match used.iter().find(|d| d.id.eq_ignore_ascii_case(db)) {
+        None => Ok(()),
+        Some(production) => Err(format!(
+            "{binding} in Site::preview is the D1 database ({db}) that production has now: the deployed Worker {name} binds it to {}. Give Previews a database of their own",
+            display_text(&production.binding)
+        )),
+    }
+}
+
 /// Why a request did not succeed
 enum Failure {
     /// D1 answered and refused it
@@ -1964,13 +1983,13 @@ fn read_history_entry(api: &Api, db: &str, name: &str) -> Result<Option<(String,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
-    let usage = "usage: hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan | --check | --mark-applied [--plan]] [--dir <site folder>]";
+    let usage = "usage: hermet d1 migrate <BINDING> [--mode <name> | --preview] [--from <folder>] [--plan | --check | --mark-applied [--plan]] [--dir <site folder>]";
     let Some(("migrate", args)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) else {
         return Err(usage.to_string());
     };
-    // --from, --plan, --check and --mark-applied are this command's; the rest (--mode, --dir) are read as by deploy
-    let (mut from, mut plan_only, mut check, mut mark, mut rest) =
-        (None, false, false, false, Vec::new());
+    // --from, --plan, --check, --mark-applied and --preview are this command's; the rest (--mode, --dir) are read as by deploy
+    let (mut from, mut plan_only, mut check, mut mark, mut preview, mut rest) =
+        (None, false, false, false, false, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1979,6 +1998,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             "--check" => (plan_only, check) = (true, true),
             // Record the files as applied without running them, after comparing their definitions with the database's
             "--mark-applied" => mark = true,
+            // The database of the site's Previews (Site::preview)
+            "--preview" => preview = true,
             "--from" => {
                 from = Some(PathBuf::from(
                     it.next()
@@ -1999,6 +2020,9 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         rest: words,
         input,
     } = deploy::options(&rest, "d1 migrate", true)?;
+    if preview && env.is_some() {
+        return Err("d1 migrate: --preview and --mode cannot be used together (Previews are made from the mode default)".to_string());
+    }
     let binding = match words.as_slice() {
         [b] => *b,
         _ => return Err(usage.to_string()),
@@ -2015,7 +2039,12 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     let auth = Authentication::prepare(&dir, input)?;
-    let Some(checked) = deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)? else {
+    let checked = if preview {
+        deploy::guard_preview(&dir, deploy::NO_API)?
+    } else {
+        deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)?
+    };
+    let Some(checked) = checked else {
         return Ok(ExitCode::from(1));
     };
     let (db, db_name) = match database(&checked, binding) {
@@ -2032,6 +2061,13 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     ) else {
         return Ok(ExitCode::from(1));
     };
+    // Before the database is read: it may be production's
+    if preview {
+        if let Err(why) = not_in_production(&api, &checked, binding, &db) {
+            println!("Failed: {why}. No migration was applied");
+            return Ok(ExitCode::from(1));
+        }
+    }
     println!(
         "Database: {binding} -> {} ({db}), {}",
         display_text(db_name.as_deref().unwrap_or("unnamed")),
@@ -2110,9 +2146,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                     .map(|m| m.name.as_str())
                     .collect::<Vec<_>>()
                     .join(", "),
-                env.as_deref()
-                    .map(|m| format!(" --mode {m}"))
-                    .unwrap_or_default()
+                match env.as_deref() {
+                    Some(m) => format!(" --mode {m}"),
+                    None if preview => " --preview".to_string(),
+                    None => String::new(),
+                }
             );
             return Ok(ExitCode::from(1));
         }

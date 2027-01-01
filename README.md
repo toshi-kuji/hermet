@@ -344,6 +344,7 @@ Three files of the minimal site differ: `src/components/mod.rs` has the type of 
 | | (the other site routes a path to it) | `Config::base_path("/blog")` beside `.worker(…)`, for a whole site under a path (Hermet's own) ([a whole site under a path](#a-whole-site-under-a-path-base_path)) |
 | Public files | `assets: { htmlHandling, notFoundHandling }` | `.assets(Assets::new().html_handling(…).not_found_handling(…))` |
 | Observability | `observability: { … }` | `.observability(Json::obj([…]))`, in Wrangler's key names |
+| What Previews use instead | (`previews` in Wrangler's configuration file) | `Site::new(default).preview(preview)`, with `Preview::new().env(DB, …)` ([storage for Previews](#storage-for-previews)) |
 | The account | `accountId` beside `worker` | `Config::account_id(…)` beside `.worker(…)` |
 
 ```rust
@@ -4140,7 +4141,7 @@ async fn home(req: Incoming, _env: Bindings) -> Result<Flow> {
 
 ### D1 migrations (`hermet d1 migrate`)
 
-`hermet d1 migrate <BINDING>` applies numbered SQL files to a D1 database that already exists, through the Cloudflare API (no Wrangler, no Node.js). The database is the one `cloudflare.rs` binds to `<BINDING>` in the mode (`--mode`, `default` without it); creating it is not Hermet's (do it once, in the dashboard or with the API).
+`hermet d1 migrate <BINDING>` applies numbered SQL files to a D1 database that already exists, through the Cloudflare API (no Wrangler, no Node.js). The database is the one `cloudflare.rs` binds to `<BINDING>` in the mode (`--mode`, `default` without it), or the one for [Previews](#storage-for-previews) (`--preview`); creating it is not Hermet's (do it once, in the dashboard or with the API).
 
 ```sh
 CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB --plan      # the database it resolves to, and the files not applied yet; writes nothing
@@ -4160,6 +4161,35 @@ CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB             # applies db/migration
 - **A database whose tables were made some other way** (by hand, with `wrangler d1 execute`) from the same SQL: `hermet d1 migrate <BINDING> --mark-applied` records the files as applied **without running them**. Before it writes a record it compares every `CREATE TABLE` and `CREATE INDEX` of the files with the database's own definitions (`sqlite_master`; whitespace outside quotes, comments, `IF NOT EXISTS` and quotes around the name are not differences, anything else is: a default `'a, b'` is not `'a,b'`). A table that refers to a table or a column that a later statement renames is compared with those names as the rename leaves them, because SQLite rewrites its `REFERENCES` (`REFERENCES authors(id)` becomes `REFERENCES "people"(id)`; a rename away and back leaves the name in quotes). A view, a trigger and a virtual table (`CREATE VIEW`, `CREATE TRIGGER`, `CREATE VIRTUAL TABLE`) are looked for by name, as what they are (a trigger goes with the table or view it is on); their text is not compared, so one dropped and made again with another text is not told apart. One that is missing or different stops everything, and nothing is written. The database is compared as it is now, which is what all the files leave. Every file is compared, the ones recorded already too: what a later file does to a table is checked from the file that made it. What a later statement drops (a table, an index, the indexes of a dropped table) must be gone, and so must every name a table had before a rename, unless a later statement makes the name again. A table that a later statement alters must still be in the database, under its last name if it was renamed, with each column the later statements add or rename to and without each column they drop; only its definition is not compared (a table that is only renamed is compared under its new name; an index whose table or column is renamed is looked for, not compared, because SQLite rewrites it). So a database on which the files were only partly run gets nothing recorded: the test runs the comparison against what a real SQLite holds after every prefix of 42 sets of files, the samples' own among them. A `DROP` of something no file makes (a table made by hand) is checked too: it must be gone. What is not checked, and is reported so: the rows a file inserts or changes, and an `ALTER` of a table that no file makes. These changes need to be checked separately before using `--mark-applied`. `--mark-applied --plan` shows the comparison and writes nothing (`--check` with `--mark-applied` is refused). It is also the way onto a database that has Wrangler's migration history (`d1_migrations`) and none of Hermet's, where the ordinary command and `--check` stop: nothing is run, and Wrangler's table is left as it is. The shop and the law sample were brought over this way (their tables predate `hermet d1 migrate`).
 - The token needs D1 edit permission. The account is chosen as for `hermet deploy`.
 - `examples/status`, `examples/knowledge-base`, `examples/shop` and `examples/law` keep their tables this way (`db/migrations/<BINDING>/`), and their deploy workflows run `--check` first.
+
+#### Storage for Previews
+
+Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) run a branch's code on production's Worker name, with an address of their own. Give them storage of their own in `cloudflare.rs`:
+
+```rust
+pub fn site() -> Site {
+    Site::new(default).preview(preview)
+}
+
+fn preview(_: &Ctx) -> Result<Preview, ConfigError> {
+    Ok(Preview::new().env(DB, bindings::d1().id("…").name("my-site-preview-db")))
+}
+```
+
+Hermet has no command that makes a Preview yet ([#87](https://github.com/toshi-kuji/hermet/issues/87)). What works now is the check of this configuration, and applying migrations to its D1 databases:
+
+```sh
+CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB --preview --plan   # the database for Previews, and the files not applied yet; writes nothing
+CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB --preview          # applies them
+```
+
+- `Preview::new()` takes what production has of these, under the same names: D1, KV, R2, queues to send to, Rate Limiting, email (`send_email`), and the values of `bindings::text` and `bindings::json`. All of them are needed: nothing is taken from production silently. A site that has none of these needs no `.preview(…)`.
+- The rest is production's (the configuration of the `default` mode): the account, the Worker's name, the compatibility date and flags, `limits`, the base path, Durable Object classes, and the bindings to Workers AI, Images and the public files. Naming one of these bindings in `Preview` does not compile. Scheduled jobs, queues to receive from, routes and domains are left out.
+- **Nothing that Previews name may be production's.** The comparison is across binding names: a D1 database or KV namespace with the same ID, an R2 bucket with the same name and jurisdiction, a queue that production sends to, receives from or uses as a dead letter queue, and a Rate Limiting namespace. The error is `config.preview_invalid`.
+- `hermet check` evaluates the configuration for Previews with the modes, and calls no API. If it cannot be evaluated only because an environment variable is not set, that is a warning (`config.preview_skipped`). `hermet check --mode <name>`, `hermet build`, `hermet dev` and `hermet deploy` do not evaluate it. It is evaluated after `default`, so the environment variables that `default` requires are needed too.
+- `hermet d1 migrate <BINDING> --preview` also asks Cloudflare which D1 databases production has now, because a branch may have changed production's part of `cloudflare.rs`. It reads every version in the current deployment. If one of them has the database, under any binding name, or if this cannot be read, the command stops before it reads or writes the database (also with `--plan`, `--check` and `--mark-applied`). If Cloudflare says that the Worker does not exist or was never deployed, only the comparison within `cloudflare.rs` is made.
+- What is not compared: storage that production reaches in another way (a token in a secret, another Worker), and what versions outside the current deployment have. An email that a Preview sends is really sent: restrict its destinations (`.allowed_destination_addresses([…])`).
+- The token needs `Workers Scripts: Read` for this, in addition to D1 edit permission. Without `--preview`, no such call is made and the permission is not needed. `--preview` and `--mode` cannot be used together.
 
 ### Scheduled jobs and the purge queue
 
@@ -4216,6 +4246,7 @@ The build fails on mistakes like these:
 - `hermet::asset_url!` or `url("…")` for a file that is not in `assets/`, that is a symbolic link, or whose kind or name is not allowed; `hermet::asset_url!` on a site that has a `static/` directory
 - In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, a path starting with `_worker.js`, more than 30 files
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
+- The configuration for Previews (`Site::preview`, without `--mode`): a binding that production has and it does not give, or the other way round; storage, a queue or a Rate Limiting namespace that production has too (`config.preview_invalid`; see [storage for Previews](#storage-for-previews))
 - A `fetch("/…")` in the site's JavaScript when the mode has a base path: a warning (`base_path.fetch`), since the request goes to the other site of the host ([a whole site under a path](#a-whole-site-under-a-path-base_path))
 - Routes in `cloudflare.rs` (every mode): a pattern that is not a host name and a path, with a `*` anywhere but at the end; a pattern written twice, or both added and detached; a host in `shared_session_hosts` that no route has. With `--deploy`, a site with sessions and a route whose host is not in `shared_session_hosts` (`deploy.route_sessions`)
 - Queues in `cloudflare.rs` (every mode): a binding that sends or a consumer without the name of its queue; a consumer name that cannot be a Rust constant, is used twice, or is also a binding's name; two consumers on one queue; a queue that is both received from and declared as detached (`triggers::queue_detached`), or declared as detached twice; a dead letter queue that is the consumer's own queue, or dead letter queues that lead back to it through the other consumers (a ring); `max_batch_size` outside 1 to 100, `max_batch_timeout` outside 0 to 60, `max_retries` outside 0 to 100, `max_concurrency` outside 1 to 250, `retry_delay` outside 0 to 86400; a queue's setting on `triggers::scheduled(…)` or `triggers::queue_detached(…)`; modes that do not declare the same consumers (`config.bindings_differ`)
@@ -4889,7 +4920,7 @@ hermet deploy --mode dev --no-build
   - Another Worker's consumer is never changed or removed.
   - The token: by the description of Cloudflare's API, a token that may edit Workers scripts (which a deploy needs already) may also read the account's queues and attach and remove a consumer; the account permission "Queues" (Edit) is accepted for the same calls. This was read from the API's description. The deploy was run against Cloudflare with a token whose permissions could not be read from the run, so which permission it used is not confirmed.
 - **The token is checked before anything is written.** After the build and the local checks (the same with `--no-build`, `--token-prompt` and `--token-helper`), `hermet deploy` reads the Worker's `workers.dev` setting. If Cloudflare refuses that read, the deploy stops with `Failed: token (…). Nothing was written to Cloudflare`. The message says whether the token itself is not valid (mistyped, deleted, disabled or expired) or the permission is missing.
-  - **What a deploy needs**: `Workers Scripts: Edit` on the account. By Cloudflare's documentation, the bindings to D1, KV and R2 take no permission of their own at a deploy, so none is asked for (`hermet d1 migrate` does need D1 edit permission). Adding or removing a custom domain also takes `Workers Routes: Edit` on its zone. A mode with routes takes `Workers Routes: Edit` and `Zone: Read` on the zone of each.
+  - **What a deploy needs**: `Workers Scripts: Edit` on the account. By Cloudflare's documentation, the bindings to D1, KV and R2 take no permission of their own at a deploy, so none is asked for (`hermet d1 migrate` does need D1 edit permission, and with `--preview` also `Workers Scripts: Read`). Adding or removing a custom domain also takes `Workers Routes: Edit` on its zone. A mode with routes takes `Workers Routes: Edit` and `Zone: Read` on the zone of each.
   - **Custom domains.** On a Worker that exists, the plan of the domains is read here too, so a domain that cannot be attached stops the deploy before the upload. For the zone of each domain to be added, the deploy tries to read the Workers routes. If it cannot, it prints a line that starts with `Token:`, names the permission, and goes on.
   - **What this does not tell**: a token that may read and not write passes. The first write is then refused, and the message names the permission. When the check cannot be answered (a network failure, an error at Cloudflare), the deploy goes on as it did before.
   - Which permission each call takes was read from Cloudflare's documentation on 2026-12-30, and the check was run against a mock of the API. On Cloudflare, a deploy to an account the token cannot use was stopped before any write the same day. Tokens of limited permissions were not tried. `hermet check --deploy` calls no API and does not look at the token.

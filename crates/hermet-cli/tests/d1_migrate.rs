@@ -32,6 +32,7 @@ use std::{
 use hermet_build::{diag::json_string, json::Json};
 
 const DB: &str = "11111111-2222-3333-4444-555555555555";
+const PREVIEW_DB: &str = "aaaaaaaa-2222-3333-4444-555555555555";
 
 enum MarkBatchFail {
     /// D1 refuses the batch (rolled back; nothing committed)
@@ -57,6 +58,10 @@ struct State {
     broken: bool,
     /// The record of a LOSE_PENDING batch, not in the history yet: (name, sha256)
     pending: Option<(String, String)>,
+    /// What is asked about the Worker that serves production: (the end of the path, the answer)
+    production: Vec<(&'static str, String)>,
+    /// The paths of those requests, in order
+    asked: Vec<String>,
     /// What the database already has, for --mark-applied: (name, the SQL sqlite_master holds)
     schema: Vec<(String, String)>,
 }
@@ -138,7 +143,20 @@ fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
     let ok = |results: &str| {
         Answer::Json(format!("{{\"success\":true,\"errors\":[],\"result\":[{{\"results\":[{results}],\"success\":true}}]}}"))
     };
-    if !path.ends_with(&format!("/accounts/acct123/d1/database/{DB}/query")) {
+    if let Some(of_worker) = path
+        .split_once("/accounts/acct123/workers/scripts/migrate-site/")
+        .map(|(_, end)| end)
+    {
+        let mut s = state.lock().unwrap();
+        s.asked.push(of_worker.to_string());
+        if let Some((_, reply)) = s.production.iter().find(|(end, _)| *end == of_worker) {
+            return Answer::Json(reply.clone());
+        }
+    }
+    if ![DB, PREVIEW_DB]
+        .iter()
+        .any(|db| path.ends_with(&format!("/accounts/acct123/d1/database/{db}/query")))
+    {
         return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"unexpected path\"}],\"result\":null}".to_string());
     }
     let req = Json::parse(body).unwrap_or_else(|| panic!("invalid JSON request body: {body}"));
@@ -1413,5 +1431,178 @@ fn mark_applied_chunks_large_batches_and_retries_without_duplicates() {
     );
     assert_eq!(mock.writes(), ["BATCH RECORD 0108_row.sql"]);
     assert_eq!(mock.applied().len(), 108);
+    let _ = fs::remove_dir_all(site.parent().unwrap());
+}
+
+/// `--preview`: the database for Previews. What production has deployed now is read first, and nothing is read from or written
+/// to a database it has, or when it cannot be read.
+#[test]
+fn previews_have_their_own_database_and_productions_is_never_touched() {
+    let (site, repo) = site("preview");
+    let config = |production: &str, call: &str| {
+        fs::write(
+            site.join("cloudflare.rs"),
+            format!(
+                r#"use hermet_config::*;
+pub const APP_DB: D1 = D1::binding("APP_DB");
+pub fn site() -> Site {{ Site::new(default){call} }}
+fn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().worker(Worker::new("migrate-site").compatibility_date("2026-11-13").env(APP_DB, bindings::d1().id("{production}").name("migrate-site-db")))) }}
+#[allow(dead_code)]
+fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP_DB, bindings::d1().id("{PREVIEW_DB}").name("for-previews"))) }}
+"#
+            ),
+        )
+        .unwrap();
+    };
+    let preview = ".preview(preview)";
+    fs::write(
+        site.join("db/migrations/APP_DB/0001_items.sql"),
+        "CREATE TABLE items (id INTEGER PRIMARY KEY);",
+    )
+    .unwrap();
+    let mock = Mock::start();
+    let production = |answers: Vec<(&'static str, String)>| {
+        let mut s = mock.state.lock().unwrap();
+        s.production = answers;
+        s.asked.clear();
+    };
+    let asked = || mock.state.lock().unwrap().asked.clone();
+    let good = |result: &str| format!("{{\"success\":true,\"errors\":[],\"result\":{result}}}");
+    let bad = |code: u32| {
+        format!("{{\"success\":false,\"errors\":[{{\"code\":{code},\"message\":\"x\"}}],\"result\":null}}")
+    };
+    let deployments = good(
+        r#"{"deployments":[{"versions":[{"version_id":"a1","percentage":90},{"version_id":"b2","percentage":10}]},{"versions":[{"version_id":"c3","percentage":100}]}]}"#,
+    );
+    let version =
+        |bindings: &str| good(&format!("{{\"resources\":{{\"bindings\":[{bindings}]}}}}"));
+    let d1 =
+        |name: &str, id: &str| format!("{{\"type\":\"d1\",\"name\":\"{name}\",\"id\":\"{id}\"}}");
+    let run = |args: &[&str]| {
+        let mut all = vec!["d1", "migrate", "APP_DB"];
+        all.extend(args);
+        hermet(&site, &repo, &mock, &all)
+    };
+
+    // Stopped before any API call: with a mode, with no database for Previews, and with production's in cloudflare.rs
+    for (own, call, args, said) in [
+        (
+            DB,
+            preview,
+            &["--preview", "--mode", "default"][..],
+            "--preview and --mode cannot be used together",
+        ),
+        (
+            DB,
+            "",
+            &["--preview"],
+            "the Previews of this site need what they use in place of production's APP_DB (a D1 database)",
+        ),
+        (
+            PREVIEW_DB,
+            preview,
+            &["--preview"],
+            "APP_DB in Site::preview connects to what production's APP_DB does",
+        ),
+    ] {
+        config(own, call);
+        let (code, out) = run(args);
+        assert!(code != Some(0) && out.contains(said), "{code:?} {out}");
+        assert!(asked().is_empty() && mock.queries().is_empty(), "{out}");
+    }
+    config(DB, preview);
+
+    // Deployed, in a version that has a part of the traffic, under another name and in other letters
+    let shared = vec![
+        ("deployments", deployments.clone()),
+        ("versions/a1", version(&d1("APP_DB", DB))),
+        (
+            "versions/b2",
+            version(&format!(
+                "{{\"type\":\"ai\",\"name\":\"AI\"}},{}",
+                d1("OLD_DB", &PREVIEW_DB.to_uppercase())
+            )),
+        ),
+    ];
+    for args in [
+        &["--preview"][..],
+        &["--preview", "--plan"],
+        &["--preview", "--check"],
+        &["--preview", "--mark-applied"],
+    ] {
+        production(shared.clone());
+        let (code, out) = run(args);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(out.contains("APP_DB in Site::preview is the D1 database (aaaaaaaa-2222-3333-4444-555555555555) that production has now: the deployed Worker migrate-site binds it to OLD_DB"), "{out}");
+        assert_eq!(asked(), ["deployments", "versions/a1", "versions/b2"]);
+        assert!(mock.queries().is_empty(), "{out}");
+    }
+
+    // Not known is not "no": a refusal, an answer in another form, a version that is not there
+    for answers in [
+        vec![("deployments", bad(10000))],
+        vec![("deployments", good("{}"))],
+        vec![("deployments", good(r#"{"deployments":[{"versions":[]}]}"#))],
+        vec![
+            ("deployments", deployments.clone()),
+            ("versions/a1", bad(7999)),
+        ],
+        vec![
+            ("deployments", deployments.clone()),
+            ("versions/a1", bad(10007)),
+        ],
+        vec![
+            ("deployments", deployments.clone()),
+            ("versions/a1", good("{}")),
+        ],
+        vec![
+            ("deployments", deployments.clone()),
+            ("versions/a1", version(r#"{"type":"d1","name":"APP_DB"}"#)),
+        ],
+    ] {
+        production(answers.clone());
+        let (code, out) = run(&["--preview"]);
+        assert_eq!(code, Some(1), "{answers:?} {out}");
+        assert!(
+            out.contains("whether production uses this database is not known")
+                && out.contains("No migration was applied"),
+            "{answers:?} {out}"
+        );
+        assert!(mock.queries().is_empty(), "{out}");
+    }
+
+    // Production has another: applied to the database for Previews, and --check says how to apply
+    let apart = vec![
+        ("deployments", deployments.clone()),
+        ("versions/a1", version(&d1("APP_DB", DB))),
+        ("versions/b2", version("")),
+    ];
+    production(apart);
+    let (code, out) = run(&["--preview", "--check"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("Apply with: hermet d1 migrate APP_DB --preview"),
+        "{out}"
+    );
+    let (code, out) = run(&["--preview"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(&format!(
+            "Database: APP_DB -> for-previews ({PREVIEW_DB}), Previews"
+        )),
+        "{out}"
+    );
+    assert_eq!(mock.applied(), ["0001_items.sql"]);
+
+    // Never deployed, as Cloudflare says it: nothing to compare with
+    for none in [bad(10007), good(r#"{"deployments":[]}"#)] {
+        production(vec![("deployments", none)]);
+        let (code, out) = run(&["--preview", "--check"]);
+        assert_eq!(code, Some(0), "{out}");
+    }
+    // Without --preview the Worker is not asked about
+    production(Vec::new());
+    assert_eq!(run(&["--plan"]).0, Some(0));
+    assert!(asked().is_empty());
     let _ = fs::remove_dir_all(site.parent().unwrap());
 }
