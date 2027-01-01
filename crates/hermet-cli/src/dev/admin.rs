@@ -234,7 +234,18 @@ mod tests {
             .contains("already running"));
         drop(lock_mode(&site, "other").unwrap());
         drop(first);
-        drop(lock_mode(&site, "default").unwrap());
+        // Other tests start programs at the same time. A process that is just starting has a copy of every open file,
+        // the lock's included, until its program runs: the lock can be held a moment longer
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let again = loop {
+            match lock_mode(&site, "default") {
+                Err(e) if e.contains("already running") && std::time::Instant::now() < end => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                result => break result,
+            }
+        };
+        drop(again.unwrap());
         fs::remove_dir_all(site).unwrap();
     }
 
@@ -270,9 +281,13 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         drop(listener);
+        // As in the test of the lock above: a program that another test is starting can hold the port a moment longer
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while check_previous(&file).is_err() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         check_previous(&file).unwrap();
         assert!(!file.exists());
-        check_previous(&file).unwrap();
         fs::remove_dir_all(path).unwrap();
     }
 

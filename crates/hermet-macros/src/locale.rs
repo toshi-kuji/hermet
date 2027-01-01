@@ -4,7 +4,7 @@
 //! and written in its canonical case), its prefix in a URL, and its direction. The impl it writes has only the result,
 //! as `match` arms, so a site's Wasm holds no table and no code to decide them.
 //!
-//! The direction comes from Unicode CLDR ([`crate::cldr_direction`], made by `scripts/cldr-direction.cjs`), in this
+//! The direction comes from Unicode CLDR ([`crate::cldr_direction`], made by `scripts/cldr-direction.mjs`), in this
 //! order:
 //! 1. what the site writes: `#[locale(dir = "rtl")]`;
 //! 2. the script subtag of the tag (`az-Arab` is right to left, `ar-Latn` left to right);

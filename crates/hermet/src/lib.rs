@@ -57,7 +57,7 @@ pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, 
 pub use form::{
     FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules,
 };
-pub use hermet_macros::{build_time, html, static_url, template, FormInput, Locale};
+pub use hermet_macros::{asset_url, build_time, html, static_url, template, FormInput, Locale};
 pub use http::{
     allow_header, cookie_value, island_query, names_status_429, origin_allowed,
     same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX,
@@ -139,7 +139,8 @@ pub use queue::{MessageOf, QueueSender};
 pub struct Generated {
     /// The `<script>` placed at `{hermet:head}`
     pub head: &'static str,
-    /// A Content-Security-Policy built from hashes only (plan chapter 11)
+    /// A Content-Security-Policy built from hashes only (plan chapter 11). The policy the site sends also allows the images and
+    /// the fonts that `asset_url!` names, which are known once the site is compiled: [`App::new`] adds them
     pub csp: &'static str,
     /// External origins a form submission may redirect to (`form_redirects` in Cargo.toml). The same normalized list as the CSP `form-action`
     pub form_redirects: &'static [&'static str],
@@ -151,6 +152,10 @@ pub struct Generated {
     /// declares none, and in a render package of its own (`run_static`), which reads no configuration: there, static
     /// generation passes the origin to the render program (`HERMET_PUBLIC_ORIGIN`)
     pub public_origin: Option<&'static str>,
+    /// The path of its host the site is served under (`Config::base_path` in cloudflare.rs, for the mode that was
+    /// built): `/blog`, or empty for a site at the root. In a render package of its own it is what the build of the
+    /// site gave (`HERMET_BASE_PATH`)
+    pub base_path: &'static str,
     /// The Client Island JS that is loaded only on the pages that have its element (`<script for="x-chart">`): the
     /// Shared Renderer takes the others out of a page's `<head>`, and the Gate sends one ahead of a Server Island's fragment
     /// that has the element. Empty for a site that declares none: its pages are sent as they were rendered
@@ -226,9 +231,152 @@ pub(crate) fn with_head<T>(head: Option<&'static str>, f: impl FnOnce() -> T) ->
     f()
 }
 
+static BASE_PATH: OnceLock<&'static str> = OnceLock::new();
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    /// The base path of a test, which shares its process with the others
+    static BASE_PATH_OF_TEST: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// The path the site is served under (`/blog`), or empty at the root of its host. Called by templates, and where a URL of
+/// the site is written ([`hermet_syntax::base_path`]). Not an API.
+#[doc(hidden)]
+pub fn __base_path() -> &'static str {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if let Some(base) = BASE_PATH_OF_TEST.get() {
+        return base;
+    }
+    BASE_PATH.get().copied().unwrap_or_else(base_path_of_build)
+}
+
+/// The base path before anything has set it: a program that renders at build time can make a part of a page
+/// (`Markup::of`) before it writes the first page. A build gives the base path to the program in the environment, and
+/// Cargo gives a site's tests what the site's build script says (`hermet_build::run_site`).
+#[cfg(not(target_arch = "wasm32"))]
+fn base_path_of_build() -> &'static str {
+    static GIVEN: OnceLock<String> = OnceLock::new();
+    GIVEN.get_or_init(|| {
+        [
+            hermet_syntax::base_path::BASE_PATH_ENV,
+            "HERMET_SITE_BASE_PATH",
+        ]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|base| !base.is_empty()))
+        .unwrap_or_default()
+    })
+}
+
+/// A Worker has no environment of a build. `cached_app!` sets the base path before the manifest runs.
+#[cfg(target_arch = "wasm32")]
+fn base_path_of_build() -> &'static str {
+    ""
+}
+
+/// What the build script of the crate that calls it says (`hermet_build::run_site`; nothing for a site without a base
+/// path), so that a part made in the manifest before `App::new` has the base path too. Not an API.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __set_base_path_of_site {
+    () => {
+        if let Some(base) = option_env!("HERMET_SITE_BASE_PATH") {
+            $crate::set_base_path(base);
+        }
+    };
+}
+
+#[doc(hidden)]
+pub fn set_base_path(base: &'static str) {
+    let _ = BASE_PATH.set(base);
+}
+
+/// Runs a test of a site at `base`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn with_base_path<T>(base: &'static str, f: impl FnOnce() -> T) -> T {
+    struct PutBack(Option<&'static str>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            BASE_PATH_OF_TEST.set(self.0);
+        }
+    }
+    let _put_back = PutBack(BASE_PATH_OF_TEST.replace(Some(base)));
+    f()
+}
+
 #[doc(hidden)]
 pub fn set_head(head: &'static str) {
     let _ = HEAD.set(head);
+}
+
+/// What the build decided, with the policy the site's `asset_url!` ask for. Which files they name is known once the site is
+/// compiled, after the policy was written: the build writes the answer into the Wasm, and `App::new` reads it here
+/// ([`hermet_syntax::ASSETS_POLICY_MARK`]). On the build machine the policy is the written one, and static generation adds
+/// the same to the headers of the generated pages.
+pub(crate) fn with_named_files(generated: &'static Generated) -> &'static Generated {
+    #[cfg(not(target_arch = "wasm32"))]
+    return generated;
+    #[cfg(target_arch = "wasm32")]
+    {
+        const MARK: &str = hermet_syntax::ASSETS_POLICY_MARK;
+        static KINDS: [u8; MARK.len() + 3] = {
+            let mut text = [b'0'; MARK.len() + 3];
+            let mut i = 0;
+            while i < MARK.len() {
+                text[i] = MARK.as_bytes()[i];
+                i += 1;
+            }
+            text[MARK.len() + 1] = b' ';
+            text
+        };
+        thread_local! {
+            // One for each `Generated`, however often the site makes its `App`
+            static WITH_FILES: std::cell::RefCell<Vec<(&'static Generated, &'static Generated)>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        // SAFETY: a reference to a static is valid to read. Volatile, so that the compiler does not take the digits it sees
+        // for the ones that will be there
+        let kinds = unsafe { std::ptr::read_volatile(&KINDS) };
+        let (images, fonts) = (kinds[MARK.len()] == b'1', kinds[MARK.len() + 2] == b'1');
+        if !images && !fonts {
+            return generated;
+        }
+        WITH_FILES.with_borrow_mut(|made| {
+            if let Some((_, with)) = made.iter().find(|(from, _)| std::ptr::eq(*from, generated)) {
+                return *with;
+            }
+            let with: &'static Generated = Box::leak(Box::new(Generated {
+                csp: hermet_syntax::csp_with_files(generated.csp, images, fonts).leak(),
+                ..*generated
+            }));
+            made.push((generated, with));
+            with
+        })
+    }
+}
+
+/// A file of `assets/` that code on the build machine names (`asset_url!`): told to the build when this is the render
+/// program of static generation, which publishes it ([`hermet_syntax::PRERENDER_ASSETS_ENV`]). Not an API.
+#[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn __asset_named(package: &str, rel: &str, url: &str) {
+    use std::{collections::BTreeSet, io::Write, sync::Mutex};
+    static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let Some(list) = std::env::var_os(hermet_syntax::PRERENDER_ASSETS_ENV) else {
+        return;
+    };
+    let line = format!("{package}\t{rel}\t{url}\n");
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    if told.contains(&line) {
+        return;
+    }
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&list)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+    if let Err(e) = written {
+        panic!("cannot write {}: {e}", list.to_string_lossy());
+    }
+    told.insert(line);
 }
 
 /// Loads the file that the site's build.rs created with `hermet_build::run_site` (or `run_static` for a native rendering package).
@@ -243,6 +391,13 @@ macro_rules! generated {
             #[unsafe(link_section = "hermet_public_files")]
             static FILES: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/hermet_public_files")).len()] = *include_bytes!(concat!(env!("OUT_DIR"), "/hermet_public_files"));
         };
+        // What the site's CSS names in assets/, beside what each asset_url! writes (hermet_syntax::ASSETS_SECTION)
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            #[used]
+            #[unsafe(link_section = "hermet_assets")]
+            static NAMED: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets")).len()] = *include_bytes!(concat!(env!("OUT_DIR"), "/hermet_assets"));
+        };
         static GENERATED: $crate::Generated = include!(concat!(env!("OUT_DIR"), "/hermet_gen.rs"));
         &GENERATED
     }};
@@ -253,6 +408,7 @@ macro_rules! generated {
 #[macro_export]
 macro_rules! cached_app {
     ($build:expr) => {{
+        $crate::__set_base_path_of_site!();
         $crate::cached_app($build)
     }};
 }

@@ -13,12 +13,12 @@ caption to D1, and the page shows the photos. The form works without JavaScript.
 hermet dev
 ```
 
-`tests/local.py` sends forms to `hermet dev`: files that are stored and shown as they were sent, and forms that are refused
+`tests/local.mjs` sends forms to `hermet dev`: files that are stored and shown as they were sent, and forms that are refused
 and leave nothing in R2.
 
 ```sh
 hermet build
-sh ../../scripts/with-hermet-dev.sh 8816 / default python3 tests/local.py 8816
+sh ../../scripts/with-hermet-dev.sh 8816 / default node tests/local.mjs 8816
 ```
 
 The sample is not deployed. A site that takes files from everyone also has to decide who removes one.

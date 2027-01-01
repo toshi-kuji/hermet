@@ -24,7 +24,8 @@ use super::{
     STOP_WAIT,
 };
 
-/// The environment variable the command finds the site's address in (`http://127.0.0.1:<port>`).
+/// The environment variable the command finds the site's address in (`http://127.0.0.1:<port>`, and the base path of
+/// a site that has one: `http://127.0.0.1:<port>/blog`).
 const URL_ENV: &str = "HERMET_DEV_URL";
 
 /// Where workerd's output goes, in the mode's folder (`.hermet/dev/<mode>/`). Each run starts it again.
@@ -82,7 +83,7 @@ pub(super) fn run(args: &[String]) -> Result<ExitCode, String> {
     };
     debug_assert!(matches!(launched, Ok(Launched::New)));
 
-    let url = format!("http://127.0.0.1:{}", live.port);
+    let url = format!("http://127.0.0.1:{}{}", live.port, live.base_path);
     println!(
         "Running: {} ({URL_ENV}={url}; the site's log is in {})",
         words.join(" "),

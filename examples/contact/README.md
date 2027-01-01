@@ -12,7 +12,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 | `src/contact.rs` | The checks of the input, the text of the email (plain Rust, tested natively), and the handler, which counts the emails with `ctx.limit_exact` |
 | `src/pages/` | The two views and their HTML. The contact page is also the page shown again when the input is not accepted |
 | `db/migrations/LIMITS/` | The table of the count: `0002_hermet_limits.sql` makes the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`). The table of `0001_sends.sql`, which the sample kept by itself before `Limit::exact` was there, is no longer used; it stays for a site deployed before (see "Upgrading a deployed site") |
-| `tests/local.py` | The form on `hermet dev`: the email that is kept, the answers that send none, the limit, and the brake |
+| `tests/local.mjs` | The form on `hermet dev`: the email that is kept, the answers that send none, the limit, and the brake |
 
 ## What happens on a POST
 
@@ -55,7 +55,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 HERMET_MODE=local cargo test --locked -p hermet-contact   # the checks, the email's text, the migration (6 tests)
 hermet build --mode local
 hermet dev --no-build --mode local                        # http://127.0.0.1:8787
-sh ../../scripts/with-hermet-dev.sh 8794 / local python3 tests/local.py   # 16 checks, on fresh local storage
+sh ../../scripts/with-hermet-dev.sh 8794 / local node tests/local.mjs   # 16 checks, on fresh local storage
 ```
 
 `hermet dev` sends nothing. Each email is logged and kept as a JSON file under `.hermet/dev/local/mail/MAIL/`.

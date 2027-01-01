@@ -50,7 +50,7 @@ pub async fn sitemap(ctx: context::SharedApiGet) -> Result<Option<Text>> {
     Ok(Some(Text::xml(xml)))
 }
 
-/// An XML document for checks (tests/text.cjs). It deliberately contains a <script> in the XHTML namespace.
+/// An XML document for checks (tests/text.mjs). It deliberately contains a <script> in the XHTML namespace.
 /// When opened directly in a browser, the CSP Hermet adds (default-src 'none'; sandbox) must keep it from running.
 pub async fn xml_script_check(_ctx: context::BundledApiGet) -> Result<Option<Text>> {
     Ok(Some(Text::xml(
@@ -58,7 +58,7 @@ pub async fn xml_script_check(_ctx: context::BundledApiGet) -> Result<Option<Tex
     )))
 }
 
-/// Public text for checks (tests/text.cjs): `/checks/{name}`. Fixed paths at the same depth
+/// Public text for checks (tests/text.mjs): `/checks/{name}`. Fixed paths at the same depth
 /// (the page `/checks/route-page`, and `/checks/xml-script.xml`) win regardless of registration order.
 pub async fn route_check(ctx: context::BundledApiGet) -> Result<Option<Text>> {
     Ok(Some(Text::plain(format!(

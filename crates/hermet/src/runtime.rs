@@ -6,6 +6,8 @@ use futures_util::{
     stream::{self, FuturesUnordered},
     StreamExt,
 };
+use hermet_syntax::base_path::{public_url, site_path};
+use std::borrow::Cow;
 use worker::{wasm_bindgen::JsCast, *};
 
 use crate::context;
@@ -559,7 +561,7 @@ pub(crate) async fn load_session(
         return Ok((None, None));
     };
     let Some(parsed) = cookie_header
-        .and_then(|h| cookie_value(h, crate::SESSION_COOKIE))
+        .and_then(|h| cookie_value(h, &crate::session::session_cookie()))
         .and_then(crate::parse_session_cookie)
     else {
         return Ok((None, None));
@@ -1074,7 +1076,7 @@ impl SessionCtl {
         // Account for time spent saving the session and retiring its predecessor.
         let remaining = stored.expires.saturating_sub(now_secs());
         Ok((
-            Cookie::new(crate::SESSION_COOKIE, &value)
+            Cookie::new(&crate::session::session_cookie(), &value)
                 .ok_or(Reject::BadRequest)?
                 .max_age(remaining as u32),
             told,
@@ -1406,7 +1408,7 @@ impl SessionCtl {
             None => (crate::Closing::Complete, None),
         };
         Ok(Ended {
-            cookie: Cookie::new(crate::SESSION_COOKIE, "")
+            cookie: Cookie::new(&crate::session::session_cookie(), "")
                 .ok_or(Reject::BadRequest)?
                 .max_age(0),
             closing,
@@ -3380,6 +3382,35 @@ impl<Lc> Form<Lc> {
     }
 }
 
+/// Sets `Location` to `to`: a path of the site gets the site's base path, and an external URL stays as it is.
+fn set_location(headers: &Headers, to: &str) -> Result<()> {
+    headers.set("location", &public_url(crate::__base_path(), to))
+}
+
+/// The URL of a request as the site's code and routing know it: without the base path. `Err` is the answer to a request
+/// outside it: `/blog` alone goes to `/blog/`, and everything else is 404 (the route of the Worker is `/blog/*`, so neither
+/// comes from Cloudflare; a Worker reached at an address of its own can get them).
+fn site_url(mut url: worker::Url) -> Result<std::result::Result<worker::Url, Response>> {
+    let base = crate::__base_path();
+    if base.is_empty() {
+        return Ok(Ok(url));
+    }
+    if let Some(path) = site_path(base, url.path()) {
+        let path = path.to_string();
+        url.set_path(&path);
+        return Ok(Ok(url));
+    }
+    if url.path() != base {
+        return plain(404, "Not Found").map(Err);
+    }
+    url.set_path(&format!("{base}/"));
+    let headers = write_headers()?;
+    headers.set("location", url.as_str())?;
+    Ok(Err(Response::empty()?
+        .with_status(308)
+        .with_headers(headers)))
+}
+
 /// Turns a form handler's result into a 303 response (shared by every `Form::at`). 400 if the body could not be read (`None`).
 fn form_response(
     fut: Option<Boxed<std::result::Result<Redirect, Reject>>>,
@@ -3387,7 +3418,7 @@ fn form_response(
     Box::pin(async move {
         let redirect = fut.ok_or(Reject::BadRequest)?.await?;
         let headers = write_headers()?;
-        headers.set("location", &redirect.to)?;
+        set_location(&headers, &redirect.to)?;
         for c in &redirect.cookies {
             headers.append("set-cookie", &c.header_value())?;
         }
@@ -4132,7 +4163,7 @@ async fn login_ask<L: LoginLocale>(
         ))));
     }
     let to = flow.code_to(L::login_index(locale));
-    let cookie = Cookie::new(crate::LOGIN_COOKIE, &id)
+    let cookie = Cookie::new(&crate::login::login_cookie(), &id)
         .ok_or(Reject::BadRequest)?
         .max_age(flow.minutes * 60);
     Ok(Redirect::to(to).set_cookie(cookie))
@@ -4168,7 +4199,7 @@ async fn login_check<L: LoginLocale>(
     let refused =
         |why: crate::CodeRefused| Reject::Invalid(page(crate::context::Login { locale }, why));
     let Some(id) = deps
-        .cookie(crate::LOGIN_COOKIE)
+        .cookie(&crate::login::login_cookie())
         .filter(|id| crate::login_id_ok(id))
     else {
         return Err(refused(crate::CodeRefused::Gone));
@@ -4294,7 +4325,7 @@ async fn login_check<L: LoginLocale>(
         .as_deref()
         .and_then(crate::LocalUrl::new)
         .unwrap_or_else(|| flow.then_to(L::login_index(locale)));
-    let done = Cookie::new(crate::LOGIN_COOKIE, "")
+    let done = Cookie::new(&crate::login::login_cookie(), "")
         .ok_or(Reject::BadRequest)?
         .max_age(0);
     Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
@@ -6407,7 +6438,7 @@ impl<Lc> Page<Lc> {
     ///
     /// Without it, every deploy starts from an empty cache, and each page is rendered again at its first request in each
     /// data center. With it, an entry made before a deploy is still used after it, when all of these hold:
-    /// - **the build is the same in what the HTML depends on**: the files the site serves (`static/`, `public/`, the JS
+    /// - **the build is the same in what the HTML depends on**: the files the site serves (the ones it names in `assets/`, `public/`, the JS
     ///   and CSS in `/assets/`), its Content-Security-Policy, its templates, its public origin and the version of Hermet
     ///   (its release number, not a commit: two commits of Hermet under one number are the same here).
     ///   Hermet compares them (one value for the site, [`crate::Generated::html_key`]); a deploy that changes any of them
@@ -7499,8 +7530,21 @@ pub const ISLAND_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::fro
 const ISLAND_FAILED: &str = r#"<p role="alert" lang="en" dir="ltr">Could not load.</p>"#;
 
 impl App {
+    /// The address the site's paths are added to for an absolute URL: its public origin, with its base path.
+    fn public_address(&self) -> Option<Cow<'static, str>> {
+        self.core
+            .generated
+            .public_origin
+            .map(|origin| match crate::__base_path() {
+                "" => Cow::Borrowed(origin),
+                base => Cow::Owned(format!("{origin}{base}")),
+            })
+    }
+
     pub fn new(generated: &'static Generated) -> Self {
+        let generated = crate::with_named_files(generated);
         crate::set_head(generated.head);
+        crate::set_base_path(generated.base_path);
         let fixed_files = if generated.fixed_files.is_empty() {
             Vec::new()
         } else {
@@ -8441,7 +8485,7 @@ impl<L: SiteLocale> App<L> {
         let _ = langs_record;
         let mut written = 0;
         let mut writer = crate::prerender::PrerenderWriter::new(out);
-        let origin = crate::prerender::public_origin(self.core.generated);
+        let origin = crate::prerender::public_address(self.core.generated);
         // The URLs for sitemap.xml: the generated pages whose canonical URL is their own address
         let mut listed: Vec<(String, Option<String>)> = Vec::new();
         // The languages each URL of a list was written in (#302), on a site with a prefix on every language
@@ -9947,9 +9991,9 @@ const _: () = {
 };
 
 impl Incoming {
-    fn from(req: &Request) -> Result<(Self, worker::Url)> {
-        let url = req.url()?;
-        let incoming = Incoming {
+    /// `url` is the request's, without the base path ([`site_url`]).
+    fn from(req: &Request, url: &worker::Url) -> Self {
+        Incoming {
             inner: std::sync::Arc::new(IncomingInner {
                 method: req.inner().method(),
                 path: url.path().to_string(),
@@ -9957,8 +10001,7 @@ impl Incoming {
                 headers: incoming_headers::HeaderStorage::from_worker(req.headers()),
                 country: req.cf().and_then(|cf| cf.country()),
             }),
-        };
-        Ok((incoming, url))
+        }
     }
 
     #[cfg(all(
@@ -10085,7 +10128,7 @@ fn middleware_redirect(incoming: &Incoming, to: &str) -> Result<Response> {
         return plain(503, "Service Unavailable");
     };
     let headers = write_headers()?;
-    headers.set("location", to)?;
+    set_location(&headers, to)?;
     Ok(Response::empty()?.with_status(status).with_headers(headers))
 }
 
@@ -10167,7 +10210,10 @@ pub async fn gate(
     env: Env,
     ctx: Context,
 ) -> Result<Response> {
-    run_app(app.borrow(), req, env, ctx, None).await
+    match site_url(req.url()?)? {
+        Ok(url) => run_app(app.borrow(), req, env, ctx, url, None).await,
+        Err(outside) => Ok(outside),
+    }
 }
 
 /// Gate: goes through middleware, then into the App (plan 5.6).
@@ -10188,10 +10234,14 @@ async fn gate_with_inner(
     env: Env,
     ctx: Context,
 ) -> Result<Response> {
+    let url = match site_url(req.url()?)? {
+        Ok(url) => url,
+        Err(outside) => return Ok(outside),
+    };
     if middleware.before.is_empty() && middleware.after.is_empty() {
-        return run_app(app, req, env, ctx, None).await;
+        return run_app(app, req, env, ctx, url, None).await;
     }
-    let (incoming, url) = Incoming::from(&req)?;
+    let incoming = Incoming::from(&req, &url);
     let mut stopped = None;
     for before in &middleware.before {
         match before(incoming.clone(), app.bindings(&env)).await? {
@@ -10227,7 +10277,7 @@ async fn gate_with_inner(
     }
     let mut response = match stopped {
         Some(response) => response,
-        None => run_app(app, req, env, ctx, Some((url, incoming.method()))).await?,
+        None => run_app(app, req, env, ctx, url, Some(incoming.method())).await?,
     };
     for after in &middleware.after {
         let extra = after(incoming.clone()).await?;
@@ -10793,16 +10843,17 @@ async fn run_app(
     req: Request,
     env: Env,
     ctx: Context,
-    parsed: Option<(worker::Url, &str)>,
+    url: worker::Url,
+    method: Option<&str>,
 ) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
     // workers-rs maps unknown methods to Method::Get. Dispatch on the original
     // method so unsupported verbs follow the same 405/404 path as PUT.
     let is_read = |method: &str| matches!(method, "GET" | "HEAD");
-    let (url, read_method) = match parsed {
-        Some((url, method)) => (url, is_read(method)),
-        None => (req.url()?, is_read(&req.inner().method())),
+    let read_method = match method {
+        Some(method) => is_read(method),
+        None => is_read(&req.inner().method()),
     };
     let path = url.path().to_string();
 
@@ -10833,7 +10884,7 @@ async fn run_app(
     let canonical = crate::page_path(&path);
     if canonical != path {
         let mut to = url.clone();
-        to.set_path(&canonical);
+        to.set_path(&public_url(crate::__base_path(), &canonical));
         // Response::redirect cannot change headers, so build it here so that middleware can add headers on the response side
         let headers = write_headers()?;
         headers.set("location", to.as_str())?;
@@ -10959,7 +11010,7 @@ async fn run_app(
                             }
                         };
                         let headers = write_headers()?;
-                        headers.set("location", &location)?;
+                        set_location(&headers, &location)?;
                         return Ok(Response::empty()?.with_status(302).with_headers(headers));
                     }
                     Access::Forbidden => {
@@ -11008,7 +11059,7 @@ async fn run_app(
                         Resolved::Stay => {}
                         Resolved::To(to) => {
                             let headers = write_headers()?;
-                            headers.set("location", &to)?;
+                            set_location(&headers, &to)?;
                             return Ok(Response::empty()?.with_status(302).with_headers(headers));
                         }
                         Resolved::Loop(hops) => {
@@ -11477,7 +11528,7 @@ async fn write(
     if sessions.cfg.is_some() && sessions.cookie.is_none() {
         sessions.unchecked_key = cookie_header
             .as_deref()
-            .and_then(|h| cookie_value(h, crate::SESSION_COOKIE))
+            .and_then(|h| cookie_value(h, &crate::session::session_cookie()))
             .and_then(crate::parse_session_cookie)
             .map(|cookie| cookie.key);
     }
@@ -12661,7 +12712,7 @@ pub(crate) fn refuse_by_member(
         Access::Login => match guest_to {
             Some(to) => {
                 let headers = write_headers()?;
-                headers.set("location", &to)?;
+                set_location(&headers, &to)?;
                 Ok(Some(
                     Response::empty()?.with_status(303).with_headers(headers),
                 ))
@@ -13139,7 +13190,7 @@ fn url_in_language(hooks: &crate::locale::LocaleHooks, index: usize, path: &str)
 /// site with a prefix on every language. Chosen per visitor (`Accept-Language`), so it is not cached anywhere.
 fn language_redirect(url: &worker::Url, to: &str) -> Result<Response> {
     let mut at = url.clone();
-    at.set_path(to);
+    at.set_path(&public_url(crate::__base_path(), to));
     let headers = write_headers()?;
     headers.set("cache-control", "private, no-store")?;
     headers.set("vary", "accept-language")?;
@@ -13468,7 +13519,8 @@ async fn render_shared(
         return not_keyed();
     }
     let tags = cache_tag_header(&path, &(page.tags)(&params));
-    let canonical = page.canonical_url(app.core.generated.public_origin, &path, &params);
+    let origin = app.public_address();
+    let canonical = page.canonical_url(origin.as_deref(), &path, &params);
     // On a site built with languages, the load keeps a record of {hermet:lang-field} written where no language is known
     // (a site that declares none, whose load renders a part with the field: the manifest sees the page's templates, not
     // what the load renders), from the call that makes it to its end (crate::locale::Watched)
@@ -13542,7 +13594,7 @@ async fn render_shared(
                         page,
                         locale,
                         path: &path,
-                        origin: app.core.generated.public_origin,
+                        origin: origin.as_deref(),
                         canonical: canonical.as_deref(),
                     },
                     html,
@@ -13708,6 +13760,7 @@ mod tests {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: None,
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",
@@ -13988,6 +14041,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -18370,6 +18424,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: &[],
                 public_origin: Some("https://example.com"),
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "",
@@ -18467,6 +18522,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: Some("https://example.com"),
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -19303,6 +19359,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: &[],
                 public_origin: None,
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "",
@@ -19405,6 +19462,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: &[],
                 public_origin: Some("https://example.com"),
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "",
@@ -20629,6 +20687,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: &[],
                 public_origin: None,
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "0123456789abcdef0123456789abcdef",
@@ -20692,6 +20751,7 @@ mod tests {
                     form_redirects: &[],
                     fixed_files: files,
                     public_origin: None,
+                    base_path: "",
                     page_scripts: &[],
                     files: &[],
                     html_key: "",
@@ -21452,6 +21512,7 @@ mod tests {
                     form_redirects: &[],
                     fixed_files: files,
                     public_origin: None,
+                    base_path: "",
                     page_scripts: &[],
                     files: &[],
                     html_key: "",
@@ -21530,6 +21591,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &["/zeta.txt", "/alpha.txt", "/sw.js", "/middle/item.png"],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -21694,6 +21756,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -21843,6 +21906,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: &[],
             files: &[],
             html_key: "",
@@ -21939,6 +22003,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: files,
                 public_origin: None,
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "",
@@ -22047,6 +22112,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: files,
                 public_origin: None,
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "",
@@ -22125,6 +22191,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: &[],
                 public_origin: None,
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "",
@@ -22275,6 +22342,7 @@ mod tests {
                 form_redirects: &[],
                 fixed_files: &[],
                 public_origin: None,
+                base_path: "",
                 page_scripts: &[],
                 files: &[],
                 html_key: "",

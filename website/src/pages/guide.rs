@@ -133,7 +133,7 @@ const CHAPTERS: [Chapter; 22] = [
     Chapter { slug: "parts", nav: "Kinds of parts", title: "The kinds of parts, side by side", summary: "One table of the parts a site is made of (a part of one page, a plain component, a Server Island, a Client Island): what each is for, how it gets into the page, where its HTML and its type go, and whether it may have a `<script>`; which one to write, and why a part that only fills values has no `.rs` of its own.", group: 2, body: || Markup::of(&guide::Parts) },
     Chapter { slug: "forms", nav: "Forms and APIs", title: "Forms, APIs, and cache purge", summary: "Receive a form (303 redirect, or the page again with 422), check its input with declared rules, write GET and POST JSON APIs, purge cached pages after data changes, send email, hand work to a queue, call a model of Workers AI, keep state in a Durable Object, hold connections open in rooms (WebSocket routes), and limit requests.", group: 2, body: || Markup::of(&guide::Forms) },
     Chapter { slug: "members", nav: "Login and members-only pages", title: "Login and members-only pages", summary: "Sessions stored in KV, login and logout, pages for members only, different content per member type, and pages behind Cloudflare Access.", group: 2, body: || Markup::of(&guide::Members) },
-    Chapter { slug: "static", nav: "Static files and static generation", title: "Static files and static generation", summary: "Images and fonts in `static/`, files at a fixed URL in `public/`, rendering pages to HTML files at build time, and letting them open offline.", group: 2, body: || Markup::of(&guide::Static) },
+    Chapter { slug: "static", nav: "Static files and static generation", title: "Static files and static generation", summary: "Images and fonts in `assets/`, files at a fixed URL in `public/`, rendering pages to HTML files at build time, and letting them open offline.", group: 2, body: || Markup::of(&guide::Static) },
     Chapter { slug: "languages", nav: "More than one language", title: "A site in more than one language", summary: "Serve each page at the path of each language (`/ja/…`): the languages as an enum, `.locales()` in the manifest, pages in some languages only, the language in a page's load, its template and its Server Islands, the redirect of a path without a language, and pages generated at build time in the languages each was written in.", group: 2, body: || Markup::of(&guide::Languages) },
     Chapter { slug: "deploy", nav: "Deploying", title: "Deploying", summary: "`hermet deploy` and what it does, checks before a deploy, modes for production and development, secrets, the session key, D1 migrations, build and deploy as separate CI steps, a domain of your own, canonical URLs and sitemap.xml.", group: 2, body: || Markup::of(&guide::Deploy) },
     Chapter { slug: "trouble", nav: "Troubleshooting", title: "Troubleshooting", summary: "Symptoms (a 500 response, a diagnostic from the build or from `hermet check`) with what to check and how to fix each.", group: 2, body: || Markup::of(&guide::Trouble) },
@@ -199,6 +199,7 @@ pub struct Index {
     version: &'static str,
     foot_end: &'static str,
     og_locale: &'static str,
+    og_image: &'static str,
     og_alt: &'static str,
 }
 hermet::template!(Index, "pages/guide/index.html");
@@ -261,6 +262,7 @@ pub async fn index(ctx: context::BundledPage<Lang>) -> Result<Option<Index>> {
         other_name: other.pick("English", "日本語"),
         toc: toc(lang, None),
         og_locale: lang.og_locale(),
+        og_image: lang.og_image(),
         og_alt: lang.og_alt(),
         guide: lang.pick("Hermet guide", "Hermetガイド"),
         eyebrow: lang.pick("Guide", "ガイド"),
@@ -304,6 +306,7 @@ pub struct ChapterPage {
     /// The path of the page in its language, for `og:url`
     path: String,
     og_locale: &'static str,
+    og_image: &'static str,
     og_alt: &'static str,
     guide: &'static str,
     guide_url: Url,
@@ -397,6 +400,7 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         ),
         title: text.title,
         og_locale: lang.og_locale(),
+        og_image: lang.og_image(),
         og_alt: lang.og_alt(),
         path: ctx.url().as_str().to_string(),
         guide: lang.pick("Hermet guide", "Hermetガイド"),
@@ -529,7 +533,7 @@ mod tests {
                     _ => blocks.push(format!("{tag}{attrs}")),
                 }
                 if tag == "pre" {
-                    continue; // tests/languages.cjs compares the code samples
+                    continue; // tests/languages.mjs compares the code samples
                 }
                 parts(children, blocks, inline);
             }

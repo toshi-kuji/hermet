@@ -74,10 +74,11 @@ The deployment job runs the CLI and evaluates `cloudflare.rs` even with `--no-bu
 
 ## Transfer the build
 
-Copy [stage-deploy.py](../../.github/scripts/stage-deploy.py) to `.github/scripts/` too. The deploy job downloads
+Copy [stage-deploy.mjs](../../.github/scripts/stage-deploy.mjs) to `.github/scripts/` too. It needs Node.js 22 or
+later, which GitHub's runners have. The deploy job downloads
 the artifact to `$RUNNER_TEMP/site-build`. Before any step uses the Cloudflare token, the script checks the
 download and copies only `build/`, `.hermet/build-record.json` and, when present, `.hermet/public/` into the
-fresh site checkout. The law sample also needs `static/fonts/*.woff2` for its CSS checks (`--fonts`).
+fresh site checkout. The law sample also needs `assets/fonts/*.woff2` for its CSS checks (`--fonts`).
 The configuration stays with the checkout. `hermet deploy --no-build` checks it and the outputs against the
 build record. That check assumes a trusted build job, since the job produces both the files and the record.
 
@@ -88,7 +89,7 @@ deploy job does not run it.
 
 Every action from outside (`actions/checkout` and the like) is named by a full commit SHA, with its version in a
 comment beside it: a tag can be moved to other code, a commit cannot. Keep that form when you copy one
-(`.github/scripts/check-action-pins.rb` checks it here, and says how to move a pin).
+(`.github/scripts/check-action-pins.mjs` checks it here, and says how to move a pin).
 
 In this repository Dependabot moves the pins of the workflows once a week (`.github/dependabot.yml`). It does not read
 this folder, so the examples are moved by hand to the same commits in that pull request (the check stays red until

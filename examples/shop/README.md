@@ -12,7 +12,7 @@ counts approximately per location. To check the exact local counters after `herm
 local database (this resets the sample's local default storage).
 
 ```sh
-sh ../../scripts/with-hermet-dev.sh 8788 /products default python3 ../../scripts/check-sample-limits.py
+sh ../../scripts/with-hermet-dev.sh 8788 /products default node ../../scripts/check-sample-limits.mjs
 ```
 
 ## Running it
@@ -45,36 +45,36 @@ starting a new one. Allow time for the change to reach all KV locations.
 Browser tests (require Playwright and Chromium). `hermet dev` does not compress, so `ENCODING=identity` below only matters when the site is served by `wrangler dev` (which buffers the stream when it compresses):
 
 ```sh
-ENCODING=identity node tests/shop.cjs      # list → product → cart → decrease → empty
-ENCODING=identity node tests/members.cjs   # members-only pages, login, logout
-ENCODING=identity node tests/forms.cjs     # forms, Origin checks, the JSON API
-ENCODING=identity node tests/browser.cjs   # shared HTML, Server Islands, Client Islands (light DOM), CSP, Trusted Types
-ADMIN_NAME=<admin name> node tests/offers.cjs   # shared HTML per member type (against a production URL, also caching and purge)
-ADMIN_NAME=<admin name> node tests/session.cjs  # sessions (forged cookies, cookie format, ID rotation, logout, revoking all sessions)
-ADMIN_NAME=<admin name> node tests/pages.cjs    # every page renders; path normalization (in production, also purging a path containing ,)
-node tests/middleware.cjs                  # middleware (deny, add headers)
-node tests/redirect.cjs                    # redirecting by user preference (redirect_with)
-node tests/session-race.cjs                # an old ID is not accepted even if the session is written back after logout (writes KV directly)
-node tests/body-limit.cjs                  # the body limit (64 KiB) also applies to requests without a length
-node tests/head.cjs                        # HEAD does not start Islands (counts rows in the D1 history)
-node tests/sold-out.cjs                    # adding a product that is out of stock: 303 back to its page (which says sold out), nothing added; the JSON API 400
-node tests/islands.cjs                     # each page's Server Islands once and all /checks/ URLs absent
-node tests/login-next.cjs                  # logging in from the header link returns to the original page (path and query)
-node tests/relogin.cjs                     # log out from another device and log in again (start right after revocation, user tag swap)
-node tests/session-ttl.cjs                 # shortening the configured TTL also expires earlier sessions at that length (writes KV directly)
+ENCODING=identity node tests/shop.mjs      # list → product → cart → decrease → empty
+ENCODING=identity node tests/members.mjs   # members-only pages, login, logout
+ENCODING=identity node tests/forms.mjs     # forms, Origin checks, the JSON API
+ENCODING=identity node tests/browser.mjs   # shared HTML, Server Islands, Client Islands (light DOM), CSP, Trusted Types
+ADMIN_NAME=<admin name> node tests/offers.mjs   # shared HTML per member type (against a production URL, also caching and purge)
+ADMIN_NAME=<admin name> node tests/session.mjs  # sessions (forged cookies, cookie format, ID rotation, logout, revoking all sessions)
+ADMIN_NAME=<admin name> node tests/pages.mjs    # every page renders; path normalization (in production, also purging a path containing ,)
+node tests/middleware.mjs                  # middleware (deny, add headers)
+node tests/redirect.mjs                    # redirecting by user preference (redirect_with)
+node tests/session-race.mjs                # an old ID is not accepted even if the session is written back after logout (writes KV directly)
+node tests/body-limit.mjs                  # the body limit (64 KiB) also applies to requests without a length
+node tests/head.mjs                        # HEAD does not start Islands (counts rows in the D1 history)
+node tests/sold-out.mjs                    # adding a product that is out of stock: 303 back to its page (which says sold out), nothing added; the JSON API 400
+node tests/islands.mjs                     # each page's Server Islands once and all /checks/ URLs absent
+node tests/login-next.mjs                  # logging in from the header link returns to the original page (path and query)
+node tests/relogin.mjs                     # log out from another device and log in again (start right after revocation, user tag swap)
+node tests/session-ttl.mjs                 # shortening the configured TTL also expires earlier sessions at that length (writes KV directly)
 ```
 
 Only the local test Worker registers the pages under `/checks/`. Start it with `hermet dev --mode local-checks --port 8788`, then run these checks from the shop folder in a second terminal.
 
 ```sh
-BUILD=local-checks node tests/islands.cjs  # also checks the page with one Island registered twice
-node tests/direct.cjs                      # direct and context page loads
-node tests/island-timeout.cjs              # only the slow Island times out
+BUILD=local-checks node tests/islands.mjs  # also checks the page with one Island registered twice
+node tests/direct.mjs                      # direct and context page loads
+node tests/island-timeout.mjs              # only the slow Island times out
 ```
 
-The tests that read or write D1 or KV directly (`head`, `sold-out`, `islands`, `relogin`, `session-race`, `session-ttl`) go through `tests/store.cjs`: against a local URL it calls `hermet dev d1 DB "<SQL>"` and `hermet dev kv SESSIONS …` on the running `hermet dev` (run the tests in this folder with `hermet` on `PATH`).
+The tests that read or write D1 or KV directly (`head`, `sold-out`, `islands`, `relogin`, `session-race`, `session-ttl`) go through `tests/store.mjs`: against a local URL it calls `hermet dev d1 DB "<SQL>"` and `hermet dev kv SESSIONS …` on the running `hermet dev` (run the tests in this folder with `hermet` on `PATH`).
 
-Pass a deployed URL as an argument to run the same tests against production. There, `tests/store.cjs` reaches the production D1 and KV with `npx --yes wrangler@4.172.1 … --remote` (the shop has no `package.json`; the version is pinned in that file), which needs Node.js and a Cloudflare API token.
+Pass a deployed URL as an argument to run the same tests against production. There, `tests/store.mjs` reaches the production D1 and KV with `npx --yes wrangler@4.172.1 … --remote` (the shop has no `package.json`; the version is pinned in that file), which needs Node.js and a Cloudflare API token.
 
 For the differences between a local run and production (caching, purge, compression), see "Local vs. production" in the repository README.
 
@@ -88,7 +88,7 @@ The shop serves its Client Island JS from Static Assets (Hermet adds the public 
 
 1. In the repository's "Actions" tab, select "Deploy shop sample".
 2. Click "Run workflow", choose the branch to deploy, and run it.
-3. The build job (`hermet build`: configuration check, build, public-directory check, build record) produces the artifacts, and the deploy job uploads them with `hermet deploy --no-build` (neither Node.js nor Wrangler is used). Three things are handed over: `build/`, `.hermet/public`, and `.hermet/build-record.json`.
+3. The build job (`hermet build`: configuration check, build, public-directory check, build record) produces the artifacts, and the deploy job uploads them with `hermet deploy --no-build`. The `hermet` command uses neither Node.js nor Wrangler; the deploy job runs one script on Node.js, which checks the artifacts and copies them into its checkout. Three things are handed over: `build/`, `.hermet/public`, and `.hermet/build-record.json`.
 4. When it finishes, the run's "Summary" shows the commit used and the `hermet deploy` result (target, public files, workers.dev URL).
 
 The required settings are the same as for the law sample: the secret `CLOUDFLARE_API_TOKEN` (an API token that can edit Workers scripts) and the variable `CLOUDFLARE_ACCOUNT_ID` (repository Settings → Secrets and variables → Actions).

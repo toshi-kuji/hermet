@@ -216,11 +216,16 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     // A site that is not configured in cloudflare.rs alone is not checked any further: its configuration would be a guess
     let files = target::diagnose_config_files(&dir);
     // Whether the mode's configuration could be read. When it could not, the site's build script stops for the same reason
-    let (mut found, evaluated) = if files.is_empty() {
+    let (mut found, evaluated, evaluated_prerender, base_path) = if files.is_empty() {
         let (found, resolved) = gather_rust(&dir, env.as_deref(), deploy, true, true);
-        (found, resolved.is_some())
+        let prerender = resolved
+            .as_ref()
+            .is_some_and(|me| matches!(target::build_command(&me.table), Ok(Build::Prerender)));
+        let evaluated = resolved.is_some();
+        let base_path = resolved.map(|me| me.base_path).unwrap_or_default();
+        (found, evaluated, prerender, base_path)
     } else {
-        (files, false)
+        (files, false, false, String::new())
     };
     // --full on a Rust without the Worker's target: said here, in place of cargo's errors
     let no_target = if full && evaluated {
@@ -230,7 +235,7 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     };
     let builds = full && no_target.is_none();
     found.extend(no_target);
-    let errors = found
+    let mut errors = found
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .count();
@@ -254,6 +259,23 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
             env.as_deref().unwrap_or("default"),
             errors > 0,
         )?);
+    }
+    // The files of assets/ that the built code names, which is known only now. Not when the checks found problems: the
+    // build said nothing of the folder then
+    let mut unnamed = Vec::new();
+    if errors == 0 && cargo_ok == Some(true) {
+        match unnamed_assets(&dir, &base_path) {
+            Ok(found) => unnamed = found,
+            Err(problem) => {
+                errors += 1;
+                let problem = Diagnostic::new("assets.invalid", "assets/", problem);
+                if !json {
+                    print_text(&found);
+                    print_text(std::slice::from_ref(&problem));
+                }
+                found.push(problem);
+            }
+        }
     }
     let ok = errors == 0 && cargo_ok != Some(false);
 
@@ -284,7 +306,20 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
         };
         match (errors, cargo_ok) {
             (0, Some(false)) => println!("No problems in the configuration or templates, but cargo build failed{target}"),
-            (0, _) => println!("No problems{target}. Warnings: {warnings}"),
+            (0, _) => {
+                if !unnamed.is_empty() {
+                    // The render program of static generation is not run here, so what it names is not known
+                    if evaluated_prerender {
+                        println!("Files in assets/ that the Worker's code and the CSS do not name ({}). The program that renders pages at build time may name some of them, and this command does not run it: do not take this for a list of unused files. hermet build puts every file it publishes in {}/static/:", unnamed.len(), hermet_build::PUBLIC_DIR);
+                    } else {
+                        println!("Files in assets/ that no asset_url! or CSS names, so they are not published ({}):", unnamed.len());
+                    }
+                    for rel in &unnamed {
+                        println!("  assets/{}", hermet_syntax::display_text(rel));
+                    }
+                }
+                println!("No problems{target}. Warnings: {warnings}")
+            }
             (_, Some(true)) => println!("Problems: {errors}, warnings: {warnings}{target}. cargo build found nothing more"),
             (_, Some(false)) => println!("Problems: {errors}, warnings: {warnings}{target}, and cargo build failed (its output is above)"),
             (_, None) if full && !builds => println!("Problems: {errors}, warnings: {warnings}{target}. cargo build was not run: the target it builds for is not installed"),
@@ -333,7 +368,8 @@ fn config_code(code: &str) -> &'static str {
 /// reported and the checks that do not need it (templates, CSS, static files, Client Island JS) still run.
 /// Returns the diagnostics and the resolved environment of the checked mode, if it could be evaluated.
 ///
-/// `hermet_version`: also warn when the site builds with another version of Hermet than this command ([`site_version`]).
+/// `hermet_version`: also warn when the site builds with another version of Hermet than this command ([`site_version`]), and
+/// when it has a `static/` folder, which is deprecated ([`static_deprecated_once`]).
 pub(crate) fn gather_rust(
     dir: &Path,
     mode: Option<&str>,
@@ -360,6 +396,9 @@ pub(crate) fn gather_rust(
     // checks. Taken from what Cargo resolved just now, so also when the configuration below could not be evaluated
     if let (true, Some(site_crates)) = (hermet_version, &site_crates) {
         found.extend(site_version::diagnose_once(site_crates));
+    }
+    if hermet_version {
+        found.extend(static_deprecated_once(dir));
     }
     match evaluated {
         Err(e) => found.push(Diagnostic::new("config.unevaluated", CONFIG_RS, e)),
@@ -448,13 +487,20 @@ pub(crate) fn gather_rust(
     }
     let (problems, resolved) = hermet_build::diagnose_site(dir, config.as_deref());
     found.extend(problems);
+    if let Some(me) = resolved.as_ref().filter(|me| !me.base_path.is_empty()) {
+        found.extend(hermet_build::diagnose_raw_fetches(dir, &me.base_path));
+    }
     if let (true, Some(me)) = (deploy, &resolved) {
         found.extend(target::diagnose_resolved(me));
         // Only `hermet check` goes by the site's text. The other commands ask the built Worker, or its record
         if with_build_tools {
-            if let Some(problem) =
-                routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts)
-                    .filter(|_| routes::sessions_in_source(dir))
+            if let Some(problem) = routes::sessions_not_agreed(
+                &me.domains(),
+                &me.routes(),
+                &me.shared_session_hosts,
+                &me.base_path,
+            )
+            .filter(|_| routes::sessions_in_source(dir))
             {
                 let message = format!("{}. (Found by the text Sessions::kv( in src/. hermet build goes by the built Worker)", problem.message);
                 found.push(Diagnostic { message, ..problem });
@@ -463,6 +509,15 @@ pub(crate) fn gather_rust(
         }
     }
     (found, resolved)
+}
+
+/// The warning for a site that has a `static/` folder ([`hermet_build::assets::static_deprecated`]), said once in this
+/// process: `hermet dev` checks the site again at every rebuild.
+fn static_deprecated_once(dir: &Path) -> Option<Diagnostic> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let found = hermet_build::assets::static_deprecated(dir)?;
+    (!SAID.swap(true, Ordering::Relaxed)).then_some(found)
 }
 
 /// Prints diagnostics as human-readable text.
@@ -549,6 +604,51 @@ fn cargo_build(dir: &Path, json: bool, mode: &str, with_problems: bool) -> Resul
         .status()
         .map(|s| s.success())
         .map_err(|e| hermet_build::cargo_start_problem("build the site's code (cargo build)", &e))
+}
+
+/// After [`cargo_build`]: publishes the files of `assets/` that the built code names, and returns the ones nothing names.
+/// Empty for a site that does not use the folder.
+fn unnamed_assets(dir: &Path, base_path: &str) -> Result<Vec<String>, String> {
+    use hermet_build::json::Json;
+    if !hermet_build::assets::in_use(dir) {
+        return Ok(Vec::new());
+    }
+    let e = |why: String| format!("cannot find the Wasm that cargo build wrote ({why})");
+    let output = credentials::command("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(dir)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|why| e(why.to_string()))?;
+    let metadata = String::from_utf8(output.stdout)
+        .ok()
+        .and_then(|text| Json::parse(&text))
+        .ok_or_else(|| e("cargo metadata cannot be read".to_string()))?;
+    let text = |json: &Json, key: &str| json.get(key).and_then(|v| v.str()).map(str::to_string);
+    let site = canonical(&dir.join("Cargo.toml")).map_err(|why| e(why.to_string()))?;
+    let library = metadata
+        .get("packages")
+        .map(Json::list)
+        .unwrap_or_default()
+        .iter()
+        .find(|p| {
+            text(p, "manifest_path")
+                .is_some_and(|m| canonical(Path::new(&m)).is_ok_and(|m| m == site))
+        })
+        .and_then(|p| {
+            p.get("targets")?.list().iter().find(|t| {
+                t.get("crate_types")
+                    .is_some_and(|kinds| kinds.list().iter().any(|k| k.str() == Some("cdylib")))
+            })
+        })
+        .and_then(|t| text(t, "name"))
+        .ok_or_else(|| e("the site's package has no cdylib library".to_string()))?;
+    let target = text(&metadata, "target_directory")
+        .ok_or_else(|| e("cargo metadata names no target directory".to_string()))?;
+    let wasm = Path::new(&target)
+        .join("wasm32-unknown-unknown/debug")
+        .join(format!("{}.wasm", library.replace('-', "_")));
+    hermet_build::assets::publish_for_check(dir, &wasm, base_path)
 }
 
 /// The `cargo build` command (it was `cargo check` before Issue #386). The site's build.rs runs, so Cloudflare credentials are removed (fixed on 2026-11-22 in the PR #1 review.

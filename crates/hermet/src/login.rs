@@ -19,6 +19,11 @@
 
 /// The cookie that ties a login request to the browser that asked for it. Its value is a random ID (128 bits).
 pub const LOGIN_COOKIE: &str = "__Host-hermet-login";
+
+/// The name of this site's login cookie, as for the session's (`session_cookie`).
+pub(crate) fn login_cookie() -> std::borrow::Cow<'static, str> {
+    crate::session::cookie_at(LOGIN_COOKIE, crate::__base_path())
+}
 /// The digits of a code.
 pub const LOGIN_CODE_DIGITS: usize = 6;
 /// How many answers one login request takes. The one that makes this number, if wrong, removes the code.
@@ -363,7 +368,7 @@ mod tests {
         }
     }
 
-    // The statements against SQLite are run by the sample's test on hermet dev (examples/login/tests/local.py); here,
+    // The statements against SQLite are run by the sample's test on hermet dev (examples/login/tests/local.mjs); here,
     // that each names the two tables as the migration makes them
     #[test]
     fn the_statements_name_the_tables_of_the_migration() {

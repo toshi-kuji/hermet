@@ -1,5 +1,5 @@
 # The site's Service Worker (examples/offline, Issue #39) in Firefox and WebKit. CI (ci.yml) runs the same test,
-# tests/offline.cjs, in Chromium on every pull request; this workflow runs it in the two other engines, with the
+# tests/offline.mjs, in Chromium on every pull request; this workflow runs it in the two other engines, with the
 # browsers Playwright ships: Firefox on Linux, WebKit on Linux and on macOS (the engine of Safari; not Safari itself).
 # Nothing is deployed and no Cloudflare token is used: the test starts hermet dev and makes its deploys by editing the site.
 #
@@ -11,7 +11,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/offline-browsers.yml"
-      - "examples/offline/tests/offline.cjs"
+      - "examples/offline/tests/offline.mjs"
+      - "scripts/playwright.mjs"
       - "crates/hermet-build/src/service_worker/**"
 
 permissions:
@@ -49,14 +50,14 @@ jobs:
       - uses: ./.github/actions/hermet-tools
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
       - name: Playwright and ${{ matrix.browser }}
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps "${{ matrix.browser }}"
-      - name: Offline - the site's Service Worker in ${{ matrix.browser }} (tests/offline.cjs)
+      - name: Offline - the site's Service Worker in ${{ matrix.browser }} (tests/offline.mjs)
         working-directory: examples/offline
         env:
           BROWSER: ${{ matrix.browser }}
           PROFILE: ${{ matrix.profile }}
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.mjs

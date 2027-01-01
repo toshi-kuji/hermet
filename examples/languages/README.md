@@ -8,7 +8,7 @@ written in. A generated page in both languages names each of them for search eng
 a page in one language names none. A folder of Markdown, `content/docs/`, has a folder per language: its pages are at
 `/en/docs/…` and `/ja/docs/…`, and one page of each language has no translation.
 
-Not deployed. It is the code to read for a site in more than one language, and `tests/local.py` checks it on
+Not deployed. It is the code to read for a site in more than one language, and `tests/local.mjs` checks it on
 `hermet dev`.
 
 | File | What it is |
@@ -22,7 +22,7 @@ Not deployed. It is the code to read for a site in more than one language, and `
 | `src/components/greeting.rs` | A Server Island that reads the language of the page it is on (`context::ServerIsland<Lang>`) |
 | `src/bin/render.rs` | The render program (`hermet::render_main!`), which writes the generated pages |
 | `src/checks.rs` | Only in mode local-checks (feature `local-checks`): an API, a webhook and a WebSocket route. They keep the URLs they have on a site without languages |
-| `tests/local.py` | The site on `hermet dev`, in both modes |
+| `tests/local.mjs` | The site on `hermet dev`, in both modes |
 
 ## What happens
 
@@ -45,11 +45,11 @@ Not deployed. It is the code to read for a site in more than one language, and `
 
 ```sh
 hermet build
-sh ../../scripts/with-hermet-dev.sh 8812 /en default python3 tests/local.py 8812
+sh ../../scripts/with-hermet-dev.sh 8812 /en default node tests/local.mjs 8812
 
 hermet build --mode local-checks
 printf 'CHECKS_WEBHOOK_SECRET=whsec_local_test\n' > .dev.vars
-sh ../../scripts/with-hermet-dev.sh 8812 /checks/api local-checks python3 tests/local.py 8812 local-checks
+sh ../../scripts/with-hermet-dev.sh 8812 /checks/api local-checks node tests/local.mjs 8812 local-checks
 ```
 
-`tests/local.py` uses the WebSocket client of `examples/websocket-checks/tests/ws.py`. Nothing reaches Cloudflare.
+`tests/local.mjs` uses the WebSocket client of `examples/websocket-checks/tests/ws.mjs`. Nothing reaches Cloudflare.

@@ -596,52 +596,60 @@ mod tests {
         assert_eq!(panic_message("nothing"), None);
     }
 
-    /// A stand-in for workerd: Python that reads the configuration, takes the socket it is given and answers as `mode`
+    /// A stand-in for workerd: a Node.js script that reads the configuration, takes the socket it is given and answers as `mode`
     /// says. What it saw (its pid, the configuration, the request) is kept in `out`.
     #[cfg(unix)]
     mod run {
         use super::*;
         use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
-        const FAKE: &str = r#"#!/usr/bin/env python3
-import os, re, socket, sys, time
-mode, out = sys.argv[1], sys.argv[2]
-args = sys.argv[3:]
-open(os.path.join(out, "pid"), "w").write(str(os.getpid()))
-config = open("config.capnp").read()
-open(os.path.join(out, "config.capnp"), "w").write(config)
-value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', config).group(1)
-if mode == "crash":
-    print("workerd: something went wrong", file=sys.stderr, flush=True)
-    sys.exit(3)
-if mode == "port":
-    print("workerd/server/server.c++: bind: Address already in use", file=sys.stderr, flush=True)
-    sys.exit(1)
-fd = int([a for a in args if a.startswith("--socket-fd=check=")][0].split("=")[2])
-s = socket.socket(fileno=fd)
-conn, _ = s.accept()
-req = b""
-while b"\r\n\r\n" not in req:
-    req += conn.recv(4096)
-open(os.path.join(out, "request"), "wb").write(req)
-if mode == "hang":
-    time.sleep(600)
-if mode == "slow":
-    # Another check runs meanwhile: what this one was given must still be there
-    time.sleep(1.5)
-    if not (os.path.exists("config.capnp") and os.path.exists(os.path.join("worker", "index_bg.wasm"))):
-        value = "files-gone"
-extra = ""
-if mode in ("302", "307", "308"):
-    extra = "location: %s\r\n" % open(os.path.join(out, "target")).read()
-status, body = {"pass": (200, value), "slow": (200, value), "wrong": (200, "0" * 32), "404": (404, "Not Found"), "302": (302, ""), "307": (307, ""), "308": (308, "")}.get(mode, (500, "Internal Server Error"))
-if mode == "no-sessions":
-    status, body, extra = 200, value, "x-hermet-sessions: 0\r\n"
-if mode == "panic":
-    print("panicked at src/manifest.rs:3:5:\npage path /a has the same shape as /a\n    at stack", file=sys.stderr, flush=True)
-conn.sendall(("HTTP/1.1 %d X\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, extra, len(body), body)).encode())
-conn.close()
-time.sleep(600)
+        const FAKE: &str = r#"const fs = require("node:fs");
+const net = require("node:net");
+const path = require("node:path");
+const [mode, out, ...args] = process.argv.slice(2);
+fs.writeFileSync(path.join(out, "pid"), String(process.pid));
+const config = fs.readFileSync("config.capnp", "utf8");
+fs.writeFileSync(path.join(out, "config.capnp"), config);
+const value = config.match(/name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"/)[1];
+if (mode === "crash") {
+  console.error("workerd: something went wrong");
+  process.exit(3);
+}
+if (mode === "port") {
+  console.error("workerd/server/server.c++: bind: Address already in use");
+  process.exit(1);
+}
+
+function answer(conn, value) {
+  const location = () => `location: ${fs.readFileSync(path.join(out, "target"), "utf8")}\r\n`;
+  const [status, body, extra = ""] = {
+    pass: [200, value],
+    slow: [200, value],
+    "no-sessions": [200, value, "x-hermet-sessions: 0\r\n"],
+    wrong: [200, "0".repeat(32)],
+    404: [404, "Not Found"],
+  }[mode] ?? (["302", "307", "308"].includes(mode) ? [Number(mode), "", location()] : [500, "Internal Server Error"]);
+  if (mode === "panic") console.error("panicked at src/manifest.rs:3:5:\npage path /a has the same shape as /a\n    at stack");
+  conn.end(`HTTP/1.1 ${status} X\r\n${extra}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`);
+}
+
+// Answers a request, and stays until it is stopped, as workerd does
+const server = net.createServer((conn) => {
+  let req = "";
+  conn.on("data", (part) => {
+    req += part;
+    if (!req.includes("\r\n\r\n")) return;
+    fs.writeFileSync(path.join(out, "request"), req);
+    if (mode === "hang") return;
+    if (mode !== "slow") return answer(conn, value);
+    // Another check runs meanwhile: what this one was given must still be there
+    setTimeout(() => {
+      const there = fs.existsSync("config.capnp") && fs.existsSync(path.join("worker", "index_bg.wasm"));
+      answer(conn, there ? value : "files-gone");
+    }, 1500);
+  });
+});
+server.listen({ fd: Number(args.find((arg) => arg.startsWith("--socket-fd=check=")).split("=")[2]) });
 "#;
 
         struct Fake {
@@ -668,12 +676,12 @@ time.sleep(600)
             fn run_in(&self, mode: &str, timeout: Duration, base: &Path) -> Outcome {
                 let bin = self.root.join(format!("workerd-{mode}"));
                 // The mode and where to write go first: the check adds `serve config.capnp --socket-fd=…`
-                let script = self.root.join("fake.py");
+                let script = self.root.join("fake.cjs");
                 fs::write(&script, FAKE).unwrap();
                 fs::write(
                     &bin,
                     format!(
-                        "#!/bin/sh\nexec python3 {} {mode} {} \"$@\"\n",
+                        "#!/bin/sh\nexec node {} {mode} {} \"$@\"\n",
                         script.display(),
                         self.root.join("out").display()
                     ),

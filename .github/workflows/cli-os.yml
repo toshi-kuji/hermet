@@ -43,6 +43,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
         timeout-minutes: 30
+      # Node.js runs stand-ins in the CLI's tests, and the test scripts below
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 5
+        with:
+          node-version: 26
       - name: cargo test (CLI)
         timeout-minutes: 22
         run: bash scripts/limit.sh 1200 "cargo test (CLI)" cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
@@ -77,11 +82,6 @@ jobs:
         working-directory: examples/shop
         shell: pwsh
         run: ../../scripts/check-hermet-dev-ctrl-c.ps1 8787
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        with:
-          node-version: 22
       # The time limit itself on this system: a command with processes under it (a native program among them) that
       # reaches its limit is ended with all of them and exits 124, the log says what and after how long, a process
       # that is not the command's keeps running, and a command that ends in time keeps its exit status. Not run under
@@ -91,18 +91,18 @@ jobs:
         timeout-minutes: 5
         run: bash scripts/check-limit.sh
       # hermet dev rebuilds when a file changes: the version from before answers meanwhile, a build that passes takes its
-      # place, a failing one leaves it (examples/min-form/tests/watch.cjs), and a new version that cannot start (a
-      # failing migration) leaves nothing served until the next change (examples/shop/tests/watch-migration.cjs)
-      - name: hermet dev builds and serves a change (examples/min-form/tests/watch.cjs)
+      # place, a failing one leaves it (examples/min-form/tests/watch.mjs), and a new version that cannot start (a
+      # failing migration) leaves nothing served until the next change (examples/shop/tests/watch-migration.mjs)
+      - name: hermet dev builds and serves a change (examples/min-form/tests/watch.mjs)
         if: ${{ !cancelled() }}
         timeout-minutes: 22
         working-directory: examples/min-form
-        run: bash ../../scripts/limit.sh 1200 "watch.cjs" node tests/watch.cjs
-      - name: hermet dev, a rebuild whose new version cannot start (examples/shop/tests/watch-migration.cjs)
+        run: bash ../../scripts/limit.sh 1200 "watch.mjs" node tests/watch.mjs
+      - name: hermet dev, a rebuild whose new version cannot start (examples/shop/tests/watch-migration.mjs)
         if: ${{ !cancelled() }}
         timeout-minutes: 22
         working-directory: examples/shop
-        run: bash ../../scripts/limit.sh 1200 "watch-migration.cjs" node tests/watch-migration.cjs
+        run: bash ../../scripts/limit.sh 1200 "watch-migration.mjs" node tests/watch-migration.mjs
       # hermet keeps its own worker-build: with none on PATH, the first build installs the verified one under the cache
       # folder with cargo (a few minutes), and it passes the check of where it was installed from
       - name: hermet build installs worker-build when none is on PATH (scripts/check-worker-build-install.sh)

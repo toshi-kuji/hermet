@@ -9,7 +9,7 @@
 //!   at all stops the command, and the mock API receives no request.
 //!
 //! The build is a stand-in `worker-build` (a shell script on PATH that records `HERMET_MODE` and writes `build/index.js`
-//! and a Wasm file that says it answers the check of the manifest), and the check runs in a stand-in `workerd` (Python,
+//! and a Wasm file that says it answers the check of the manifest), and the check runs in a stand-in `workerd` (Node.js,
 //! named by `HERMET_WORKERD_BIN`), so the tests need neither the real tools nor the wasm32 target.
 #![cfg(unix)]
 
@@ -196,38 +196,46 @@ fi
 if [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi
 ";
 
-const WORKERD: &str = r#"#!/usr/bin/env python3
-import os, re, socket, sys, time
-if sys.argv[1:] == ["--version"]:
-    print("workerd 2026-12-07")
-    sys.exit(0)
-config = open("config.capnp").read()
-value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', config).group(1)
-# The check runs in a folder of its own in .hermet/manifest-check of the site
-site = os.path.join("..", "..", "..")
-fd = int([a for a in sys.argv if a.startswith("--socket-fd=check=")][0].split("=")[2])
-s = socket.socket(fileno=fd)
-conn, _ = s.accept()
-req = b""
-while b"\r\n\r\n" not in req:
-    req += conn.recv(4096)
-status, body = 200, value
-if os.path.exists(os.path.join(site, "manifest-panics")):
-    print("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a, declared earlier\n    at stack", file=sys.stderr, flush=True)
-    status, body = 500, "Internal Server Error"
-elif os.path.exists(os.path.join(site, "manifest-answers-wrong")):
-    body = "0" * 32
-elif os.path.exists(os.path.join(site, "manifest-redirects")):
-    status, body = 307, ""
-if os.path.exists(os.path.join(site, "files-change-during-the-check")):
-    open(os.path.join(site, "build", "index.js"), "a").write("// changed while the check ran\n")
-extra = "location: http://127.0.0.1:9/elsewhere\r\n" if status == 307 else ""
-headers = os.path.join(site, "manifest-headers")
-if os.path.exists(headers):
-    extra += "".join(line + "\r\n" for line in open(headers).read().splitlines())
-conn.sendall(("HTTP/1.1 %d X\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, extra, len(body), body)).encode())
-conn.close()
-time.sleep(600)
+const WORKERD: &str = r#"#!/usr/bin/env node
+const fs = require("node:fs");
+const net = require("node:net");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("workerd 2026-12-07");
+  process.exit(0);
+}
+const value = fs.readFileSync("config.capnp", "utf8").match(/name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"/)[1];
+// The check runs in a folder of its own in .hermet/manifest-check of the site
+const site = path.join("..", "..", "..");
+const has = (name) => fs.existsSync(path.join(site, name));
+
+function answer(conn) {
+  let [status, body, extra] = [200, value, ""];
+  if (has("manifest-panics")) {
+    console.error("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a, declared earlier\n    at stack");
+    [status, body] = [500, "Internal Server Error"];
+  } else if (has("manifest-answers-wrong")) {
+    body = "0".repeat(32);
+  } else if (has("manifest-redirects")) {
+    [status, body, extra] = [307, "", "location: http://127.0.0.1:9/elsewhere\r\n"];
+  }
+  if (has("files-change-during-the-check")) fs.appendFileSync(path.join(site, "build", "index.js"), "// changed while the check ran\n");
+  if (has("manifest-headers")) {
+    for (const line of fs.readFileSync(path.join(site, "manifest-headers"), "utf8").split("\n").filter(Boolean)) extra += line + "\r\n";
+  }
+  conn.end(`HTTP/1.1 ${status} X\r\n${extra}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`);
+}
+
+// Answers a request, and stays until it is stopped, as workerd does
+const server = net.createServer((conn) => {
+  let req = "";
+  conn.on("data", (part) => {
+    req += part;
+    if (req.includes("\r\n\r\n")) answer(conn);
+  });
+});
+server.listen({ fd: Number(args.find((arg) => arg.startsWith("--socket-fd=check=")).split("=")[2]) });
 "#;
 
 /// Writes the stand-in tools, once per test process (the tests run in parallel threads).
@@ -2516,7 +2524,7 @@ fn the_i18n_template_builds_as_it_is_made() {
 /// `hermet new . --template todo` (Issues #415 and #419): the site builds as it is made, with nothing changed. Its one
 /// page holds the list of tasks, a Client Island: the element with its form, its empty list and the `<template>` a
 /// task is copied from, the component's CSS, and its JavaScript as a public file the page loads by hash. What the
-/// list does in a browser (adding a task, marking it done) is `tests/todo/browser.cjs`, run in Chromium by CI.
+/// list does in a browser (adding a task, marking it done) is `tests/todo/browser.mjs`, run in Chromium by CI.
 ///
 /// The first change the template names is then made: how a task that is done looks.
 #[test]

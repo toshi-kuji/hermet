@@ -19,8 +19,6 @@ if command -v setsid >/dev/null 2>&1; then
   setsid "${HERMET:-hermet}" dev --no-build --fresh --mode "$mode" --port "$port" >"$log" 2>&1 &
 elif command -v perl >/dev/null 2>&1; then
   perl -e 'setpgrp(0, 0); exec @ARGV or die $!' -- "${HERMET:-hermet}" dev --no-build --fresh --mode "$mode" --port "$port" >"$log" 2>&1 &
-elif command -v python3 >/dev/null 2>&1; then
-  python3 -c 'import os, sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])' "${HERMET:-hermet}" dev --no-build --fresh --mode "$mode" --port "$port" >"$log" 2>&1 &
 else
   isolated=0
   "${HERMET:-hermet}" dev --no-build --fresh --mode "$mode" --port "$port" >"$log" 2>&1 &

@@ -47,9 +47,9 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/components/guide/`, `guide.rs` | The guide's contents list and the links between chapters |
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
-| `static/` | The logo (two rasters, one per theme) and the fonts |
-| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og.png`, `og-book-en.png` and `og-book-ja.png`) |
-| `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. For the Japanese cover, open `art/og-book.html#ja` with Noto Sans CJK JP installed. |
+| `assets/` | The logo (two rasters, one per theme), illustrations and fonts |
+| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og-en.png`, `og-ja.png`, `og-book-en.png` and `og-book-ja.png`). Keep `og.png` for existing links |
+| `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. Open either file for English or append `#ja` for Japanese with Noto Sans CJK JP installed. The illustrations are `art/desk.svg` and `static/img/hidamari.svg`. |
 
 The Client Islands:
 
@@ -94,11 +94,11 @@ program writes both the custom illustrations and the diagrams it draws from the 
 `/assets/figures/` with 16-character SHA-256 content hashes in their filenames, so they inherit
 immutable caching from `/assets/*` alongside the `/*.svg` security headers. Each custom illustration has
 a wide and a narrow SVG in both English and Japanese. When an example changes, update the artwork
-and its descriptions in `src/pages/book/figures.rs`. The `illustrated` list in `tests/book.cjs`
+and its descriptions in `src/pages/book/figures.rs`. The `illustrated` list in `tests/book.mjs`
 checks that both layouts appear in both editions.
 
 Run `hermet build` from `website/` after editing the manuscripts outside the site directory.
-Run `node tests/book.cjs` to check the contents, diagrams, navigation, sitemap and sharing metadata in both editions.
+Run `node tests/book.mjs` to check the contents, diagrams, navigation, sitemap and sharing metadata in both editions.
 
 The Website build on pull requests and pushes to main also checks the shared practice files once for both editions.
 It uses the `hermet` command and the crates of this checkout, so a change to Hermet that breaks the practice files fails
@@ -115,7 +115,7 @@ Only the pages of the book link to it (`src/pages/book.html`). Its scope is `/`,
 no other folder in common: with a narrower one, one of the languages would be outside the app. The site has no Service
 Worker: the app shows pages from the network, as a browser tab does, and does not work offline.
 
-Run `node tests/book-app.cjs` after `hermet build`: it checks which pages have the link, and the sizes of the icons.
+Run `node tests/book-app.mjs` after `hermet build`: it checks which pages have the link, and the sizes of the icons.
 
 ## Languages
 
@@ -148,7 +148,7 @@ Every page is in both. `llms.txt` and `llms-full.txt` are in English only.
 - Keep the `id` of each heading and the code of the samples as they are in English; the comments are in the page's
   language. Hermet writes the `hreflang` links and the sitemap entries.
 
-Run `node tests/languages.cjs` after `hermet build`: it checks the language, the links, the ids and the code samples of
+Run `node tests/languages.mjs` after `hermet build`: it checks the language, sharing images, links, ids and code samples of
 the pages outside the book, and that the links of Japanese pages go to Japanese pages.
 
 ## The guide
@@ -200,7 +200,7 @@ the only script on the site that is not the site's own.
 
 ## Fonts
 
-`static/fonts/` holds the latin subsets of Geist (variable) and IBM Plex Mono (400 and 500), taken from the
+`assets/fonts/` holds the latin subsets of Geist (variable) and IBM Plex Mono (400 and 500), taken from the
 `@fontsource-variable/geist` 5.3.0 and `@fontsource/ibm-plex-mono` 5.3.0 packages. Both are under the SIL Open Font
 License 1.1: `licenses/Geist-OFL.txt` and `licenses/IBM-Plex-Mono-OFL.txt`.
 

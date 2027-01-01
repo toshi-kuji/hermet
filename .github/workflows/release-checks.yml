@@ -29,7 +29,7 @@ on:
       - "crates/*/Cargo.toml"
       - "website/Cargo.toml"
       - ".github/cloudflare-baseline.json"
-      - ".github/scripts/*cloudflare-baseline.py"
+      - ".github/scripts/cloudflare-baseline*.mjs"
       - ".github/scripts/release-checks.sh"
       - ".github/workflows/cloudflare-baseline.yml"
       - ".github/workflows/release-checks.yml"
@@ -109,8 +109,12 @@ jobs:
         env:
           VERSION: ${{ steps.what.outputs.version }}
         run: bash .github/scripts/release-checks.sh places "$VERSION"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
       - name: Test the checks of the Cloudflare versions
-        run: python3 .github/scripts/test-cloudflare-baseline.py
+        run: node --test .github/scripts/cloudflare-baseline.test.mjs
       - name: The Cloudflare versions of this release are recorded, compared and reviewed
         if: steps.what.outputs.tag == 'yes' || steps.what.outputs.baseline == 'yes'
         env:
@@ -118,7 +122,7 @@ jobs:
         run: bash .github/scripts/release-checks.sh baseline "$VERSION"
       - name: They were the latest stable ones when they were taken
         if: steps.what.outputs.tag == 'yes' || steps.what.outputs.baseline == 'yes'
-        run: python3 .github/scripts/cloudflare-baseline.py verify
+        run: node .github/scripts/cloudflare-baseline.mjs verify
       - name: The lock files match the crates
         if: steps.what.outputs.run == 'yes'
         run: bash .github/scripts/release-checks.sh locks

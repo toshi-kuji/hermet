@@ -2604,6 +2604,7 @@ mod tests {
             )) && !text("Cargo.toml").contains("features")
         );
         assert!(!names.iter().any(|name| name.starts_with("content/")
+            || name.starts_with("assets/")
             || name.starts_with("static/")
             || name.ends_with(".js")));
         // What every site has stays: the render program, in use (the page is rendered at build time), and the notes

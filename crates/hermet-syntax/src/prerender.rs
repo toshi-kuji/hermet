@@ -88,7 +88,7 @@ pub const SVG_RULE_URL: &str = "/*.svg";
 /// document and isolates its origin.
 pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
-/// The SVG rule (in `_headers` syntax). Hermet adds this same rule for SVG in `static/` and for SVG placed by static generation.
+/// The SVG rule (in `_headers` syntax). Hermet adds this same rule for SVG in `assets/` and for SVG placed by static generation.
 pub fn svg_rule() -> String {
     format_rule(
         SVG_RULE_URL,

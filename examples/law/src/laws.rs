@@ -1,5 +1,5 @@
 //! Statutes (shared data). Tables of the site's one database, read by pages from `Shared` (plan chapter 13, D27).
-//! Only the admin writes them (SQL produced by tools/egov-to-sql.cjs). No form of this site writes them: that is this
+//! Only the admin writes them (SQL produced by tools/egov-to-sql.mjs). No form of this site writes them: that is this
 //! site's choice, not a rule of Hermet (a handler could, through `bindings()`).
 
 use hermet::{Result, Shared};

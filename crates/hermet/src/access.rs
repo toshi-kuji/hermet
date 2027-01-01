@@ -146,6 +146,8 @@ pub fn form_sent_from<'a>(
 ) -> Option<&'a str> {
     referer
         .and_then(|r| r.strip_prefix(self_origin))
+        // The Referer is a URL as a browser has it, and next a path of the site
+        .and_then(|rest| rest.strip_prefix(crate::__base_path()))
         .map(|rest| rest.split('#').next().unwrap_or(""))
         .filter(|path| crate::LocalUrl::new(path).is_some())
         .filter(|path| page_at_form || crate::page_path(path) != form_path)
@@ -163,6 +165,18 @@ pub fn form_login_next(referer: Option<&str>, self_origin: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_a_form_was_sent_from_is_a_path_of_the_site() {
+        crate::with_base_path("/blog", || {
+            let from = |referer| form_login_next(Some(referer), "https://example.com");
+            assert_eq!(from("https://example.com/blog/blog/a?b=1#c"), "/blog/a?b=1");
+            assert_eq!(from("https://example.com/blog/"), "/");
+            // Pages of the site around it
+            assert_eq!(from("https://example.com/cart"), "/");
+            assert_eq!(from("https://example.com/blogger/a"), "/");
+        });
+    }
 
     #[test]
     fn an_only_for_that_lets_no_one_in_is_a_mistake() {

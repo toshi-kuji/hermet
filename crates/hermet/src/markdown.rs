@@ -356,7 +356,7 @@ impl<Lc> Markdown<Lc> {
     /// ```compile_fail
     /// # #[derive(Clone, Copy, Debug, PartialEq, Eq, hermet::Locale)]
     /// # enum Lang { #[locale(default)] En, Ja }
-    /// # static GEN: hermet::Generated = hermet::Generated { head: "", csp: "", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
+    /// # static GEN: hermet::Generated = hermet::Generated { head: "", csp: "", form_redirects: &[], fixed_files: &[], public_origin: None, base_path: "", page_scripts: &[], files: &[], html_key: "", websocket_classes: None, page_styles: &[], lazy_head: None };
     /// let _ = hermet::App::new(&GEN)
     ///     .locales::<Lang>()
     ///     .markdown(
@@ -718,7 +718,8 @@ impl crate::Template for StandardPage {
                 Piece::Lit(text) => out.push_str(text),
                 Piece::Text(v) => crate::TextValue::write_text(value(v), out),
                 Piece::Attr(v) => crate::AttrValue::write_attr(value(v), out),
-                Piece::Body => out.push_str(page.body.as_str()),
+                Piece::Body => crate::TextValue::write_text(&page.body, out),
+                Piece::BasePath => out.push_str(crate::__base_path()),
                 Piece::Nav => standard.write_nav(&page.pages, page.index, out),
                 Piece::Pagination => standard.write_pagination(&page.pages, page.index, out),
                 Piece::Head => out.push_str(crate::head()),
@@ -1590,6 +1591,7 @@ mod read {
                     match node.page {
                         Some(page) => {
                             out.push_str("<a href=\"");
+                            out.push_str(crate::__base_path());
                             crate::AttrValue::write_attr(entries[page].url.as_str(), out);
                             out.push_str(if page == current {
                                 "\" aria-current=\"page\">"
@@ -1668,6 +1670,7 @@ mod read {
             ] {
                 let Some(page) = page else { continue };
                 out.push_str("<a href=\"");
+                out.push_str(crate::__base_path());
                 crate::AttrValue::write_attr(entries[page].url.as_str(), out);
                 out.push_str("\" rel=\"");
                 out.push_str(rel);
@@ -3805,6 +3808,7 @@ mod tests {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: Some("https://example.com"),
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",
@@ -3899,6 +3903,7 @@ mod tests {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: None,
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",
@@ -4206,6 +4211,7 @@ mod tests {
             form_redirects: &[],
             fixed_files: &[],
             public_origin: None,
+            base_path: "",
             page_scripts: vec![menu].leak(),
             files: &[],
             html_key: "",
@@ -4386,13 +4392,16 @@ mod tests {
             &format!("\",{late_path:?}:\"sha256-{late_integrity}\"}}}}"),
             1,
         );
-        let loader = hermet_syntax::client::loader(&[hermet_syntax::client::Later {
-            elements: vec!["x-late".into()],
-            when: hermet_syntax::client::When::Visible,
-            path: late_path.clone(),
-            integrity: late_integrity.clone(),
-            body: String::new(),
-        }]);
+        let loader = hermet_syntax::client::loader(
+            &[hermet_syntax::client::Later {
+                elements: vec!["x-late".into()],
+                when: hermet_syntax::client::When::Visible,
+                path: late_path.clone(),
+                integrity: late_integrity.clone(),
+                body: String::new(),
+            }],
+            "",
+        );
         assert!(
             loader.contains(&format!("[\"x-late\",{late_path:?}]")) && !loader.contains("x-menu"),
             "{loader}"
@@ -4592,6 +4601,7 @@ mod tests {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: None,
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",

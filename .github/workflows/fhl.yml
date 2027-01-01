@@ -6,7 +6,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/fhl.yml"
-      - ".github/scripts/*fhl*.py"
+      - ".github/scripts/*fhl*.mjs"
       - ".github/actions/hermet-tools/action.yml"
 
 permissions:
@@ -31,7 +31,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 .github/scripts/test-fhl.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node --test .github/scripts/update-fhl.test.mjs
       - name: Find and verify the Linux archive
         id: discover
         if: github.event_name != 'pull_request'
@@ -40,7 +44,7 @@ jobs:
         run: |
           # Actions string comparisons ignore case. Only main can produce an update.
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          python3 .github/scripts/update-fhl.py discover >> "$GITHUB_OUTPUT"
+          node .github/scripts/update-fhl.mjs discover >> "$GITHUB_OUTPUT"
 
   propose:
     outputs:
@@ -59,7 +63,11 @@ jobs:
     steps:
       # Fresh runner. Only a version and digest come from the download job.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 .github/scripts/update-fhl.py apply
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node .github/scripts/update-fhl.mjs apply
       - name: Open one review per fhl release
         id: pr
         env:

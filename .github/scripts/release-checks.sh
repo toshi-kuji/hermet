@@ -78,7 +78,7 @@ case "${1:-}" in
     version=${2:-}
     well_formed "$version"
     here=$(cd "$(dirname "$0")" && pwd)
-    (cd "$root" && python3 "$here/cloudflare-baseline.py" check "${version#v}")
+    (cd "$root" && node "$here/cloudflare-baseline.mjs" check "${version#v}")
     ;;
 
   tag)

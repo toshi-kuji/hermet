@@ -2,7 +2,7 @@
 //!
 //! 1. Fuzzing: runs each template through the same steps as the macro (comment check -> <script> extraction -> parse) and checks it neither panics nor hangs
 //! 2. Material for the browser differential test: renders each accepted template twice, with harmless markers and with dangerous values,
-//!    and writes them to `HERMET_V11_OUT`. `tests/v11_browser.cjs` reads them with Chromium's DOMParser and compares them
+//!    and writes them to `HERMET_V11_OUT`. `tests/v11_browser.mjs` reads them with Chromium's DOMParser and compares them
 //!
 //! Usage: cargo test -p hermet --test v11_fuzz (add HERMET_V11_OUT=/path/cases.jsonl to also write the material)
 
@@ -148,6 +148,7 @@ fn render(parts: &[Part], value: &dyn Fn(usize) -> String) -> String {
     let mut field = 0;
     for part in parts {
         match part {
+            hermet_syntax::Part::BasePath => {}
             Part::Lit(s) => out.push_str(s),
             Part::Head => out.push_str("<script src=\"/assets/hermet-patch.js\"></script>"),
             Part::PageLang => out.push_str("ja"),

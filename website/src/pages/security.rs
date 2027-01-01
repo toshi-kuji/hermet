@@ -13,6 +13,7 @@ pub struct Security {
     header: Markup,
     path: String,
     og_locale: &'static str,
+    og_image: &'static str,
     og_alt: &'static str,
     title: &'static str,
     description: &'static str,
@@ -85,7 +86,7 @@ fn text(lang: Lang) -> Text {
             points: [
                 "**Shared data.** Data that a page's `load` reads goes into the shared HTML, for everyone who can open the page. Personal data goes in Server Islands.",
                 "**Access to records.** `only_for` checks the member type. The site's code checks who can see or change a record, such as an order.",
-                "**Public files and generated pages.** Files in `static/` and `public/`, and pages generated at build time, are served without the Gate and are public by default. Cloudflare Access on the whole Worker can restrict access to them.",
+                "**Public files and generated pages.** Files of `assets/` that the site names, files in `public/`, and pages generated at build time, are served without the Gate and are public by default. Cloudflare Access on the whole Worker can restrict access to them.",
                 "**Input values.** The site's code checks prices, quantities and IDs on the server.",
                 "**Scripts and libraries.** The CSP allows the site's own scripts, including the libraries in them.",
                 "**Cloudflare account.** Deploy permissions, Cloudflare Access policies and firewall rules are set in Cloudflare.",
@@ -122,7 +123,7 @@ fn text(lang: Lang) -> Text {
             points: [
                 "**共有データ。**ページの`load`が読んだデータは共有HTMLに入り、そのページを開ける全員に届きます。個人のデータはServer Islandに入れます。",
                 "**レコードへのアクセス。**`only_for`が確かめるのは会員の種類です。注文などのレコードを誰が見たり変えたりできるかは、サイトのコードで確かめます。",
-                "**公開ファイルと生成したページ。**`static/`と`public/`のファイル、ビルド時に生成したページは、Gateを通らずに配信され、既定では誰でも見られます。Worker全体にCloudflare Accessをかけると、アクセスを制限できます。",
+                "**公開ファイルと生成したページ。**`assets/`のうちサイトから参照したファイル、`public/`のファイル、ビルド時に生成したページは、Gateを通らずに配信され、既定では誰でも見られます。Worker全体にCloudflare Accessをかけると、アクセスを制限できます。",
                 "**入力値。**価格、数量、IDは、サイトのコードがサーバー側で確かめます。",
                 "**スクリプトとライブラリ。**CSPは、サイト自身のスクリプトを、中に含まれるライブラリも含めて許可します。",
                 "**Cloudflareアカウント。**デプロイの権限、Cloudflare Accessのポリシー、ファイアウォールのルールは、Cloudflareで設定します。",
@@ -144,6 +145,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Security>> {
         header: SiteHeader::markup(lang, "/security"),
         path: ctx.url().as_str().to_string(),
         og_locale: lang.og_locale(),
+        og_image: lang.og_image(),
         og_alt: lang.og_alt(),
         title: lang.pick("Security · Hermet", "セキュリティ · Hermet"),
         description: text.intro,

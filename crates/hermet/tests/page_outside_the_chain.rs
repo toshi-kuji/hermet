@@ -10,6 +10,7 @@ static GENERATED: Generated = Generated {
     form_redirects: &[],
     fixed_files: &[],
     public_origin: None,
+    base_path: "",
     page_scripts: &[],
     files: &[],
     html_key: "",

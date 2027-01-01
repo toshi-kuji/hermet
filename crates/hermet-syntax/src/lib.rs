@@ -4,6 +4,7 @@
 //! and in quoted attribute values (plan 10.3). Writing it anywhere else is an error.
 
 mod anchors;
+pub mod base_path;
 pub mod css;
 pub mod fragments;
 mod html;
@@ -62,6 +63,9 @@ pub enum Part {
     Url(String),
     /// The URL of one candidate of a `srcset`. Only accepts the SrcsetUrl type, which is a Url that stands as one candidate
     SrcsetUrl(String),
+    /// The start of a path of the site written as text in an attribute that takes a URL (`href="/about"`): where the
+    /// site's base path goes. Nothing is written there for a site without one
+    BasePath,
     /// `{hermet:head}`. Where the `<script>` decided at build time goes
     Head,
     /// `{hermet:lang}`: the language tag of the page being rendered, as the value of `lang` on `<html>`
@@ -140,6 +144,43 @@ fn flush(lit: &mut String, parts: &mut Vec<Part>) {
 
 /// When `at` is `{`, if it starts `{field}`, `{hermet:head}`, `{hermet:lang}` or `{hermet:dir}`, returns the content
 /// and the position after the closing brace.
+/// Where the base path goes in a value written as text of the attribute `attr` ([`base_path`]).
+fn base_path_places(attr: &str, value: &str, refresh: bool) -> Vec<usize> {
+    if !value.contains('/') {
+        Vec::new()
+    } else if attr == "ping" {
+        base_path::places_in_words(value)
+    } else if URL_LIST_ATTRS.contains(&attr) {
+        base_path::places_in_srcset(value)
+    } else if URL_ATTRS.contains(&attr) {
+        base_path::place_in_url(value).into_iter().collect()
+    } else if refresh && attr == "content" {
+        base_path::place_in_refresh(value).into_iter().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Adds a value written as text, which starts at `at` in the source, with a [`Part::BasePath`] at each of `places`.
+fn push_with_base_path(
+    value: &str,
+    at: usize,
+    places: Vec<usize>,
+    lit: &mut String,
+    parts: &mut Vec<Part>,
+    offsets: &mut Vec<usize>,
+) {
+    let mut from = 0;
+    for place in places {
+        lit.push_str(&value[from..place]);
+        flush(lit, parts);
+        parts.push(Part::BasePath);
+        offsets.push(at + place);
+        from = place;
+    }
+    lit.push_str(&value[from..]);
+}
+
 fn placeholder(src: &str, at: usize) -> Option<(&str, usize)> {
     let rest = &src[at..];
     if !rest.starts_with('{') {
@@ -159,7 +200,7 @@ fn has_placeholder(s: &str) -> bool {
         .any(|(i, c)| c == '{' && placeholder(s, i).is_some())
 }
 
-/// Kinds of public files that can be put in the site's `static/` (2026-11-18. plan 11.2).
+/// Kinds of files of the site's `assets/` (or the deprecated `static/`) that can be served (2026-11-18. plan 11.2).
 /// Only images and fonts, served without authentication. Nothing that could become a document running on the same origin, such as HTML or JS.
 /// SVG is allowed as an image (2026-11-23). Opened directly, it can run script, so Hermet adds an SVG CSP rule to `_headers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +209,7 @@ pub enum StaticKind {
     Image,
 }
 
-/// Decides the kind and Content-Type from the extension of a path relative to `static/`. `None` if the kind is not allowed.
+/// Decides the kind and Content-Type from the extension of a path relative to `assets/` (or `static/`). `None` if the kind is not allowed.
 pub fn static_kind(rel: &str) -> Option<(StaticKind, &'static str)> {
     let ext = rel.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
@@ -187,7 +228,7 @@ pub fn static_kind(rel: &str) -> Option<(StaticKind, &'static str)> {
     })
 }
 
-/// Whether this is a valid path relative to `static/` (`fonts/serif-1.woff2`). Segments use only alphanumerics and `- _ .`, and do not start with `.`.
+/// Whether this is a valid path relative to `assets/` (or `static/`) (`fonts/serif-1.woff2`). Segments use only alphanumerics and `- _ .`, and do not start with `.`.
 pub fn static_rel_ok(rel: &str) -> bool {
     !rel.is_empty()
         && rel.len() <= 200
@@ -2931,7 +2972,7 @@ pub fn page_language(parts: &[Part]) -> u8 {
             Part::Lit(s) => text.push_str(s),
             Part::PageLang | Part::PageDir => text.push(MARK),
             Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) => text.push('x'),
-            Part::Head | Part::LangField => {}
+            Part::Head | Part::LangField | Part::BasePath => {}
         }
     }
     let masked = mask_html(&text, false, true);
@@ -2996,7 +3037,7 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
             Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::PageLang | Part::PageDir => {
                 text.push('x')
             }
-            Part::Head => {}
+            Part::Head | Part::BasePath => {}
             // A void element: what it writes holds no placeholder
             Part::LangField => text.push_str("<input>"),
         }
@@ -3696,6 +3737,10 @@ fn parse_tag(
     let meta_equiv = !closing
         && name == "meta"
         && html::start_tag(lower, start).is_some_and(|t| t.attr("http-equiv").is_some());
+    let refresh = meta_equiv
+        && html::start_tag(lower, start)
+            .and_then(|t| t.attr("http-equiv").and_then(|a| a.value))
+            .is_some_and(|(from, to)| lower[from..to].trim() == "refresh");
     // SVG animation elements can change the values of other attributes, including the link target (href). Both the target (attributeName) and the values (to, values, etc.)
     // are attributes, so these 4 elements cannot take an interpolated value in any attribute. Animations with fixed values are allowed (2026-11-21, added after review)
     let svg_animation = !closing
@@ -3837,8 +3882,15 @@ fn parse_tag(
                     _ if has_placeholder(value) => {
                         return err(src, value_start, "for an attribute that takes a URL, the whole value must be a single {field} (of type Url)");
                     }
-                    _ => lit.push_str(value),
+                    _ => {
+                        let places = base_path_places(&attr_lower, value, false);
+                        push_with_base_path(value, value_start, places, lit, parts, offsets);
+                    }
                 }
+            } else if refresh || URL_LIST_ATTRS.contains(&attr_lower.as_str()) {
+                // No value is interpolated here (refused above, or read as the candidates of a srcset)
+                let places = base_path_places(&attr_lower, value, refresh);
+                push_with_base_path(value, value_start, places, lit, parts, offsets);
             } else {
                 let mut k = 0;
                 while k < value.len() {
@@ -3908,7 +3960,9 @@ fn parse_tag(
                     "a value cannot be interpolated into an unquoted attribute value",
                 );
             }
-            lit.push_str(&src[value_start..i]);
+            let value = &src[value_start..i];
+            let places = base_path_places(&attr_lower, value, refresh);
+            push_with_base_path(value, value_start, places, lit, parts, offsets);
         }
     }
 }
@@ -4124,6 +4178,54 @@ pub const MANIFEST_CHECK_SECTION: &str = "hermet_manifest_check";
 /// directory: one URL per line (`/assets/cart.60db8f7648e9d30d.js`). `hermet::generated!()` writes it, and the commands that
 /// build or send the Worker compare it with the public directory (Issue #495).
 pub const PUBLIC_FILES_SECTION: &str = "hermet_public_files";
+
+/// The custom section of a built Worker's Wasm that says what the site names in `assets/` (Issue #730). The commands that
+/// build the site read it after the compiler, and publish those files and no other. One line each:
+/// - `rust <rel>\t<url>`: written by each `hermet::asset_url!` where it is expanded, so the compiler decides which there
+///   are (an alias, `cfg`, a call from another macro). One in a function that is never called is there too
+/// - `css <rel>\t<url>`: a `url(…)` of the site's CSS, from the build script (`hermet::generated!()` writes it)
+/// - `policy <bytes> <images> <fonts>`: the length of the Content-Security-Policy the build script wrote, before the
+///   references were known, and the bytes that images and fonts add to it ([`csp_with_files`])
+/// - `serves`: the configuration serves the public directory
+/// - `key <html_key>`: the value the build script gave `Generated::html_key`, before the references were known
+///
+/// Empty, so not there, on a site that does not use `assets/`.
+pub const ASSETS_SECTION: &str = "hermet_assets";
+
+/// Where a built Worker reads which kinds of files `asset_url!` names, in the data of its Wasm: this text, then `0` or `1`
+/// for images, a space, and `0` or `1` for fonts. The commands that build the site write the digits after the compiler
+/// ([`ASSETS_SECTION`]), and the Worker adds what they say to its policy ([`csp_with_files`]).
+pub const ASSETS_POLICY_MARK: &str = "hermet asset_url! names images, fonts: ";
+
+/// The Content-Security-Policy with the images or the fonts of the same site allowed, for the files that `asset_url!`
+/// names. A directive that is there already is left as it is.
+pub fn csp_with_files(csp: &str, images: bool, fonts: bool) -> String {
+    let mut parts: Vec<&str> = csp.split("; ").collect();
+    let name = |part: &str| part.split(' ').next().unwrap_or("").to_ascii_lowercase();
+    // Where the build writes them: after connect-src, images first
+    for (add, directive, policy, after) in [
+        (images, "img-src", "img-src 'self'", &["connect-src"][..]),
+        (
+            fonts,
+            "font-src",
+            "font-src 'self'",
+            &["img-src", "connect-src"][..],
+        ),
+    ] {
+        if add && !parts.iter().any(|part| name(part) == directive) {
+            let at = after
+                .iter()
+                .find_map(|before| parts.iter().position(|part| name(part) == *before));
+            parts.insert(at.map_or(parts.len(), |at| at + 1), policy);
+        }
+    }
+    parts.join("; ")
+}
+
+/// The environment variable with the file in which the render program of static generation writes the files of `assets/`
+/// it named (`hermet::asset_url!`), one line each: the package's folder, the path in `assets/`, and the URL, separated
+/// by tabs. Code compiled only for the build machine is not in the Worker's Wasm ([`ASSETS_SECTION`]).
+pub const PRERENDER_ASSETS_ENV: &str = "HERMET_PRERENDER_ASSETS";
 
 /// The version of the check that [`MANIFEST_CHECK_PATH`] and [`MANIFEST_CHECK_SECTION`] are for. Version 1 was asked of
 /// the entry point when it was named `Renderer` (Issue #318): a Worker that answers it has no `SharedRenderer` to ask.
@@ -4555,13 +4657,15 @@ fn folder_css_position(head: &str) -> usize {
 /// Whether the site's own CSS is a file the pages link to (`css = "external"` in the site's Cargo.toml, on a site that
 /// has CSS), read from a `<head>` the build wrote: the `<link>` of `/assets/site.<hash>.css`, with its integrity.
 /// `style-src` then has `'self'`.
-pub fn site_css_is_file(head: &str) -> bool {
-    head.match_indices("<link rel=\"stylesheet\" href=\"/assets/site.")
-        .any(|(at, _)| {
-            head[at..]
-                .find('>')
-                .is_some_and(|end| head[at..at + end].contains(" integrity=\"sha256-"))
-        })
+pub fn site_css_is_file(head: &str, base_path: &str) -> bool {
+    head.match_indices(&format!(
+        "<link rel=\"stylesheet\" href=\"{base_path}/assets/site."
+    ))
+    .any(|(at, _)| {
+        head[at..]
+            .find('>')
+            .is_some_and(|end| head[at..at + end].contains(" integrity=\"sha256-"))
+    })
 }
 
 /// The URL and the integrity of the file the CSS of one folder of pages is served as, on a site whose own CSS is a
@@ -4578,12 +4682,14 @@ pub fn folder_css_asset(css: &str) -> (String, String) {
 /// added to the head before the site's own CSS, and the policy allows it. Nothing else of the policy changes, and
 /// `style-src` gets no `'self'` it did not have.
 /// - On a site whose own CSS is a file ([`site_css_is_file`]), the folder's CSS is a file too: a `<link>` with its
-///   integrity, allowed by the `'self'` that is there. The second value says so, with the URL to write the file at.
+///   integrity, allowed by the `'self'` that is there. The last value says so, with the path to write the file at (without
+///   `base_path`, the site's, which the `<link>` has).
 /// - On every other site it is a `<style>`, and its hash is added to `style-src`.
 pub fn add_folder_css(
     head: &str,
     csp: &str,
     css: &str,
+    base_path: &str,
 ) -> Result<(String, String, Option<String>), String> {
     if css.to_ascii_lowercase().contains("</style") {
         return Err(
@@ -4595,14 +4701,14 @@ pub fn add_folder_css(
         .split(';')
         .map(|d| d.split_ascii_whitespace().collect::<Vec<&str>>())
         .find(|words| words.first() == Some(&"style-src"));
-    if site_css_is_file(head)
+    if site_css_is_file(head, base_path)
         && style_src
             .as_ref()
             .is_some_and(|words| words.contains(&"'self'"))
     {
         let (path, integrity) = folder_css_asset(css);
         let head = format!(
-            "{}<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\">{}",
+            "{}<link rel=\"stylesheet\" href=\"{base_path}{path}\" integrity=\"sha256-{integrity}\">{}",
             &head[..at],
             &head[at..]
         );
@@ -4648,6 +4754,7 @@ mod tests {
             head,
             &format!("{rest}; style-src 'sha256-S='; base-uri 'none'"),
             css,
+            "",
         )
         .unwrap();
         assert_eq!(
@@ -4668,12 +4775,13 @@ mod tests {
             "<script>patch()</script>",
             &format!("{rest}; style-src 'none'"),
             css,
+            "",
         )
         .unwrap();
         assert_eq!(new, format!("<style>{css}</style><script>patch()</script>"));
         assert_eq!(csp, format!("{rest}; style-src {hash}"));
         let (new, csp, _) =
-            add_folder_css("", "default-src 'none'; style-src 'none'", css).unwrap();
+            add_folder_css("", "default-src 'none'; style-src 'none'", css, "").unwrap();
         assert_eq!(
             (new, csp),
             (
@@ -4684,7 +4792,8 @@ mod tests {
         // The font CSS in a file of its own (style-src has 'self') with the site's CSS in the pages: a <style> still,
         // before the font's <link>
         let fonts = "<link rel=\"stylesheet\" href=\"/assets/fonts.1.css\"><style>a{}</style>";
-        let (new, csp, file) = add_folder_css(fonts, "style-src 'self' 'sha256-S='", css).unwrap();
+        let (new, csp, file) =
+            add_folder_css(fonts, "style-src 'self' 'sha256-S='", css, "").unwrap();
         assert_eq!(
             (new, csp, file),
             (
@@ -4702,21 +4811,21 @@ mod tests {
                 && path.len() == "/assets/markdown..css".len() + 16,
             "{path}"
         );
-        let (new, csp, file) = add_folder_css(external, "style-src 'self'", css).unwrap();
+        let (new, csp, file) = add_folder_css(external, "style-src 'self'", css, "").unwrap();
         assert_eq!(new, external.replacen("<link", &format!("<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\"><link"), 1));
         assert_eq!((csp.as_str(), file), ("style-src 'self'", Some(path)));
         // Without 'self' in the policy, never a file
         assert_eq!(
-            add_folder_css(external, "style-src 'sha256-S='", css)
+            add_folder_css(external, "style-src 'sha256-S='", css, "")
                 .unwrap()
                 .2,
             None
         );
         // What cannot be written, and a policy with nowhere to allow it
-        assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>")
+        assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>", "")
             .unwrap_err()
             .contains("</style"));
-        assert!(add_folder_css("", "default-src 'none'", css)
+        assert!(add_folder_css("", "default-src 'none'", css, "")
             .unwrap_err()
             .contains("no style-src"));
     }
@@ -4885,6 +4994,7 @@ mod tests {
                     Some(f.as_str())
                 }
                 Part::Head => Some("hermet:head"),
+                Part::BasePath => Some("(base path)"),
                 Part::PageLang => Some("hermet:lang"),
                 Part::PageDir => Some("hermet:dir"),
                 Part::LangField => Some("hermet:lang-field"),
@@ -7294,7 +7404,7 @@ mod tests {
         assert!(parse_template(r#"<a href="/p/{id}">x</a>"#).is_err());
         assert_eq!(
             parse_template(r#"<a href="/fixed">x</a>"#).unwrap(),
-            vec![lit(r#"<a href="/fixed">x</a>"#)]
+            vec![lit(r#"<a href=""#), Part::BasePath, lit(r#"/fixed">x</a>"#)]
         );
     }
 
@@ -7345,6 +7455,8 @@ mod tests {
                     .map(|part| match part {
                         Part::Lit(s) => s.clone(),
                         Part::SrcsetUrl(f) => format!("{{{f}}}"),
+                        // <img src="/a.png">
+                        Part::BasePath => String::new(),
                         other => panic!("{other:?}"),
                     })
                     .collect();

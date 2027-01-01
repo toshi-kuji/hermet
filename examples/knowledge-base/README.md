@@ -30,7 +30,7 @@ counts approximately per location. To check the exact local counters after `herm
 local database (this resets the sample's local default storage).
 
 ```sh
-sh ../../scripts/with-hermet-dev.sh 8790 / default python3 ../../scripts/check-sample-limits.py
+sh ../../scripts/with-hermet-dev.sh 8790 / default node ../../scripts/check-sample-limits.mjs
 ```
 
 ## The code
@@ -135,8 +135,8 @@ author's text and the reasons; the editor reads the submission and decides wheth
   purge goes into the queue (`App::purge_queue`, the table `hermet_purge_queue`, migration 0006) and the scheduled
   job, every minute, does it. Approving a published post again purges again; an ID that names no post purges nothing (a purge counts against a limit).
 
-Checked against `hermet dev` with local storage (`sh tests/local.sh`; 2026-11-29; `tests/posting.py` 21 checks and
-`tests/publishing.py` 18 with curl, `tests/posting-browser.cjs` 9 in Chromium (JS off and on), all passed). `hermet dev`
+Checked against `hermet dev` with local storage (`sh tests/local.sh`): `tests/posting.mjs` 25 checks and
+`tests/publishing.mjs` 40 (2026-12-31), `tests/posting-browser.mjs` 9 in Chromium (JS off and on; 2026-11-29), all passed. `hermet dev`
 keeps a local stand-in for the Shared Renderer's cache and purge, so the checks of a HIT and of the purge run locally too (until
 2026-11-28 the local run was `wrangler dev`, which has neither, and they were passed over). Cloudflare's own cache and
 purge were seen on a deployed Worker (the second Worker, d3b4d57 and 79880f4, the same checks):
@@ -175,18 +175,18 @@ hermet-check-public                            # its public files (the Client Is
 The checks that only read run on a deployed site (they log in, and write nothing else):
 
 ```sh
-python3 tests/reading.py <base URL>      # curl: pages, search API, CSV (logs in as the demo users)
-node tests/browser.cjs <base URL>     # Chromium (Playwright): the search Island, the CSV download, JS off
+node tests/reading.mjs <base URL>      # pages, search API, CSV (logs in as the demo users)
+node tests/browser.mjs <base URL>     # Chromium (Playwright): the search Island, the CSV download, JS off
 ```
 
 The checks that write (posts, articles) run against `hermet dev` with local storage, so nothing of them
 reaches a deployed site's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
-workerd (downloaded once), with local D1 and KV and a local stand-in for the Shared Renderer's cache and purge. (Of the checks
-themselves, `tests/posting-browser.cjs` runs on Node.js with Playwright; the others are Python.) The editor's name is a
+workerd (downloaded once), with local D1 and KV and a local stand-in for the Shared Renderer's cache and purge. (The checks
+themselves run on Node.js, `tests/posting-browser.mjs` with Playwright too.) The editor's name is a
 local value in `.dev.vars` (the script writes it; it is not committed):
 
 ```sh
-sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/posting.py, tests/publishing.py, tests/posting-browser.cjs
+sh tests/local.sh    # empty local storage with db/migrations/DB, then tests/posting.mjs, tests/publishing.mjs, tests/posting-browser.mjs
 ```
 
 The local publishing checks use `hermet dev d1` to fill the queue to 500 unpublished posts. They check the
@@ -195,11 +195,11 @@ last page, rejection and reuse of both storage slots, and the posting limit acro
 The checks build (`hermet build --mode local-checks`) also has a POST API and a GET API for the editor alone, a POST API for
 any logged-in user and a count of their handlers' calls (`src/api/only_for_check.rs`), and a text and a file at
 `logged_in(…)` and `only_for(…)`;
-`tests/only-for.py` checks who may call an API with them:
+`tests/only-for.mjs` checks who may call an API with them:
 
 ```sh
 hermet build --mode local-checks
-KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py   # 114 checks
+KB_MODE=local-checks sh tests/local.sh node tests/only-for.mjs   # 114 checks
 hermet build                                                       # back to the default build
 ```
 
@@ -214,10 +214,10 @@ hermet build                                                       # back to the
 - A handler that returns `None` answers 200 with `null` for JSON, and 404 for a text and a file.
 - Checked locally 2026-12-23 (114 checks passed).
 
-CI runs the first two of the writing checks and `tests/only-for.py` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job `samples`).
+CI runs the first two of the writing checks and `tests/only-for.mjs` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job `samples`).
 
 Checked on [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev) (2026-11-28, after d3b4d57 was deployed, the build with one
-database; `tests/reading.py` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
+database; `tests/reading.mjs` 42 checks, `tests/browser.mjs` 13, all passed; first after 36f8bd3). The
 posting pages were not in that build (`/posts/new` was 404, for GET and for POST); the default build includes them
 (see stage 2 above), and these two read-only scripts do not open them. The pages do carry the posting form's
 13 lines of `global.css` (854 bytes a page; the build takes `global.css` whatever the mode): they came in with the
@@ -240,9 +240,9 @@ What the checks saw:
 
   | Case | Result | Where it was checked |
   |---|---|---|
-  | The right name, an article that exists | 200 | Production (`tests/reading.py`) |
-  | The right name, an article that does not exist | 404 | Production (`tests/reading.py`) |
-  | A page's `load` asking for a name its route does not have | 500, `private, no-store`, nothing of the reason in the body | Production, once, on 030c4be, when the check route was in the production build. It is now only in the `local-checks` build, and production answers 404 there (`tests/reading.py`; `KB_CHECKS=1` checks the 500 against a Worker of that build) |
+  | The right name, an article that exists | 200 | Production (`tests/reading.mjs`) |
+  | The right name, an article that does not exist | 404 | Production (`tests/reading.mjs`) |
+  | A page's `load` asking for a name its route does not have | 500, `private, no-store`, nothing of the reason in the body | Production, once, on 030c4be, when the check route was in the production build. It is now only in the `local-checks` build, and production answers 404 there (`tests/reading.mjs`; `KB_CHECKS=1` checks the 500 against a Worker of that build) |
   | The log says which name was asked for and which the route has | The text (`no route parameter "slag" (the route has: slug, num)`) is unit-tested; **the line in the production log was not read** | `cargo test -p hermet` |
 - The search: "cache purge" finds the two articles that hold both words, newest first; "CSV" matches "csv" (case is
   ignored); "%" finds only the article that has a "%"; spaces alone give no words and no results; no `q` is 400; a request

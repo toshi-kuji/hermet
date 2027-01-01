@@ -425,6 +425,29 @@ pub const GROUPS: &[Group] = &[
                 },
             },
             Question {
+                id: "assets-public",
+                en: Text {
+                    question: "Which files go in `assets/`, and which in `public/`?",
+                    answer: &[
+                        P("Images and fonts that the site's own pages use go in `assets/`. A file there is published only when the site names it, with `hermet::asset_url!` in Rust or `url(\"…\")` in CSS. Its URL has a hash of the contents, so browsers keep it for a year, and a changed file gets a new URL."),
+                        P("Files whose URL someone else decides go in `public/`: `/favicon.ico`, `/robots.txt`, an image for `og:image`. Every file there is published under its own name, whether the site names it or not."),
+                        P("Files of either folder are served without the Gate. Do not publish an image that only members may see from them."),
+                        P("Older sites have `static/` in place of `assets/`. It works until 1.0.0. When a site has both, `static/` is used and `assets/` is not."),
+                    ],
+                    more: "[Static files and static generation](/guide/static)",
+                },
+                ja: Text {
+                    question: "`assets/`と`public/`は、どう使い分けますか？",
+                    answer: &[
+                        P("サイトのページで使う画像とフォントは、`assets/`に置きます。公開されるのは、Rustの`hermet::asset_url!`かCSSの`url(\"…\")`で参照したファイルだけです。URLには内容のハッシュが付きます。ブラウザは1年間保存でき、ファイルを変えると新しいURLになります。"),
+                        P("`/favicon.ico`、`/robots.txt`、`og:image`の画像のように、URLがサイトの外で決まるファイルは、`public/`に置きます。サイトから参照していなくても、すべてのファイルが元の名前で公開されます。"),
+                        P("どちらのフォルダのファイルも、Gateを通らずに配信されます。会員だけに見せる画像を、ここから公開しないでください。"),
+                        P("以前に作ったサイトでは、`assets/`の代わりに`static/`を使っています。`static/`は1.0.0まで使えます。両方あるサイトでは、`static/`が使われ、`assets/`は使われません。"),
+                    ],
+                    more: "[静的ファイルとプリレンダリング](/guide/static)",
+                },
+            },
+            Question {
                 id: "strict-build",
                 en: Text {
                     question: "Why is the build so strict?",

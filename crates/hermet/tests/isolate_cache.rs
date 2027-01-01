@@ -24,6 +24,7 @@ static GENERATED: Generated = Generated {
         "/assets/island-c.js",
     ],
     public_origin: Some("https://example.com"),
+    base_path: "",
     page_scripts: &[],
     files: &[],
     html_key: "bench-html-key",

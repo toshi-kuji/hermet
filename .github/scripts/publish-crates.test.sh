@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests publish-crates.sh without crates.io: the index is a folder served by a local web server, and `cargo` is a
-# stand-in that records how it was called and behaves as the case says. Nothing is published. Needs bash, curl, python3.
+# stand-in that records how it was called and behaves as the case says. Nothing is published. Needs bash, curl and Node.js.
 # The steps are run as the Release workflow runs them: for each crate in order, `verify` without
 # the token, then `publish` with it, stopping at the first that fails. The last check reads that order from the workflow.
 set -uo pipefail
@@ -9,12 +9,17 @@ work=$(mktemp -d)
 mkdir -p "$work/index" "$work/bin"
 # The stand-in index: the system picks a free port (port 0) and the server says which, so a port in use on the machine
 # cannot make the cases fail. If it does not start, the test stops here and says so
-python3 -c 'import http.server, os, sys
-os.chdir(sys.argv[1])
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
-with open(sys.argv[2] + ".tmp", "w") as f: f.write(str(server.server_address[1]))
-os.replace(sys.argv[2] + ".tmp", sys.argv[2])
-server.serve_forever()' "$work/index" "$work/port" >/dev/null 2>&1 &
+node -e 'const { existsSync, readFileSync, renameSync, statSync, writeFileSync } = require("node:fs");
+const [folder, port] = process.argv.slice(1);
+const server = require("node:http").createServer((request, response) => {
+  const file = folder + new URL(request.url, "http://index").pathname;
+  if (request.url === "/") return response.end();
+  if (!existsSync(file) || !statSync(file).isFile()) return response.writeHead(404).end();
+  response.end(readFileSync(file));
+}).listen(0, "127.0.0.1", () => {
+  writeFileSync(port + ".tmp", String(server.address().port));
+  renameSync(port + ".tmp", port);
+});' "$work/index" "$work/port" >/dev/null 2>&1 &
 server=$!
 trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
 for _ in $(seq 100); do [ -s "$work/port" ] && break; sleep 0.1; done
@@ -23,7 +28,7 @@ ready=0
 if [ -n "$port" ]; then
   for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && { ready=1; break; }; sleep 0.1; done
 fi
-[ "$ready" = 1 ] || { echo "The stand-in index did not start (the python3 server above, on 127.0.0.1 and a port the system picks): no case was run." >&2; exit 1; }
+[ "$ready" = 1 ] || { echo "The stand-in index did not start (the Node.js server above, on 127.0.0.1 and a port the system picks): no case was run." >&2; exit 1; }
 # A stand-in for curl, for the cases where a read of the index fails: it fails the reads numbered from CURL_FAIL_FROM to
 # CURL_FAIL_TO (counted over one run of the steps) as an index that cannot be reached, and is the real curl otherwise
 real_curl=$(command -v curl)

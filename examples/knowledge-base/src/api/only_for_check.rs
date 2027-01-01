@@ -1,7 +1,7 @@
 //! For checks, only in the build of mode local-checks (not in production): a POST API and a GET API that only the editor
 //! may call (`only_for([EDITOR], …)`), a POST API for any logged-in user (`logged_in(…)`), a text and a file at a path that
 //! says who gets them (the same two), and a GET API anyone may call that says how many times the handlers ran.
-//! `tests/only-for.py` sends requests as a guest, a writer and the editor and reads the counts: a refused request must
+//! `tests/only-for.mjs` sends requests as a guest, a writer and the editor and reads the counts: a refused request must
 //! leave them as they were, which shows the Gate answered without calling the handler.
 //!
 //! The counts are in the Worker's memory: enough for a check against one local Worker, and nothing a site should do.
@@ -82,7 +82,7 @@ pub async fn count(_ctx: context::ApiGet) -> Result<Calls, Reject> {
 
 /// `POST /checks/invalid-from-api` (anyone, same origin): an API whose handler returns `Reject::Invalid` with a page, as
 /// a form's handler may. An API answers data, not pages: the answer must be a bare 422 with none of the page's HTML
-/// (`tests/only-for.py`).
+/// (`tests/only-for.mjs`).
 pub async fn invalid(_ctx: context::ApiPost, _body: ApiBody) -> Result<Json<Calls>, Reject> {
     let mut state = <crate::post::PostInput as hermet::FormInput>::blank();
     state.refuse("form", "A reason that must not come back");

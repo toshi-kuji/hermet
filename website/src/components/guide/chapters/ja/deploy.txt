@@ -304,8 +304,8 @@ Every page, API, form and webhook must be under a route. If you write `/users`, 
 The pattern is a host name and a path, and a `*` may stand only at the end. `example.com/api/*` does not match `/api` itself. A pattern without `*` does not match a request with a query: `example.com/api` matches `/api` and not `/api?page=2`. The host must be in a zone of the same Cloudflare account and have a DNS record that Cloudflare proxies.
 パターンは、ホスト名とパスです。`*`を置けるのは末尾だけです。`example.com/api/*`は、`/api`そのものには一致しません。`*`のないパターンは、クエリの付いたリクエストに一致しません。`example.com/api`は`/api`に一致し、`/api?page=2`には一致しません。ホストは、同じCloudflareアカウントのゾーンにあり、CloudflareがプロキシするDNSレコードを持っていなければなりません。
 
-If a page is under a route, its files must be too. Client Islands, CSS files, fonts and images are at `/assets/` and `/static/` of the host, where the other site answers. The build stops when no route or custom domain of that host covers them. APIs and webhooks need no such file. A whole site under a path is not supported yet.
-ページがルートの対象なら、そのページのファイルも対象に入れる必要があります。Client Island、CSSファイル、フォント、画像は、ホストの`/assets/`と`/static/`にあり、そこではもう一方のサイトが応答します。そのホストのルートもカスタムドメインも、これらを対象にしていなければ、ビルドが止まります。APIとWebhookには、こうしたファイルは要りません。サイト全体をパスの下に置くことには、まだ対応していません。
+If a page is under a route, its files must be too. Client Islands, CSS files, fonts and images are at `/assets/` and `/static/` of the host, where the other site answers. The build stops when no route or custom domain of that host covers them. APIs and webhooks need no such file. For a whole site, see [A whole site under a path](#a-whole-site-under-a-path).
+ページがルートの対象なら、そのページのファイルも対象に入れる必要があります。Client Island、CSSファイル、フォント、画像は、ホストの`/assets/`と`/static/`にあり、そこではもう一方のサイトが応答します。そのホストのルートもカスタムドメインも、これらを対象にしていなければ、ビルドが止まります。APIとWebhookには、こうしたファイルは要りません。サイト全体を置く方法は、[サイト全体をパスの下に置く](#a-whole-site-under-a-path)をご覧ください。
 
 If another Worker has the same pattern, the deploy stops before writing anything. If your route shares paths with a pattern of another Worker, the deploy says so when it adds the route. Cloudflare gives each request to the most specific pattern.
 別のWorkerが同じパターンを持っていれば、デプロイは何も書き込まずに止まります。別のWorkerのパターンとパスが重なるルートを追加するときは、デプロイがそのことを知らせます。Cloudflareは、それぞれのリクエストを、いちばん具体的なパターンに渡します。
@@ -319,11 +319,59 @@ With a route, the `workers.dev` address and the preview URLs are off. To keep th
 Sessions and a route
 セッションとルート
 
-The session cookie belongs to the whole host, not to the route's path. Every server behind the host receives it, and pages of the other site can send requests to yours as the visitor. If the other site is a Hermet site too, a login on one ends the login on the other. If you trust everything that is served at the host, name it in `cloudflare.rs`:
-セッションのCookieは、ルートのパスではなく、ホスト全体のものです。そのホストのすべてのサーバーがCookieを受け取り、もう一方のサイトのページは、訪問者としてこちらのサイトにリクエストを送れます。もう一方もHermetのサイトなら、片方でログインすると、もう片方のログインが切れます。そのホストで配信しているものをすべて信頼できるなら、`cloudflare.rs`にホスト名を書きます。
+The session cookie belongs to the whole host, not to the route's path. Every server behind the host receives it, and pages of the other site can send requests to yours as the visitor. If the other site is a Hermet site too, a login on one ends the login on the other, unless one of them has a [base path](#a-whole-site-under-a-path). If you trust everything that is served at the host, name it in `cloudflare.rs`:
+セッションのCookieは、ルートのパスではなく、ホスト全体のものです。そのホストのすべてのサーバーがCookieを受け取り、もう一方のサイトのページは、訪問者としてこちらのサイトにリクエストを送れます。もう一方もHermetのサイトなら、片方でログインすると、もう片方のログインが切れます（どちらかに[ベースパス](#a-whole-site-under-a-path)があれば、切れません）。そのホストで配信しているものをすべて信頼できるなら、`cloudflare.rs`にホスト名を書きます。
 
 Without it, a site with sessions stops at `hermet check --deploy`, `hermet build` and `hermet deploy`, also when you add sessions after the route. This setting is Hermet's own.
 書かなければ、セッションのあるサイトは、`hermet check --deploy`、`hermet build`、`hermet deploy`で止まります。ルートのあとからセッションを足したときも同じです。これはHermet独自の設定です。
+
+A whole site under a path
+サイト全体をパスの下に置く
+
+A whole site can be served under a path of a host that already has another site, such as a blog at `example.com/blog/`. Set `base_path` in `cloudflare.rs`, with a route under it. The rest of the host stays with the other site.
+別のサイトがあるホストのパスの下に、サイト全体を置けます。たとえば、`example.com/blog/`にブログを置けます。`cloudflare.rs`で`base_path`と、その下のルートを設定します。ホストのほかの部分は、もう一方のサイトのままです。
+
+The rest of the site's code stays as it is. You write `Page::at("/about")` and `<a href="/about">`, and Hermet adds `/blog` when it writes the URL: in templates, redirects, CSS, JavaScript files, images, canonical URLs and `sitemap.xml`. Do not write `/blog` yourself.
+サイトのほかのコードは、そのままです。`Page::at("/about")`や`<a href="/about">`と書けば、HermetがURLを書き出すときに`/blog`を付けます。対象は、テンプレート、リダイレクト、CSS、JavaScriptのファイル、画像、正規URL、`sitemap.xml`です。自分で`/blog`を書く必要はありません。
+
+Write a link to the other site as a full URL (`https://example.com/about`). `/about` is this site's own page. This is also true of HTML that you keep in D1 or KV: it gets the base path when it is shown, and what is stored does not change.
+もう一方のサイトへのリンクは、完全なURL（`https://example.com/about`）で書きます。`/about`は、このサイトのページを指します。D1やKVに保存したHTMLも同じです。表示するときにベースパスが付き、保存したデータは変わりません。
+
+In JavaScript, write `fetch(hermet.siteUrl("/api/cart"))`. See [Paths of your site in JavaScript](/guide/client#site-url).
+JavaScriptでは、`fetch(hermet.siteUrl("/api/cart"))`と書きます。[JavaScriptで自分のサイトのパスを書く](/guide/client#site-url)をご覧ください。
+
+Hermet does not change the files in `public/`, JSON, or the text of an email. In a web app manifest, write relative URLs (`"start_url": "./"`).
+`public/`のファイル、JSON、メールの本文は、Hermetが変えません。Web App Manifestでは、相対URL（`"start_url": "./"`）で書きます。
+
+The base path is a setting of the mode: production can be at `/blog`, and a staging host at the root. It is written into the built files, so `hermet deploy --no-build` stops when the build in place is for another base path.
+ベースパスは、モードごとの設定です。本番は`/blog`、ステージング用のホストはルート、のように分けられます。ビルドしたファイルに書き込まれるので、別のベースパス用のビルドが残っていると、`hermet deploy --no-build`は止まります。
+
+`hermet dev` serves the site at `http://127.0.0.1:<port>/blog/`, and answers 404 outside it, so you see a URL without the base path before you deploy.
+`hermet dev`は、`http://127.0.0.1:<port>/blog/`でサイトを配信し、その外では404を返します。ベースパスの抜けたURLに、デプロイの前に気づけます。
+
+Send /blog to /blog/
+/blogを/blog/に転送する
+
+The route `example.com/blog/*` does not match `/blog` without the `/` at the end, so that address stays with the other site. Redirect it there, or with a redirect rule of the zone. In the Cloudflare dashboard, open the zone, then Rules, and create a Redirect Rule:
+ルート`example.com/blog/*`は、末尾に`/`のない`/blog`には一致しないので、このアドレスはもう一方のサイトのままです。もう一方のサイトか、ゾーンのリダイレクトルールで転送します。Cloudflareのダッシュボードでゾーンを開き、「ルール」から、リダイレクトルールを作成します。
+
+When incoming requests match (custom filter expression): `(http.host eq "example.com" and http.request.uri.path eq "/blog")`
+受信リクエストの条件（カスタムフィルタ式）：`(http.host eq "example.com" and http.request.uri.path eq "/blog")`
+
+Type: Static. URL: `https://example.com/blog/`. Status code: 301, or 307 while you try it.
+タイプ：静的。URL：`https://example.com/blog/`。ステータスコード：301（試すあいだは307）
+
+Preserve query string: on. `/blog?q=1` then goes to `/blog/?q=1`.
+クエリ文字列を保持：オン。`/blog?q=1`が`/blog/?q=1`に転送されます
+
+Hermet does not make this rule. After a deploy, `hermet deploy` opens `/blog` and only warns if it does not go to `/blog/` with its query.
+このルールは、Hermetでは作りません。`hermet deploy`は、デプロイのあとに`/blog`を開き、クエリを付けたまま`/blog/`に移らなければ、警告だけを出します。
+
+Logins under a path
+パスの下に置いたサイトのログイン
+
+A site with sessions names the host in `shared_session_hosts`, as [above](#sessions-and-a-route). With a base path, Hermet gives the site's session cookie and login cookie names of their own, so a Hermet site at `/` and one at `/blog/` do not end each other's logins. This prevents accidents, and does not isolate the sites from each other: every site of the host receives both cookies.
+セッションのあるサイトは、[上](#sessions-and-a-route)と同じく、`shared_session_hosts`にホスト名を書きます。ベースパスがあると、Hermetは、セッションのCookieとログインのCookieに、そのサイト専用の名前を付けます。そのため、`/`と`/blog/`に置いたHermetのサイトは、互いのログインを切りません。これは事故を防ぐもので、サイトどうしを隔離するものではありません。両方のCookieが、ホストのすべてのサイトに届きます。
 
 Canonical URLs and sitemap.xml
 正規URLとsitemap.xml
