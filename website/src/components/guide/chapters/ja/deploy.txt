@@ -103,8 +103,8 @@ Sets the custom domains, when `cloudflare.rs` lists any
 Adds the routes that are missing (`triggers::fetch`), then removes the ones the mode declares as detached (`triggers::fetch_detached`), and no other
 足りないルート（`triggers::fetch`）を追加し、そのあとで、モードが外すと宣言したルート（`triggers::fetch_detached`）だけを削除します
 
-Sets up workers.dev and the preview URLs
-workers.devとプレビューURLを設定します
+Sets up workers.dev and the preview URLs. If `cloudflare.rs` does not set them, a new Worker without a domain or a route has both on. On a Worker that exists, the deploy does not turn on what is off
+workers.devとプレビューURLを設定します。`cloudflare.rs`に設定がなければ、ドメインもルートもない新しいWorkerでは、両方が有効になります。すでにあるWorkerでは、無効になっているものを、デプロイが有効にすることはありません
 
 The account to deploy to is chosen in this order: the `cloudflare.rs` setting `Config::account_id`, the environment variable `CLOUDFLARE_ACCOUNT_ID`, then the only account that the token can see. If no single account can be found, the deploy stops.
 デプロイ先のアカウントは、`cloudflare.rs`の`Config::account_id`、環境変数`CLOUDFLARE_ACCOUNT_ID`、トークンから見える唯一のアカウント、の順に決まります。アカウントが1つに決まらなければ、デプロイは止まります。
@@ -271,11 +271,11 @@ To serve the site on a domain of your own, list the host names with `.domains([.
 A deploy makes the Worker's custom domains this list. It attaches each name in the list, and Cloudflare makes the DNS record and the certificate. It removes a name that the Worker had and the list does not have. The result of the deploy names both.
 デプロイすると、Workerのカスタムドメインは、この一覧のとおりになります。一覧の名前をそれぞれWorkerに割り当て、DNSレコードと証明書はCloudflareが作ります。Workerにあって一覧にない名前は外します。どちらも、デプロイの結果に表示されます。
 
-If you do not write `.domains`, a deploy leaves the Worker's domains as they are. A domain that you attached in the Cloudflare dashboard stays.
-`.domains`を書かなければ、デプロイしてもWorkerのドメインは変わりません。Cloudflareのダッシュボードでつないだドメインは、そのまま残ります。
+If you do not write `.domains`, a deploy leaves the Worker's domains as they are. A domain that you attached in the Cloudflare dashboard stays. The `workers.dev` address and the preview URLs can then be on beside it, and WAF rules, rate limits and an Access application for your domain do not apply there. The deploy warns about this. To turn both off, write `.workers_dev(false).preview_urls(false)`.
+`.domains`を書かなければ、デプロイしてもWorkerのドメインは変わりません。Cloudflareのダッシュボードでつないだドメインは、そのまま残ります。このとき、`workers.dev`のアドレスとプレビューURLも有効なままのことがあります。自分のドメインに設定したWAFのルール、レート制限、Accessのアプリケーションは、そこには効きません。デプロイすると、警告が出ます。両方を無効にするには、`.workers_dev(false).preview_urls(false)`を書きます。
 
-With a domain, the `workers.dev` address and the preview URLs are off. To keep them, add `.workers_dev(true)`.
-ドメインを設定すると、`workers.dev`のアドレスとプレビューURLは無効になります。残すには、`.workers_dev(true)`を加えます。
+With a domain, the `workers.dev` address and the preview URLs are off. To have the address, add `.workers_dev(true)`. To have the preview URLs, add `.preview_urls(true)`. A preview URL shows one uploaded version, and it uses the data of production.
+ドメインを設定すると、`workers.dev`のアドレスとプレビューURLは無効になります。`workers.dev`のアドレスを使うには、`.workers_dev(true)`を加えます。プレビューURLを使うには、`.preview_urls(true)`を加えます。プレビューURLは、アップロードしたバージョンの1つを表示するもので、本番のデータを使います。
 
 Testing an API with a script on `workers.dev` or a preview URL? Cloudflare’s [Browser Integrity Check](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#browser-integrity-check-on-workersdev) can return error 1010 before your Worker runs, so the request is missing from its logs. Send a `User-Agent` that identifies your program. The check is always on there. On a custom domain you can make an exception for just the paths that need it.
 `workers.dev`やプレビューURLで、スクリプトからAPIを試すときは注意してください。Cloudflareの[Browser Integrity Check](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#browser-integrity-check-on-workersdev)（英語）が、Workerが動く前にエラー1010を返すことがあり、そのリクエストはWorkerのログに出ません。プログラムがわかる`User-Agent`を送ってください。`workers.dev`とプレビューURLでは、この確認は常に有効です。カスタムドメインなら、必要なパスだけを例外にできます。
@@ -313,8 +313,8 @@ If another Worker has the same pattern, the deploy stops before writing anything
 To take the Worker off a route, put `triggers::fetch_detached("example.com/api/*")` in the place of its `triggers::fetch(…)`, and deploy. Only a route of this Worker is removed. If it is already gone, nothing happens. This Worker's other routes in the same zone stay, and the deploy names those that `cloudflare.rs` does not have. `fetch_detached` is Hermet's own; Cloudflare's configuration has no such trigger.
 Workerをルートから外すには、`triggers::fetch(…)`を`triggers::fetch_detached("example.com/api/*")`に置き換えて、デプロイします。削除するのは、このWorkerのルートだけです。すでになければ、何も起こりません。同じゾーンにある、このWorkerのほかのルートは残ります。そのうち`cloudflare.rs`にないものは、デプロイが名前を示します。`fetch_detached`はHermet独自のもので、Cloudflareの設定に、このようなトリガーはありません。
 
-With a route, the `workers.dev` address and the preview URLs are off. To keep them, add `.workers_dev(true)`.
-ルートがあると、`workers.dev`のアドレスとプレビューURLは無効になります。残すには、`.workers_dev(true)`を付けます。
+With a route, the `workers.dev` address and the preview URLs are off. To have them, add `.workers_dev(true)` and `.preview_urls(true)`. After you take the last route off, they stay off until you add these.
+ルートがあると、`workers.dev`のアドレスとプレビューURLは無効になります。使うには、`.workers_dev(true)`と`.preview_urls(true)`を加えます。最後のルートを外したあとも、これらを加えるまでは無効のままです。
 
 Sessions and a route
 セッションとルート

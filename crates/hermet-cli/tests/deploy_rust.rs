@@ -56,6 +56,8 @@ impl Mock {
                 on_request(&format!("{} {}", req.0, req.1));
                 let body = if req.1.ends_with("/secrets") {
                     "{\"success\":true,\"errors\":[],\"result\":[]}".to_string()
+                } else if req.0 == "GET" && req.1.ends_with("/subdomain") {
+                    "{\"success\":true,\"errors\":[],\"result\":{\"enabled\":true,\"previews_enabled\":true}}".to_string()
                 } else if req.1.ends_with("/assets-upload-session") && ask_for_files {
                     let text = String::from_utf8_lossy(&req.2).to_string();
                     let hashes: Vec<String> = text
