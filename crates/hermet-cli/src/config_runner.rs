@@ -211,6 +211,7 @@ impl Resolution {
     /// - something else than these files takes part: a workspace whose members are given as a pattern (a new folder is a new
     ///   member), replaced packages (`[patch]`, `[replace]`, `paths`), or a configuration that includes other files.
     fn read(site: &Path, metadata: &Json, began: SystemTime) -> Option<Resolution> {
+        let site = &hermet_build::cargo_folder(site);
         let root = PathBuf::from(metadata.get("workspace_root")?.str()?);
         let mut manifests = vec![site.join("Cargo.toml"), root.join("Cargo.toml")];
         for package in metadata.get("packages")?.list() {
@@ -227,7 +228,7 @@ impl Resolution {
         let mut configs: Vec<PathBuf> = site
             .ancestors()
             .map(|d| d.join(".cargo"))
-            .chain(hermet_build::cargo_home())
+            .chain(hermet_build::cargo_home(site))
             .flat_map(|d| [d.join("config.toml"), d.join("config")])
             .collect();
         configs.sort();

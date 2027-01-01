@@ -33,7 +33,8 @@ const ALLOWED = {
   // aws-lc-rs streams SHA-256 for cached workerd binaries. The CLI already builds it through rustls.
   // rcgen creates each dev admin certificate. windows-sys restricts access to private files on Windows.
   // rpassword reads a deployment token from the controlling terminal with echo off.
-  "hermet-cli": ["rpassword", "reqwest", "blake3", "getrandom", "cap-std", "cap-fs-ext", "aws-lc-rs", "rcgen", "windows-sys"],
+  // jobserver is the one limit on the jobs of the two Cargos of a build. The CLI already builds it through aws-lc-rs.
+  "hermet-cli": ["rpassword", "reqwest", "blake3", "getrandom", "cap-std", "cap-fs-ext", "aws-lc-rs", "rcgen", "windows-sys", "jobserver"],
 };
 // Crates excluded from the root workspace (they have their own Cargo.lock). They run only on the local machine and never go into the Wasm.
 // In the same workspace, reqwest enabled more tokio features, and mio showed up in the check of hermet's Wasm (2026-11-21)

@@ -36,6 +36,7 @@ mod new;
 mod overlap;
 mod record;
 mod routes;
+mod shared_jobs;
 mod site_version;
 mod token;
 mod update;

@@ -67,6 +67,7 @@ use crate::{
     manifest_check, print_text,
     record::{self, Facts, Record},
     routes,
+    shared_jobs::SharedJobs,
     token::TokenInput,
     workerd, Args,
 };
@@ -351,12 +352,13 @@ fn run_build(
                 progress: &progress,
             };
             // Generation works from the resolved environment the checks ran on and starts the build and the rendering with its mode
-            let generate = if development {
-                prerender::generate_development
+            let result = if development {
+                prerender::generate_development(dir, &opts, worker_build, me)
+            } else if let Some(jobs) = SharedJobs::for_site(dir) {
+                prerender::generate_sharing_jobs(dir, &opts, worker_build, me, &jobs)
             } else {
-                prerender::generate_resolved
+                prerender::generate_resolved(dir, &opts, worker_build, me)
             };
-            let result = generate(dir, &opts, worker_build, me);
             if let Err(failures) = result {
                 println!("Failed: static generation. The new HTML and _headers were not applied. {stopped}");
                 for f in &failures {

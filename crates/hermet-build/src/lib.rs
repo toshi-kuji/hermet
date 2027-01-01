@@ -1487,12 +1487,31 @@ fn backtrace_off_unless_set(set: Option<&std::ffi::OsStr>) -> Option<(&'static s
 /// The environment variable Cargo reads in place of `debug` in the manifest's `[profile.dev]`.
 pub const DEV_DEBUG_ENV: &str = "CARGO_PROFILE_DEV_DEBUG";
 
-/// Cargo's home (`CARGO_HOME`, or `.cargo` in the home folder): where its configuration for every project is.
-pub fn cargo_home() -> Option<PathBuf> {
-    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-    set("CARGO_HOME").map(PathBuf::from).or_else(|| {
+/// The folder a Cargo started in `root` sees itself in, whose configuration and the ones above it it reads. On Unix the
+/// system gives it without symbolic links: for a site reached through one, the folders above are the real folder's.
+pub fn cargo_folder(root: &Path) -> PathBuf {
+    let real = if cfg!(unix) {
+        fs::canonicalize(root)
+    } else {
+        std::path::absolute(root)
+    };
+    real.unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// Cargo's home (`CARGO_HOME`, or `.cargo` in the home folder): where its configuration for every project is. `folder`:
+/// where Cargo is started ([`cargo_folder`]), which a relative `CARGO_HOME` starts from.
+pub fn cargo_home(folder: &Path) -> Option<PathBuf> {
+    cargo_home_in(folder, |name| std::env::var_os(name))
+}
+
+fn cargo_home_in(
+    folder: &Path,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty());
+    set("CARGO_HOME").map(|home| folder.join(home)).or_else(|| {
         set(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .map(|home| PathBuf::from(home).join(".cargo"))
+            .map(|home| folder.join(home).join(".cargo"))
     })
 }
 
@@ -1513,20 +1532,23 @@ pub fn development_debug_off(root: &Path) -> Option<(&'static str, &'static str)
 /// Where a site's settings for Cargo can be. The tests make one of their own, so that the settings of the developer who
 /// runs them do not count.
 pub(crate) struct CargoSettings {
-    /// The site folder and every folder above it
+    /// The site folder and every folder above it ([`cargo_folder`])
     pub(crate) folders: Vec<PathBuf>,
     pub(crate) home: Option<PathBuf>,
     /// [`DEV_OPT_LEVEL_ENV`] is set
     pub(crate) opt_level_env: bool,
+    /// The value of [`JOBS_ENV`]
+    pub(crate) jobs_env: Option<String>,
 }
 
 impl CargoSettings {
     pub(crate) fn of(root: &Path) -> CargoSettings {
-        let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+        let root = cargo_folder(root);
         CargoSettings {
             folders: root.ancestors().map(Path::to_path_buf).collect(),
-            home: cargo_home(),
+            home: cargo_home(&root),
             opt_level_env: std::env::var_os(DEV_OPT_LEVEL_ENV).is_some(),
+            jobs_env: std::env::var_os(JOBS_ENV).map(|v| v.to_string_lossy().into_owned()),
         }
     }
 }
@@ -1564,6 +1586,52 @@ fn dev_profiles(settings: &CargoSettings) -> Option<Vec<toml::Table>> {
         }
     }
     Some(profiles)
+}
+
+/// The environment variable Cargo reads in place of `jobs` in the `[build]` of its configuration.
+const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
+
+/// How many jobs Cargo runs at the same time for the site in `root`: [`JOBS_ENV`], then `build.jobs` of the
+/// configuration nearest to the site, then the number of CPUs. `None` when that cannot be told: the setting is not one
+/// Cargo takes, or a configuration cannot be read as TOML or includes others.
+pub fn cargo_jobs(root: &Path) -> Option<usize> {
+    let cpus = std::thread::available_parallelism().ok()?.get();
+    jobs_set(&CargoSettings::of(root), cpus)
+}
+
+fn jobs_set(settings: &CargoSettings, cpus: usize) -> Option<usize> {
+    // As Cargo counts: a negative number leaves that many CPUs free
+    let number = |n: i64| match n {
+        0 => None,
+        1.. => usize::try_from(n).ok(),
+        _ => Some(cpus.saturating_sub(n.unsigned_abs() as usize).max(1)),
+    };
+    if let Some(set) = &settings.jobs_env {
+        return match set.as_str() {
+            "default" => Some(cpus),
+            n => number(n.parse().ok()?),
+        };
+    }
+    let folders = settings.folders.iter().map(|dir| dir.join(".cargo"));
+    for dir in folders.chain(settings.home.clone()) {
+        // Of the two names, Cargo takes the one without the extension when both are there
+        for file in [dir.join("config"), dir.join("config.toml")] {
+            let text = match fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound || file.is_dir() => continue,
+                Err(_) => return None,
+            };
+            let all = text.parse::<toml::Table>().ok()?;
+            match all.get("build").and_then(|build| build.get("jobs")) {
+                Some(toml::Value::Integer(n)) => return number(*n),
+                Some(toml::Value::String(s)) if s == "default" => return Some(cpus),
+                Some(_) => return None,
+                None if all.contains_key("include") => return None,
+                None => break,
+            }
+        }
+    }
+    Some(cpus)
 }
 
 /// The environment variable Cargo reads in place of `opt-level` in the manifest's `[profile.dev]`.
@@ -3701,7 +3769,127 @@ pub(crate) mod tests {
                 .collect(),
             home: Some(home.to_path_buf()),
             opt_level_env: false,
+            jobs_env: None,
         }
+    }
+
+    /// The number of jobs is the one Cargo takes: the variable, the nearest configuration, Cargo's home, the CPUs (Issue #758).
+    #[test]
+    fn the_number_of_jobs_is_the_one_cargo_takes() {
+        let top = std::env::temp_dir().join(format!("hermet-jobs-{}", std::process::id()));
+        let (site, home) = (top.join("work/site"), top.join("home"));
+        for dir in [&site.join(".cargo"), &top.join("work/.cargo"), &home] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut settings = test_cargo_settings(&site, &top, &home);
+        assert_eq!(super::jobs_set(&settings, 8), Some(8));
+        // From the farthest to the nearest: each comes before the ones above it here
+        for (file, text, expected) in [
+            (home.join("config.toml"), "[build]\njobs = 5\n", Some(5)),
+            (
+                top.join("work/.cargo/config.toml"),
+                "build.jobs = -2\n",
+                Some(6),
+            ),
+            (
+                top.join("work/.cargo/config.toml"),
+                "build.jobs = -20\n",
+                Some(1),
+            ),
+            (
+                site.join(".cargo/config.toml"),
+                "[net]\noffline = true\n",
+                Some(1),
+            ),
+            (
+                site.join(".cargo/config.toml"),
+                "include = [\"x.toml\"]\n",
+                None,
+            ),
+            (site.join(".cargo/config.toml"), "[build\n", None),
+            (site.join(".cargo/config.toml"), "build.jobs = 0\n", None),
+            (
+                site.join(".cargo/config.toml"),
+                "build.jobs = \"all\"\n",
+                None,
+            ),
+            (
+                site.join(".cargo/config.toml"),
+                "build.jobs = \"default\"\n",
+                Some(8),
+            ),
+            (site.join(".cargo/config"), "build.jobs = 3\n", Some(3)),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(super::jobs_set(&settings, 8), expected, "{file:?}: {text}");
+        }
+        for (value, expected) in [
+            ("1", Some(1)),
+            ("-3", Some(5)),
+            ("default", Some(8)),
+            ("0", None),
+            ("", None),
+            ("many", None),
+        ] {
+            settings.jobs_env = Some(value.to_string());
+            assert_eq!(super::jobs_set(&settings, 8), expected, "{value}");
+        }
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// The settings are looked for where a Cargo started in the site looks: above the real folder of a site reached
+    /// through a symbolic link, and in a relative `CARGO_HOME` from the site. Cargo itself says which folder it is in.
+    #[test]
+    fn the_settings_are_read_where_cargo_reads_them() {
+        let top = std::env::temp_dir().join(format!("hermet-cargo-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let real = top.join("real/site");
+        std::fs::create_dir_all(real.join("src")).unwrap();
+        std::fs::write(real.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            real.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.0.0\"\n[workspace]\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        let site = {
+            std::fs::create_dir_all(top.join("links")).unwrap();
+            std::os::unix::fs::symlink(&real, top.join("links/site")).unwrap();
+            top.join("links/site")
+        };
+        #[cfg(not(unix))]
+        let site = real.clone();
+        let located = std::process::Command::new(env!("CARGO"))
+            .args(["locate-project", "--message-format", "plain"])
+            .current_dir(&site)
+            .output()
+            .unwrap();
+        assert!(located.status.success(), "{located:?}");
+        let manifest = String::from_utf8(located.stdout).unwrap();
+        let folder = super::cargo_folder(&site);
+        assert_eq!(folder.join("Cargo.toml"), Path::new(manifest.trim_end()));
+
+        std::fs::create_dir_all(top.join("real/.cargo")).unwrap();
+        std::fs::write(top.join("real/.cargo/config.toml"), "build.jobs = 1\n").unwrap();
+        // Its folders are the ones the function finds; the environment of the tests does not count
+        let settings = super::CargoSettings {
+            jobs_env: None,
+            ..super::CargoSettings::of(&site)
+        };
+        assert_eq!(super::jobs_set(&settings, 8), Some(1));
+
+        let home = |value: &'static str| {
+            super::cargo_home_in(&folder, |name| (name == "CARGO_HOME").then(|| value.into()))
+        };
+        assert_eq!(home("own-home"), Some(folder.join("own-home")));
+        assert_eq!(home(""), None);
+        let elsewhere = top.join("elsewhere");
+        assert_eq!(
+            super::cargo_home_in(&folder, |name| (name == "CARGO_HOME")
+                .then(|| elsewhere.clone().into_os_string())),
+            Some(elsewhere)
+        );
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     /// `hermet dev` optimizes two libraries of the render program, and not in place of what the site says (Issue #749).

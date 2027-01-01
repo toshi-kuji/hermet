@@ -34,6 +34,9 @@ blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 # Random bytes from the operating system, for a Worker's session key (hermet deploy, hermet session-key add) and the
 # local one of hermet dev. Already among the dependencies of reqwest's TLS. Runs only on the local machine
 getrandom = "0.4"
+# One limit on the jobs of the two Cargos of a site's build, in the form Cargo takes (make's jobserver). Already among
+# the dependencies of the build of aws-lc-sys. Runs only on the local machine
+jobserver = "0.1.34"
 # base64 (a crate inside Hermet; public files are sent as base64)
 hermet-syntax = { version = "=0.15.0", path = "../hermet-syntax" }
 # Generate a per-launch certificate for the development admin socket with the TLS stack already used by reqwest.
@@ -49,4 +52,4 @@ hermet-config = { version = "=0.15.0", path = "../hermet-config" }
 
 [target.'cfg(windows)'.dependencies]
 # Owner-only access for the CLI's private development files.
-windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
