@@ -182,14 +182,21 @@ fn is_locked(root: &Path) -> bool {
 }
 
 /// Puts the files and folders that worker-build wrote (`from`) into `build`, as worker-build does when it ends: each takes
-/// the place of the one with its name, the files it wrote earlier beside the Wasm go, and everything else stays.
+/// the place of the one with its name, the files it wrote earlier beside the Wasm go, and everything else stays. A folder
+/// with the name of such a file is an error: worker-build, which then runs in `build/`
+/// itself, stops there and says so.
 fn put(from: &Path, build: &Path) -> std::io::Result<()> {
     fs::create_dir_all(build)?;
     for entry in fs::read_dir(build)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if from.join(&name).exists() || name.to_string_lossy().starts_with(SIDECARS) {
-            remove(&entry.path())?;
+        let name = entry?.file_name();
+        if name.to_string_lossy().starts_with(SIDECARS) && !from.join(&name).exists() {
+            fs::remove_file(build.join(&name))?;
+        }
+    }
+    for entry in fs::read_dir(from)? {
+        let old = build.join(entry?.file_name());
+        if fs::symlink_metadata(&old).is_ok() {
+            remove(&old)?;
         }
     }
     copy(from, build)
@@ -342,6 +349,12 @@ fn main() {
     fs::write(format!("{out}/index.js"), value + VERSION).unwrap();
     for file in ["site.wasm", "Cargo.toml"] { let _ = fs::rename(format!("saved/{file}"), file); }
     if fs::metadata("stops").is_ok() { std::process::exit(1); }
+    for entry in fs::read_dir(out).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().starts_with("index_bg.wasm.") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
     fs::write(format!("{out}/snippets/a/inline.js"), "a").unwrap();
     fs::copy("site.wasm", format!("{out}/index_bg.wasm")).unwrap();
 }
@@ -577,5 +590,17 @@ fn main() {
             assert_eq!(read("build/user-files/another"), "new");
             assert_eq!(read("build/note"), "second");
         }
+
+        // worker-build removes the files beside the Wasm that it did not write, and stops at a folder with such a name.
+        // So does a build that begins with the kept files, and one that has none
+        fs::create_dir_all(site.0.join("build/index_bg.wasm.notes")).unwrap();
+        site.write("build/index_bg.wasm.notes/note", "mine");
+        for wasm in ["two", "three"] {
+            site.write("site.wasm", wasm);
+            assert_eq!(site.build_with("--release", &[]), (true, false));
+            assert_eq!(read("build/index_bg.wasm.notes/note"), "mine");
+        }
+        fs::remove_dir_all(site.0.join("build/index_bg.wasm.notes")).unwrap();
+        assert!(site.started() && !site.started());
     }
 }
