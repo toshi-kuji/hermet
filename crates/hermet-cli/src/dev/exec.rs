@@ -71,7 +71,7 @@ pub(super) fn run(args: &[String]) -> Result<ExitCode, String> {
     // The log of an earlier run is not this one's, if this one ends before workerd starts
     let _ = fs::remove_file(&log);
     let mut live = None;
-    let launched = launch(&site, asked.fresh, &mut live);
+    let launched = launch(&site, asked.fresh, &mut live, || false);
     let Some(mut live) = live else {
         print_log(&log);
         println!("The command was not run");

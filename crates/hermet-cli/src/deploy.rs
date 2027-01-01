@@ -64,7 +64,7 @@ use crate::{
     record::{self, Facts, Record},
     routes,
     token::TokenInput,
-    Args,
+    workerd, Args,
 };
 
 /// Reads `--mode` (`default` if omitted; `--env` is another name for it) and `--dir`. The remaining arguments are returned as is.
@@ -296,7 +296,8 @@ fn development_command(argv: Vec<String>) -> Vec<String> {
 
 /// Runs the site's build: worker-build, or static generation. `false` if it failed (the reason is printed, ending with `stopped`).
 /// `worker_build` is the executable the checks ([`guard`]) verified; `mode` is the mode being built.
-/// `development`: Hermet's own build command is run with `--dev` ([`builds_for_development`] says when; `hermet dev` only).
+/// `development`: Hermet's own build command is run with `--dev` ([`builds_for_development`] says when; `hermet dev` only),
+/// and without debug information (`hermet_build::development_debug_off`).
 fn run_build(
     dir: &Path,
     me: &Resolved,
@@ -327,13 +328,11 @@ fn run_build(
             let opts = prerender::Options {
                 progress: &|line| println!("  {line}"),
             };
-            let status = prerender::run_worker_build(
-                dir,
-                build_process(&argv, dir, mode),
-                me.main(),
-                &me.base_path,
-                &opts,
-            )?;
+            let mut build = build_process(&argv, dir, mode);
+            if development {
+                build.envs(hermet_build::development_debug_off(dir));
+            }
+            let status = prerender::run_worker_build(dir, build, me.main(), &me.base_path, &opts)?;
             if !status.success() {
                 println!("Failed: build. {stopped}");
                 return Ok(false);
@@ -585,10 +584,11 @@ fn manifest_checked(
     dir: &Path,
     me: &Resolved,
     built: &Artifacts,
+    workerd: &workerd::Checked,
     stopped: &str,
 ) -> Result<Option<(bool, Option<manifest_check::Paths>)>, String> {
     let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
-    match manifest_check::check(dir, &site) {
+    match manifest_check::check(dir, &site, workerd) {
         manifest_check::Outcome::Passed { sessions, paths } => {
             println!(
                 "Manifest: complete (the built Worker was started once in workerd and built it)"
@@ -710,9 +710,10 @@ fn checked_and_recorded(
     me: &Resolved,
     mode: &str,
     built: &Artifacts,
+    workerd: &workerd::Checked,
     stopped: &str,
 ) -> Result<Option<bool>, String> {
-    let Some((sessions, paths)) = manifest_checked(dir, me, built, stopped)? else {
+    let Some((sessions, paths)) = manifest_checked(dir, me, built, workerd, stopped)? else {
         return Ok(None);
     };
     if !sessions_agreed(me, sessions, stopped)
@@ -752,11 +753,13 @@ pub(crate) struct Built {
 ///
 /// `unsupported`: what `hermet dev` cannot serve in this configuration, if anything. It is asked right after the
 /// checks, before the build record is removed and before anything is built: a site it cannot serve is not built first.
+/// `workerd`: the one the caller starts afterwards, which the check of the manifest runs too.
 pub(crate) fn built_for_dev(
     dir: &Path,
     env: Option<&str>,
     no_build: bool,
     live: Option<&(Record, Facts)>,
+    workerd: &workerd::Checked,
     unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>,
 ) -> Result<Option<Built>, String> {
     const STOPPED: &str = "Nothing was started";
@@ -817,7 +820,8 @@ pub(crate) fn built_for_dev(
                 facts
             }
             _ if development => {
-                let Some((sessions, _)) = manifest_checked(dir, &me, &found, STOPPED)? else {
+                let Some((sessions, _)) = manifest_checked(dir, &me, &found, workerd, STOPPED)?
+                else {
                     return Ok(None);
                 };
                 let facts = Facts {
@@ -828,7 +832,9 @@ pub(crate) fn built_for_dev(
                 facts
             }
             _ => {
-                let Some(sessions) = checked_and_recorded(dir, &me, &mode, &found, STOPPED)? else {
+                let Some(sessions) =
+                    checked_and_recorded(dir, &me, &mode, &found, workerd, STOPPED)?
+                else {
                     return Ok(None);
                 };
                 Facts {
@@ -880,7 +886,16 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
-    if checked_and_recorded(&dir, &me, &mode, &built, STOPPED)?.is_none() {
+    if checked_and_recorded(
+        &dir,
+        &me,
+        &mode,
+        &built,
+        &workerd::Checked::default(),
+        STOPPED,
+    )?
+    .is_none()
+    {
         return Ok(ExitCode::from(1));
     }
     println!(
@@ -1018,10 +1033,15 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
                 return Ok(None);
             };
             // The build is complete, so it can also be sent later with --no-build.
-            Ok(
-                checked_and_recorded(&dir, &me, &mode, &built, NOTHING_WRITTEN)?
-                    .map(|sessions| (built, sessions)),
-            )
+            Ok(checked_and_recorded(
+                &dir,
+                &me,
+                &mode,
+                &built,
+                &workerd::Checked::default(),
+                NOTHING_WRITTEN,
+            )?
+            .map(|sessions| (built, sessions)))
         })?
         else {
             return Ok(ExitCode::from(1));

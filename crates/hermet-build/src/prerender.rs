@@ -30,8 +30,10 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     fs,
+    io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -190,8 +192,9 @@ pub fn generate_resolved(
 }
 
 /// [`generate_resolved`] for `hermet dev`: a site that names no build command is built with `worker-build --dev`, which
-/// leaves out the optimization (Issue #565). Everything else is the same. The Worker it makes is not one to deploy: the
-/// caller's build record says so.
+/// leaves out the optimization (Issue #565), and its pages are rendered while the Worker is built, by a render program
+/// that Cargo keeps in [`RENDER_TARGET`] (Issue #686; neither has debug information, [`crate::development_debug_off`]).
+/// Everything else is the same. The Worker it makes is not one to deploy: the caller's build record says so.
 pub fn generate_development(
     root: &Path,
     opts: &Options,
@@ -220,7 +223,9 @@ fn generate_inner(
     let root = &std::path::absolute(root)
         .map_err(|e| at(Step::Config)(format!("cannot make {} absolute: {e}", root.display())))?;
     let mut cfg = config(root).map_err(at(Step::Config))?;
-    if development && !names_build(root).map_err(at(Step::Config))? {
+    // A build command the site names can write what its render program reads, so that one is run first, as for a deploy
+    let development = development && !names_build(root).map_err(at(Step::Config))?;
+    if development {
         cfg.build = vec!["worker-build".into(), "--dev".into()];
     }
     let Some(native) = cfg.native.clone() else {
@@ -293,7 +298,18 @@ fn generate_inner(
     keep_previous(&hermet, &public).map_err(at(Step::Clean))?;
     let fold = !crate::assets_answer_unknown_paths(&wrangler);
     match steps(
-        root, &cfg, &native, &build, &hermet, &public, &staging, &lock.file, fold, opts, resolved,
+        root,
+        &cfg,
+        &native,
+        &build,
+        &hermet,
+        &public,
+        &staging,
+        &lock.file,
+        fold,
+        opts,
+        resolved,
+        development,
     ) {
         Ok(outcome) => {
             discard_previous(&hermet);
@@ -349,6 +365,7 @@ fn steps(
     fold: bool,
     opts: &Options,
     resolved: &crate::target::Resolved,
+    development: bool,
 ) -> Result<Outcome, Vec<Failure>> {
     let at = |step: Step| move |e: String| vec![Failure::new(step, e)];
     // A site configured in Rust: every child that can build the site (the build, the native rendering, the assembly) is
@@ -382,33 +399,48 @@ fn steps(
     (opts.progress)(&format!("1. {}", cfg.build.join(" ")));
     // The build command's own error (worker-build's, by default) comes without its stack backtrace (crate::tool_backtrace_off);
     // the render program below is the site's code and is not given it
+    let debug = development
+        .then(|| crate::development_debug_off(root))
+        .flatten()
+        .map(|(k, v)| (k, std::ffi::OsStr::new(v)));
     let build_env: Vec<(&str, &std::ffi::OsStr)> = mode
         .iter()
         .copied()
         .chain(crate::tool_backtrace_off().map(|(k, v)| (k, std::ffi::OsStr::new(v))))
+        .chain(debug)
         .collect();
-    command(root, build, &build_env, Some(lock)).map_err(at(Step::Build))?;
-    // The files of assets/ that the built Worker names (crate::assets). The Wasm is beside the main module
-    if let Some(main) = resolved.main() {
-        crate::assets::publish(root, main, base).map_err(at(Step::Build))?;
+    let built = || {
+        // The files of assets/ that the built Worker names (crate::assets). The Wasm is beside the main module
+        if let Some(main) = resolved.main() {
+            crate::assets::publish(root, main, base)?;
+        }
+        // With no files to serve, hermet-build does not create .hermet/public
+        fs::create_dir_all(public).map_err(|e| format!("cannot create {}: {e}", public.display()))
+    };
+    if !development {
+        command(root, build, &build_env, Some(lock)).map_err(at(Step::Build))?;
+        built().map_err(at(Step::Build))?;
     }
-    // With no files to serve, hermet-build does not create .hermet/public
-    fs::create_dir_all(public)
-        .map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", public.display())))?;
     let _ = fs::remove_dir_all(staging);
     let out = staging.join("public");
     fs::create_dir_all(&out)
         .map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", out.display())))?;
 
     // 2-3. Native rendering (the site's program writes the HTML and _headers rules to the temporary directory)
-    (opts.progress)(&format!(
-        "2-3. rendering natively (cargo run --locked -p {package})"
-    ));
-    let argv = ["cargo", "run", "--locked", "-p", package, "--"]
+    let rendering = || {
+        (opts.progress)(&format!(
+            "2-3. rendering natively (cargo run --locked -p {package})"
+        ))
+    };
+    let mut argv = ["cargo", "run", "--locked", "-p", package]
         .map(String::from)
-        .into_iter()
-        .chain([out.to_string_lossy().to_string()])
-        .collect::<Vec<_>>();
+        .to_vec();
+    if development {
+        // A folder of its own: in the site's, Cargo would have the two builds wait for each other
+        let target = root.join(RENDER_TARGET);
+        argv.extend(["--target-dir".into(), target.to_string_lossy().to_string()]);
+    }
+    argv.extend(["--".into(), out.to_string_lossy().to_string()]);
     // The render program leaves every Client Island script and scoped stylesheet in the pages and writes their lists
     // to these files: the unused ones are taken out after the assembly, below
     let scripts_list = staging.join("page-scripts");
@@ -427,8 +459,28 @@ fn steps(
             (hermet_syntax::langs_record::ENV, langs_record.as_os_str()),
             (hermet_syntax::PRERENDER_ASSETS_ENV, assets_list.as_os_str()),
         ])
+        .chain(debug)
         .collect();
-    command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
+    if development {
+        // Beside the build of the Worker. What it prints waits for the end of that one, and is not printed when that one
+        // fails: both compile the site's code, and the same error would be there twice
+        let printed = Held::default();
+        std::thread::scope(|threads| {
+            let render =
+                threads.spawn(|| command_held(root, &argv, &render_env, Some(lock), &printed));
+            let worker = command(root, build, &build_env, Some(lock));
+            if worker.is_ok() {
+                rendering();
+            }
+            printed.release(worker.is_ok());
+            let rendered = render.join().expect("the rendering thread does not panic");
+            worker.and_then(|()| built()).map_err(at(Step::Build))?;
+            rendered.map_err(at(Step::Render))
+        })?;
+    } else {
+        rendering();
+        command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
+    }
     if let Some(main) = resolved.main() {
         crate::assets::publish_rendered(root, main, &assets_list, &out, base)
             .map_err(at(Step::Render))?;
@@ -686,6 +738,9 @@ fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
 fn drop_unused_styles(out: &Path, list: &str) -> Result<(), String> {
     drop_unused_scripts_and_styles(out, None, Some(list))
 }
+
+/// Where Cargo builds the render program of `hermet dev` ([`generate_development`]), relative to the site folder.
+pub const RENDER_TARGET: &str = ".hermet/render-target";
 
 /// Copy of the public directory and record from before generation (`.hermet/previous`, containing `public/` and the record; no `public/` if there was no public directory).
 const PREVIOUS: &str = "previous";
@@ -1778,14 +1833,109 @@ fn child(program: impl AsRef<std::ffi::OsStr>) -> Command {
     crate::credentials::command(program)
 }
 
-/// Runs a site command without a shell (arguments are passed as an array).
-/// With `lock`, the child process inherits the lock FD ([`lock_site`]; only for children that can write files during generation).
-fn command(
+/// What a command run beside another one prints: kept until the other one has ended, then printed (and from there on as
+/// it comes) or dropped.
+#[derive(Default)]
+struct Held(Mutex<Printed>);
+
+enum Printed {
+    /// The pieces so far, in the order they came. `true`: to standard error
+    Kept(Vec<(bool, Vec<u8>)>),
+    Through,
+    Dropped,
+}
+
+impl Default for Printed {
+    fn default() -> Self {
+        Printed::Kept(Vec::new())
+    }
+}
+
+impl Held {
+    fn print(to_stderr: bool, piece: &[u8]) {
+        // A terminal that has gone away is no reason to stop the build
+        let _ = if to_stderr {
+            std::io::stderr().write_all(piece)
+        } else {
+            let mut out = std::io::stdout();
+            out.write_all(piece).and_then(|()| out.flush())
+        };
+    }
+
+    fn take(&self, to_stderr: bool, piece: &[u8]) {
+        match &mut *self.0.lock().expect("not poisoned") {
+            Printed::Kept(pieces) => pieces.push((to_stderr, piece.to_vec())),
+            Printed::Through => Held::print(to_stderr, piece),
+            Printed::Dropped => {}
+        }
+    }
+
+    fn release(&self, print: bool) {
+        let mut printed = self.0.lock().expect("not poisoned");
+        let next = if print {
+            Printed::Through
+        } else {
+            Printed::Dropped
+        };
+        if let (Printed::Kept(pieces), true) = (std::mem::replace(&mut *printed, next), print) {
+            for (to_stderr, piece) in pieces {
+                Held::print(to_stderr, &piece);
+            }
+        }
+    }
+
+    /// Hands on everything `from` gives, to its end.
+    fn read(&self, to_stderr: bool, mut from: impl Read) {
+        let mut buf = [0; 8192];
+        loop {
+            match from.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => self.take(to_stderr, &buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// [`command`] with its output in the hands of `printed`. Colored as it would be without that: a program that writes to a
+/// pipe does not see the terminal behind it.
+fn command_held(
     root: &Path,
     argv: &[String],
     env: &[(&str, &std::ffi::OsStr)],
     lock: Option<&fs::File>,
+    printed: &Held,
 ) -> Result<(), String> {
+    const COLOR: &str = "CARGO_TERM_COLOR";
+    let mut c = prepared(root, argv, env, lock);
+    let plain = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("TERM").is_some_and(|v| v == "dumb");
+    if std::io::stderr().is_terminal() && !plain && std::env::var_os(COLOR).is_none() {
+        c.env(COLOR, "always");
+    }
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut running = c
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+    let out = running.stdout.take().expect("piped stdout");
+    let err = running.stderr.take().expect("piped stderr");
+    std::thread::scope(|threads| {
+        threads.spawn(|| printed.read(true, err));
+        printed.read(false, out);
+    });
+    let status = running
+        .wait()
+        .map_err(|e| format!("cannot wait for {}: {e}", argv[0]))?;
+    ended(argv, status)
+}
+
+fn prepared(
+    root: &Path,
+    argv: &[String],
+    env: &[(&str, &std::ffi::OsStr)],
+    lock: Option<&fs::File>,
+) -> Command {
     let mut c = child(&argv[0]);
     c.args(&argv[1..]).current_dir(root);
     if let Some(lock) = lock {
@@ -1794,9 +1944,24 @@ fn command(
     for (k, v) in env {
         c.env(k, v);
     }
-    let status = c
+    c
+}
+
+/// Runs a site command without a shell (arguments are passed as an array).
+/// With `lock`, the child process inherits the lock FD ([`lock_site`]; only for children that can write files during generation).
+fn command(
+    root: &Path,
+    argv: &[String],
+    env: &[(&str, &std::ffi::OsStr)],
+    lock: Option<&fs::File>,
+) -> Result<(), String> {
+    let status = prepared(root, argv, env, lock)
         .status()
         .map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+    ended(argv, status)
+}
+
+fn ended(argv: &[String], status: std::process::ExitStatus) -> Result<(), String> {
     if !status.success() {
         return Err(format!("{} failed ({status})", argv.join(" ")));
     }
@@ -2365,6 +2530,32 @@ mod tests {
         write(&out.join("_headers"), &h);
         assert_eq!(reflect(&out, &public).unwrap().html, 3);
         assert!(public.join("notes.html").is_file());
+    }
+
+    /// What the render program prints beside the build of the Worker: nothing before that one has ended, and nothing at all
+    /// when it failed.
+    #[test]
+    fn what_is_printed_beside_the_build_waits_for_its_end() {
+        let kept = |held: &Held| match &*held.0.lock().unwrap() {
+            Printed::Kept(pieces) => Some(pieces.clone()),
+            _ => None,
+        };
+        let held = Held::default();
+        held.read(true, &b"Compiling"[..]);
+        held.take(false, b"rendered");
+        assert_eq!(
+            kept(&held),
+            Some(vec![
+                (true, b"Compiling".to_vec()),
+                (false, b"rendered".to_vec())
+            ])
+        );
+        held.release(false);
+        held.take(true, b"error");
+        assert!(matches!(&*held.0.lock().unwrap(), Printed::Dropped));
+        let held = Held::default();
+        held.release(true);
+        assert!(matches!(&*held.0.lock().unwrap(), Printed::Through));
     }
 
     /// For development, a site that names no build command gets worker-build --dev; one that names its own has it run as it is.

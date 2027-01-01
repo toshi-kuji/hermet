@@ -3,7 +3,8 @@
 //! `cloudflare.rs` is ordinary Rust, so the CLI builds a small program around it (natively) and runs it:
 //! `<site>/.hermet/config-runner`, whose `main` is `hermet_config::run_cli(&site::site())`. The CLI reads what that run
 //! printed. Nothing is kept between commands but the compiled program: the values are evaluated on every command, so a
-//! changed environment variable is always seen.
+//! changed environment variable is always seen. Within one command (`hermet dev`, for every build it makes), what
+//! `cargo metadata` resolved is kept for as long as the files it was resolved from stay as they are ([`Resolution`]).
 //!
 //! - **Cargo decides whether anything needs rebuilding.** It knows every input: `cloudflare.rs`, the files it pulls in
 //!   (`mod`, `include!`, `include_str!`), `hermet-config`, the toolchain. The CLI keeps no fingerprint of its own.
@@ -19,10 +20,13 @@
 //!   evaluates the site's `cloudflare.rs`, which must be trusted.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Mutex,
+    time::{Duration, SystemTime},
 };
 
 use hermet_build::{credentials, json::Json};
@@ -183,9 +187,141 @@ fn metadata_output(cargo: &mut std::process::Command) -> std::io::Result<std::pr
     Ok(output)
 }
 
-/// What the site's build script is built with ([`SiteCrates`]). When `hermet-config` cannot be told (the error), the
-/// `hermet-build` found is still returned with it, if `cargo metadata` could be read.
+/// The answers of [`site_crates`] so far in this process, by site folder.
+static RESOLVED: Mutex<BTreeMap<PathBuf, (SiteCrates, Resolution)>> = Mutex::new(BTreeMap::new());
+
+/// The files Cargo resolves a site's dependencies from, as they were when it did: each path, with its contents (`None`:
+/// there is no such file, which also decides the answer. A `Cargo.toml` created in a folder above can make the site a
+/// member of its workspace).
+///
+/// - the site's `Cargo.toml`, the `Cargo.toml` of every package that comes from a path (only those can change in place: one
+///   from git or a registry is named in `Cargo.lock` by its commit or its checksum), and each one in a folder above those;
+/// - the workspace's `Cargo.lock`;
+/// - Cargo's configuration and the toolchain file, in the site folder, above it, and in Cargo's home.
+///
+/// The environment is not in the list: it is the same for as long as this process runs.
+#[derive(Debug, PartialEq, Eq)]
+struct Resolution(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl Resolution {
+    /// `None` when the answer is not to be kept:
+    ///
+    /// - one of the files was written after the resolution began or just before it, so that Cargo may have read an earlier
+    ///   text than the one here (the next build is the one that keeps it);
+    /// - something else than these files takes part: a workspace whose members are given as a pattern (a new folder is a new
+    ///   member), replaced packages (`[patch]`, `[replace]`, `paths`), or a configuration that includes other files.
+    fn read(site: &Path, metadata: &Json, began: SystemTime) -> Option<Resolution> {
+        let root = PathBuf::from(metadata.get("workspace_root")?.str()?);
+        let mut manifests = vec![site.join("Cargo.toml"), root.join("Cargo.toml")];
+        for package in metadata.get("packages")?.list() {
+            if package.get("source").and_then(Json::str).is_none() {
+                manifests.push(PathBuf::from(package.get("manifest_path")?.str()?));
+            }
+        }
+        let mut paths: Vec<PathBuf> = manifests
+            .iter()
+            .filter_map(|m| m.parent())
+            .flat_map(|dir| dir.ancestors().map(|d| d.join("Cargo.toml")))
+            .collect();
+        paths.push(root.join("Cargo.lock"));
+        let mut configs: Vec<PathBuf> = site
+            .ancestors()
+            .map(|d| d.join(".cargo"))
+            .chain(hermet_build::cargo_home())
+            .flat_map(|d| [d.join("config.toml"), d.join("config")])
+            .collect();
+        configs.sort();
+        configs.dedup();
+        for dir in site.ancestors() {
+            paths.extend([dir.join("rust-toolchain.toml"), dir.join("rust-toolchain")]);
+        }
+        paths.extend(configs.iter().cloned());
+        paths.sort();
+        paths.dedup();
+
+        let mut files = Vec::new();
+        for path in paths {
+            let text = match fs::read(&path) {
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                // Cannot be read, so it cannot be compared either
+                Err(_) => return None,
+            };
+            if text.is_some() {
+                let written = fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+                // Two seconds: the coarsest step in which a file system writes the time down
+                if written + Duration::from_secs(2) > began {
+                    return None;
+                }
+            }
+            files.push((path, text));
+        }
+        let table = |path: &Path| -> Option<hermet_build::toml::Table> {
+            match files.iter().find(|(p, _)| p == path)? {
+                (_, Some(text)) => std::str::from_utf8(text).ok()?.parse().ok(),
+                (_, None) => Some(hermet_build::toml::Table::new()),
+            }
+        };
+        let workspace = table(&root.join("Cargo.toml"))?;
+        let pattern = workspace
+            .get("workspace")
+            .and_then(|w| w.get("members"))
+            .and_then(|m| m.as_array())
+            .is_some_and(|members| {
+                members
+                    .iter()
+                    .any(|m| m.as_str().is_none_or(|m| m.contains(['*', '?', '['])))
+            });
+        if pattern
+            || ["patch", "replace"]
+                .iter()
+                .any(|k| workspace.contains_key(*k))
+        {
+            return None;
+        }
+        for config in &configs {
+            let config = table(config)?;
+            if ["patch", "paths", "include"]
+                .iter()
+                .any(|k| config.contains_key(*k))
+            {
+                return None;
+            }
+        }
+        Some(Resolution(files))
+    }
+
+    /// Whether every one of the files is as it was.
+    fn holds(&self) -> bool {
+        self.0.iter().all(|(path, text)| match fs::read(path) {
+            Ok(now) => text.as_ref() == Some(&now),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && text.is_none(),
+        })
+    }
+}
+
+/// [`resolve_site_crates`], or what it answered before in this process when the files it depends on are unchanged
+/// ([`Resolution`]). An error is not kept.
 fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> {
+    if let Some((crates, resolution)) = RESOLVED.lock().expect("not poisoned").get(site) {
+        // Without the folder (Cargo's copy of a git dependency can be removed), Cargo has to fetch it again
+        if crates.config_dir.is_dir() && resolution.holds() {
+            return Ok(crates.clone());
+        }
+    }
+    let began = SystemTime::now();
+    let (crates, metadata) = resolve_site_crates(site)?;
+    let mut resolved = RESOLVED.lock().expect("not poisoned");
+    match Resolution::read(site, &metadata, began) {
+        Some(resolution) => resolved.insert(site.to_path_buf(), (crates.clone(), resolution)),
+        None => resolved.remove(site),
+    };
+    Ok(crates)
+}
+
+/// What the site's build script is built with ([`SiteCrates`]), and the output of `cargo metadata` that says it. When `hermet-config` cannot be told (the error), the
+/// `hermet-build` found is still returned with it, if `cargo metadata` could be read.
+fn resolve_site_crates(site: &Path) -> Result<(SiteCrates, Json), (Option<SiteCrates>, String)> {
     let output = metadata_output(
         credentials::command("cargo")
             // --filter-platform: only the dependencies that are active for this machine. A build script (and what it links) is
@@ -236,11 +372,14 @@ fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> 
             .unwrap_or_default(),
     );
     match hermet_config_of(&metadata, &manifest) {
-        Ok(config_dir) => Ok(SiteCrates {
-            config_dir,
-            hermet_build,
-            lock,
-        }),
+        Ok(config_dir) => Ok((
+            SiteCrates {
+                config_dir,
+                hermet_build,
+                lock,
+            },
+            metadata,
+        )),
         Err(e) => Err((
             Some(SiteCrates {
                 config_dir: PathBuf::new(),
@@ -933,6 +1072,103 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
             (of_alone.lock.as_str(), of_alone.hermet_build.as_slice()),
             ("Cargo.lock", of_b.hermet_build.as_slice())
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// What Cargo resolved is kept while the files it was resolved from are unchanged, and not when one of them changes,
+    /// appears or goes, or when something else than these files takes part.
+    #[test]
+    fn a_resolution_holds_until_one_of_its_files_changes() {
+        let root = crate::canonical(&std::env::temp_dir())
+            .unwrap()
+            .join(format!("hermet-resolution-{}", std::process::id()));
+        let site = root.join("work").join("site");
+        let dep = root.join("dep");
+        fs::create_dir_all(&site).unwrap();
+        fs::create_dir_all(&dep).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        let put = |path: &Path, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+        };
+        let (manifest, lock) = (site.join("Cargo.toml"), site.join("Cargo.lock"));
+        put(&manifest, "[package]\nname = \"site\"\n");
+        put(&lock, "version = 4\n");
+        put(&dep.join("Cargo.toml"), "[package]\nname = \"dep\"\n");
+        let text = |p: &Path| toml_string(&p.to_string_lossy());
+        let metadata = Json::parse(&format!(
+            r#"{{"workspace_root": {}, "packages": [{{"source": null, "manifest_path": {}}}, {{"source": "git+https://example.com/x#1", "manifest_path": "/nowhere/Cargo.toml"}}]}}"#,
+            text(&site),
+            text(&dep.join("Cargo.toml")),
+        ))
+        .unwrap();
+        let read = || Resolution::read(&site, &metadata, SystemTime::now());
+
+        let kept = read().unwrap();
+        assert!(kept.holds());
+        // Written again with the same text: nothing to resolve
+        fs::write(&manifest, fs::read(&manifest).unwrap()).unwrap();
+        assert!(kept.holds());
+        // but not kept when it was written just now: Cargo may have read the text before
+        assert_eq!(read(), None);
+
+        // Changed
+        for path in [&manifest, &lock, &dep.join("Cargo.toml")] {
+            let before = fs::read_to_string(path).unwrap();
+            put(path, &format!("{before}# changed\n"));
+            assert!(!kept.holds(), "{}", path.display());
+            put(path, &before);
+            assert!(kept.holds());
+        }
+        // Gone
+        fs::remove_file(&lock).unwrap();
+        assert!(!kept.holds());
+        put(&lock, "version = 4\n");
+        // Appeared: a workspace above the site or above the dependency, a configuration, a toolchain
+        for path in [
+            root.join("work/Cargo.toml"),
+            root.join("Cargo.toml"),
+            site.join(".cargo/config.toml"),
+            root.join(".cargo/config"),
+            site.join("rust-toolchain.toml"),
+            root.join("rust-toolchain"),
+        ] {
+            put(&path, "");
+            assert!(!kept.holds(), "{}", path.display());
+            fs::remove_file(&path).unwrap();
+            assert!(kept.holds());
+        }
+
+        // Not kept at all
+        for (path, text) in [
+            (&manifest, "[workspace]\nmembers = [\"crates/*\"]\n"),
+            (&manifest, "[patch.crates-io]\nx = { path = \"../x\" }\n"),
+            (&manifest, "[replace]\n"),
+            (&manifest, "not TOML"),
+            (&site.join(".cargo/config.toml"), "paths = [\"../x\"]\n"),
+            (
+                &root.join(".cargo/config.toml"),
+                "include = \"other.toml\"\n",
+            ),
+            (&root.join("work/.cargo/config.toml"), "[patch.crates-io]\n"),
+        ] {
+            let before = fs::read_to_string(path).ok();
+            put(path, text);
+            assert_eq!(read(), None, "{}: {text}", path.display());
+            match before {
+                Some(before) => put(path, &before),
+                None => fs::remove_file(path).unwrap(),
+            }
+            assert!(read().is_some());
+        }
+        // Members named one by one are
+        put(
+            &manifest,
+            "[package]\nname = \"site\"\n[workspace]\nmembers = [\"render\"]\n",
+        );
+        assert!(read().is_some());
         let _ = fs::remove_dir_all(&root);
     }
 

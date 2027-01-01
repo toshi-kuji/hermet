@@ -63,7 +63,9 @@ const proxy = http.createServer((req, res) => {
   if (net.down) return req.socket.destroy();
   const pathname = new URL(req.url, base).pathname;
   net.seen.push(pathname);
-  const headers = { ...req.headers, "accept-encoding": "identity" };
+  // The pages are those of a deployed site here, which do not load again by themselves after a deploy: hermet dev adds its
+  // script for that to what a browser opens as a document, and this request does not say that it is one
+  const headers = { ...req.headers, "accept-encoding": "identity", "sec-fetch-dest": "empty" };
   const out = http.request(upstream + req.url, { method: req.method, headers }, (answer) => {
     const chunks = [];
     answer.on("data", (c) => chunks.push(c));
