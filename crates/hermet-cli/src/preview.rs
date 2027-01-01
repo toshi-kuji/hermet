@@ -156,7 +156,10 @@ fn bindings(of: &Json) -> Option<Vec<(String, Json)>> {
     match of.get("env")? {
         Json::Obj(env) => env
             .iter()
-            .all(|(_, binding)| binding.get("type").and_then(Json::str).is_some())
+            .all(|(_, binding)| {
+                let kind = binding.get("type").and_then(Json::str);
+                kind.is_some_and(|kind| !kind.is_empty())
+            })
             .then(|| env.clone()),
         _ => None,
     }
@@ -1098,6 +1101,7 @@ mod tests {
             r#","consumers_total_count":"0","consumers":[]"#,
             r#","consumers_total_count":1,"consumers":[{"consumer_id":"c","script":"other"}]"#,
             r#","consumers_total_count":1,"consumers":[{"consumer_id":"c","type":"worker"}]"#,
+            r#","consumers_total_count":1,"consumers":[{"type":"","script":"other"}]"#,
             r#","consumers_total_count":1,"consumers":[{"type":"worker","script":""}]"#,
             r#","consumers_total_count":1,"consumers":[{"type":"worker","script":7}]"#,
             r#","consumers_total_count":1,"consumers":[{"type":"worker","script":"other","dead_letter_queue":{}}]"#,
@@ -1129,6 +1133,7 @@ mod tests {
         // Not known is not "no"
         for (mine, live) in [
             (d1.as_str(), r#",{"type":"d1","name":"OLD"}"#),
+            (&d1, r#",{"type":"","name":"OLD"}"#),
             (
                 &kv,
                 r#",{"type":"kv_namespace","name":"OLD","namespace_id":""}"#,
@@ -1236,18 +1241,27 @@ mod tests {
             format!(r#"{{"id":"p2","name":"fix/A","slug":"fix-a","urls":[]{deployed}}}"#)
         };
         for (preview, step) in [
-            (deployed.clone(), "the Preview's last deployment"),
             (fix_a(""), "the Preview"),
             (fix_a(r#","deployed_on":"""#), "the Preview"),
             (fix_a(r#","deployed_on":true"#), "the Preview"),
         ] {
-            let answers = [
-                (WORKER, good(base)),
-                (PREVIEWS, page(&[preview])),
-                (latest, good(r#"{"env":{"HERMET_SESSION_KEY_1":{}}}"#)),
-            ];
+            let answers = [(WORKER, good(base)), (PREVIEWS, page(&[preview]))];
             let (result, _) = planned(&site, &site, &answers);
             assert_eq!(result.err().unwrap().0, step);
+        }
+        for binding in ["{}", r#"{"type":""}"#, r#"{"type":1}"#] {
+            let answers = [
+                (WORKER, good(base)),
+                (PREVIEWS, page(std::slice::from_ref(&deployed))),
+                (
+                    latest,
+                    good(&format!(
+                        r#"{{"env":{{"HERMET_SESSION_KEY_1":{binding}}}}}"#
+                    )),
+                ),
+            ];
+            let (result, _) = planned(&site, &site, &answers);
+            assert_eq!(result.err().unwrap().0, "the Preview's last deployment");
         }
         // Another Preview that is not read whole is not in the way
         let answers = [
@@ -1286,6 +1300,10 @@ mod tests {
             ),
             (
                 format!(r#"{never},"previews_base_config":{{"env":{{"KEY":{{}}}}}}"#),
+                false,
+            ),
+            (
+                format!(r#"{never},"previews_base_config":{{"env":{{"KEY":{{"type":""}}}}}}"#),
                 false,
             ),
         ] {

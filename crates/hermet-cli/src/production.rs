@@ -190,7 +190,10 @@ fn receivers(api: &Api) -> Result<Vec<Receiver>, String> {
             return Err(unexpected());
         }
         for consumer in consumers {
-            let kind = consumer.get("type").and_then(Json::str);
+            let kind = consumer
+                .get("type")
+                .and_then(Json::str)
+                .filter(|kind| !kind.is_empty());
             let worker = deploy::consumer_worker(consumer);
             // Pulled from outside over HTTP: no Worker receives
             if kind.ok_or_else(unexpected)? == "http_pull" && worker.is_none() {
@@ -244,7 +247,9 @@ fn connections_of(
             .ok_or_else(|| unexpected(&format!("the bindings of the version {version}")))?;
         for binding in &bindings {
             let text = |key: &str| binding.get(key).and_then(Json::str);
-            let kind = text("type").ok_or_else(|| unexpected(&format!("the version {version}")))?;
+            let kind = text("type")
+                .filter(|kind| !kind.is_empty())
+                .ok_or_else(|| unexpected(&format!("the version {version}")))?;
             let Some(kind) = Kind::of(kind).filter(|kind| kinds.contains(kind)) else {
                 continue;
             };
