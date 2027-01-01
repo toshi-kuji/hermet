@@ -118,7 +118,15 @@ Not run: a host name that has a DNS record of its own (the token of the check co
 | `.domains([B])` in place of `.domains([A])` | B is attached and A is removed |
 | A name that has an A record of its own, added to the list | Not in the plan's `conflicting`. Cloudflare refuses the attachment: 409, code 100117. The deploy stops at the custom domain step. The record and the other domain are unchanged |
 
-Not run: a change made in the dashboard while the command runs. It was tested against a mock API.
+**The same, built from `5a83440e`**, with the same two host names, on the same day. Since that build, a deploy removes only what was to be removed before the upload.
+
+| Case | What was seen |
+|---|---|
+| `.domains([A])`, and B attached for production through the API during the upload | B stays, and the result names it. The next deploy removes it |
+| A Worker that does not exist yet, with `.preview_domain_detached(B)`, where B is another Worker's | Stops before anything is written. No Worker is made |
+| Several deploys within a minute | One was answered with 429 (code 971, too many requests) when it asked for the plan, and stopped before anything was written |
+
+The domains were changed through the API, not in the dashboard.
 
 ## The `_headers` rule limit and merging
 
