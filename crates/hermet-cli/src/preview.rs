@@ -33,7 +33,9 @@ use crate::{
     assets, codes, d1,
     deploy::{self, Checked, Options},
     json::Json,
-    production, record, workerd, Args,
+    production, record,
+    token::TokenInput,
+    workerd, Args,
 };
 
 /// The main module of a Preview's upload: the built Worker, with `X-Robots-Tag: noindex` on its responses. A response with
@@ -337,14 +339,9 @@ fn plan(
             deployed: Deployed::At(_),
             ..
         }) => {
-            let path = format!("/workers/workers/{worker_name}/previews/{id}/deployments/latest");
-            let reply = api
-                .call("GET", &path, &[], Body::None)
-                .map_err(stop("the Preview's last deployment"))?;
-            let latest = ok(&reply).map_err(stop("the Preview's last deployment"))?;
-            // Without it, whether the Preview has its session key and what to remove is not known
-            bindings(latest)
-                .ok_or_else(|| stop("the Preview's last deployment")(unexpected("its bindings")))?
+            // Without them, whether the Preview has its session key and what to remove is not known
+            last_bindings(api, &latest_path(worker_name, id))
+                .map_err(stop("the Preview's last deployment"))?
         }
         // Taken for a first deployment, it would get a new session key and lose its secrets
         Some(Preview {
@@ -458,21 +455,12 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
 
     // From here on, things are written
     if plan.worker.is_none() {
-        let Addresses {
-            workers_dev,
-            preview_urls,
-        } = production.addresses(None);
-        let body = format!(
-            "{{\"name\":{},\"subdomain\":{{\"enabled\":{workers_dev},\"previews_enabled\":{preview_urls}}}}}",
-            json_string(&worker_name)
-        );
-        if let Err(why) = api
-            .call("POST", "/workers/workers", &[], Body::Json(&body))
+        if let Err(why) = make_worker(&api, &production, &worker_name, "")
             .and_then(|reply| ok(&reply).map(|_| ()))
         {
             return failed("the new Worker", &why, NOTHING_WRITTEN);
         }
-        println!("Worker {worker_name}: made, without a version. Production is first published by hermet deploy");
+        println!("{}", made(&worker_name));
     }
     let mut files: Vec<(String, Vec<u8>, &'static str)> = built
         .modules
@@ -650,10 +638,12 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
             println!("  {what}: {}", address(&url, &me.base_path));
         }
     }
+    // A Preview that had no deployment starts with what the Previews Base was when the Preview was made, and the base may
+    // have another secret by now. The answer says what the deployment has
+    let now = bindings(&deployment).unwrap_or(plan.before);
     let has = |name: &String| {
         own.iter().any(|(own, _)| own == name)
-            || plan
-                .before
+            || now
                 .iter()
                 .any(|(before, binding)| before == name && is_secret(binding))
     };
@@ -663,6 +653,8 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
             let missing: Vec<&str> = names.iter().filter(|n| !has(n)).map(String::as_str).collect();
             if !missing.is_empty() {
                 println!("  secrets that production has and this Preview does not: {}", missing.join(", "));
+                println!("    for this Preview: {}", put_command("<KEY>", Some(&name), &dir));
+                println!("    for the Previews made from now on: {}", put_command("<KEY>", None, &dir));
             }
         }
     }
@@ -683,6 +675,254 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
         println!("  noindex: _headers has no room for one more rule, so public files that no rule of it is for do not have X-Robots-Tag: noindex on a custom domain");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Makes the Worker, without a version, with the addresses a first `hermet deploy` would give it. `base`: one more field
+/// of the request, with a comma before it.
+fn make_worker(
+    api: &Api,
+    production: &Resolved,
+    worker: &str,
+    base: &str,
+) -> Result<Reply, String> {
+    let Addresses {
+        workers_dev,
+        preview_urls,
+    } = production.addresses(None);
+    let body = format!(
+        "{{\"name\":{},\"subdomain\":{{\"enabled\":{workers_dev},\"previews_enabled\":{preview_urls}}}{base}}}",
+        json_string(worker)
+    );
+    api.call("POST", "/workers/workers", &[], Body::Json(&body))
+}
+
+fn made(worker: &str) -> String {
+    format!(
+        "Worker {worker}: made, without a version. Production is first published by hermet deploy"
+    )
+}
+
+/// The command that sets a secret for one Preview (`name`), or for those made from now on.
+fn put_command(key: &str, name: Option<&str>, dir: &Path) -> String {
+    let name = name
+        .map(|name| format!(" --name {}", d1::shell_word(&display_text(name))))
+        .unwrap_or_default();
+    format!(
+        "hermet secret put {key}{}",
+        d1::target_options(&format!(" --preview{name}"), None, dir)
+    )
+}
+
+/// `hermet secret put <KEY> --preview [--name <name>]`. Without a name, the secret goes into the Worker's Previews Base: a
+/// Preview takes over what is there when it is made, and those that exist do not change. With one, it goes into a new
+/// deployment of that Preview, which has the code and everything else of the one before.
+///
+/// Both requests are merged into what is there (checked on Cloudflare, 2027-01-01), so the other secrets and the Preview's
+/// session key are not sent. No message of the API is shown, as one can repeat the value.
+pub(crate) fn put_secret(
+    key: &str,
+    name: Option<&str>,
+    dir: &Path,
+    input: Option<TokenInput>,
+) -> Result<ExitCode, String> {
+    const NOTHING_SET: &str = "Nothing was written";
+    if name.is_some_and(|name| name.trim().is_empty()) {
+        return Err("secret put: --name is empty".to_string());
+    }
+    let auth = Authentication::prepare(dir, input)?;
+    let Some(Checked {
+        me,
+        production: Some(production),
+        words,
+        ..
+    }) = deploy::guard_preview(dir, false, deploy::NO_API)?
+    else {
+        return Ok(ExitCode::from(1));
+    };
+    let worker_name = deploy::worker_name(&me)?;
+    if me.sent_bindings().iter().any(|(own, _)| own == key) {
+        return Err(format!("{key} is the name of a binding or variable that {} gives Previews, and hermet preview would put that in the secret's place. Give the secret another name", hermet_build::CONFIG_RS));
+    }
+    let Some((api, value)) = deploy::prepare_and_connect(auth, &me, &words, || {
+        let value = deploy::secret_value()?;
+        // The Previews Base takes a larger one, and then no Preview that is made with it can be deployed
+        if value.len() > codes::KB5_HIGH {
+            return Err(format!("the value has {} bytes, and Cloudflare takes up to 5 KB ({} bytes) for a secret. {NOTHING_SET}", value.len(), codes::KB5_HIGH));
+        }
+        Ok(Some(value))
+    })?
+    else {
+        return Ok(ExitCode::from(1));
+    };
+    let env = format!(
+        "\"env\":{{{}:{{\"type\":\"secret_text\",\"text\":{}}}}}",
+        json_string(key),
+        json_string(&value)
+    );
+
+    // What has the secrets, what it has now, and the answer to the request
+    let (of, before, reply) = match name {
+        Some(name) => {
+            let shown = display_text(name);
+            let of = format!("the Preview {shown} of the Worker {worker_name}");
+            let found = match previews(&api, &worker_name) {
+                Ok(previews) => previews.into_iter().find(|preview| preview.name == name),
+                Err(why) => return failed("the list of Previews", &why, NOTHING_SET),
+            };
+            let Some(preview) = found else {
+                println!(
+                    "Failed: the Worker {worker_name} has no Preview named {shown}. {NOTHING_SET}"
+                );
+                println!(
+                    "  the names: hermet preview list{}",
+                    d1::target_options("", None, dir)
+                );
+                println!(
+                    "  for the Previews made from now on: {}",
+                    put_command(key, None, dir)
+                );
+                return Ok(ExitCode::from(1));
+            };
+            match preview.deployed {
+                Deployed::At(_) => {}
+                Deployed::Never => {
+                    println!("Failed: {of} has no deployment yet, and a secret is set on one. {NOTHING_SET}");
+                    println!(
+                        "  deploy it, then run secret put again: hermet preview{}",
+                        d1::target_options(
+                            &format!(" --name {}", d1::shell_word(&shown)),
+                            None,
+                            dir
+                        )
+                    );
+                    return Ok(ExitCode::from(1));
+                }
+                Deployed::Unknown => {
+                    return failed(
+                        "the Preview",
+                        &unexpected("whether it was deployed"),
+                        NOTHING_SET,
+                    )
+                }
+            }
+            let path = latest_path(&worker_name, &preview.id);
+            let before = match last_bindings(&api, &path) {
+                Ok(before) => before,
+                Err(why) => return failed("the Preview's last deployment", &why, NOTHING_SET),
+            };
+            if let Some(why) = taken(&before, key) {
+                return failed(&of, &why, NOTHING_SET);
+            }
+            let reply = api.call("PATCH", &path, &[], Body::Json(&format!("{{{env}}}")))?;
+            (of, before, reply)
+        }
+        None => {
+            let of = format!("the Previews Base of the Worker {worker_name}");
+            let base = format!("\"previews_base_config\":{{{env}}}");
+            match worker(&api, &worker_name) {
+                Err(why) => return failed("the Worker", &why, NOTHING_SET),
+                Ok(Some(worker)) => {
+                    if let Some(why) = taken(&worker.base, key) {
+                        return failed(&of, &why, NOTHING_SET);
+                    }
+                    let path = format!("/workers/workers/{worker_name}");
+                    let reply =
+                        api.call("PATCH", &path, &[], Body::Json(&format!("{{{base}}}")))?;
+                    (of, worker.base, reply)
+                }
+                Ok(None) => {
+                    let reply = make_worker(&api, &production, &worker_name, &format!(",{base}"))?;
+                    if reply.ok() {
+                        println!("{}", made(&worker_name));
+                    }
+                    (of, Vec::new(), reply)
+                }
+            }
+        }
+    };
+    if !reply.ok() {
+        println!("Failed: setting the secret ({})", reply.describe_codes());
+        println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
+        let again = put_command(key, name, dir);
+        for line in codes::secret(&reply.codes(), &of, "run hermet preview", &again) {
+            println!("  {line}");
+        }
+        return Ok(ExitCode::from(1));
+    }
+    let after = reply.result().and_then(|result| match name {
+        Some(_) => bindings(result),
+        None => bindings(result.get("previews_base_config")?),
+    });
+    let lost = not_there(&before, key, after.as_deref());
+    if !lost.is_empty() {
+        println!(
+            "Failed: Cloudflare took the secret {key}, and its answer does not show that {of} has: {}",
+            lost.join(", ")
+        );
+        return Ok(ExitCode::from(1));
+    }
+    println!("Set secret {key} on {of}");
+    if name.is_some() {
+        println!("  only this Preview gets it, and later runs of hermet preview keep it. Its other secrets stay");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("  every Preview made from now on starts with it. Production does not get it");
+    match previews(&api, &worker_name) {
+        Err(_) => println!("  the Previews that exist do not change. Their list could not be read"),
+        Ok(previews) if previews.is_empty() => {}
+        Ok(previews) => {
+            println!("  the Previews that exist do not change. To set it there too:");
+            for preview in previews {
+                println!("    {}", put_command(key, Some(&preview.name), dir));
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Why a secret cannot have this name: something that is no secret has it.
+fn taken(before: &[(String, Json)], key: &str) -> Option<String> {
+    before
+        .iter()
+        .any(|(name, binding)| name == key && !is_secret(binding))
+        .then(|| {
+            format!(
+                "{key} is the name of a binding or variable there. Give the secret another name"
+            )
+        })
+}
+
+/// What the answer to a secret that was set does not show: the secret, or a binding that was there before.
+fn not_there(
+    before: &[(String, Json)],
+    key: &str,
+    after: Option<&[(String, Json)]>,
+) -> Vec<String> {
+    let after = after.unwrap_or_default();
+    let set = after
+        .iter()
+        .any(|(name, binding)| name == key && is_secret(binding));
+    (!set)
+        .then(|| key.to_string())
+        .into_iter()
+        .chain(
+            before
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| *name != key && !after.iter().any(|(after, _)| after == *name))
+                .cloned(),
+        )
+        .collect()
+}
+
+fn latest_path(worker: &str, preview: &str) -> String {
+    format!("/workers/workers/{worker}/previews/{preview}/deployments/latest")
+}
+
+/// What the last deployment of a Preview connects to.
+fn last_bindings(api: &Api, path: &str) -> Result<Vec<(String, Json)>, String> {
+    let reply = api.call("GET", path, &[], Body::None)?;
+    bindings(ok(&reply)?).ok_or_else(|| unexpected("its bindings"))
 }
 
 /// What an upload says about the bindings that `cloudflare.rs` does not give.

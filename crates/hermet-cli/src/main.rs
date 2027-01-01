@@ -6,7 +6,7 @@
 //!   writes the build record
 //! - `hermet preview [--name <name>]`, `hermet preview list`, `hermet preview delete --name <name>`: a Worker Preview of the
 //!   branch, without a change to production
-//! - `hermet deploy [--mode <name>]`, `hermet secret put <KEY> [--mode <name>]`: publish directly via the Cloudflare REST API
+//! - `hermet deploy [--mode <name>]`, `hermet secret put <KEY> [--mode <name> | --preview [--name <name>]]`: publish directly via the Cloudflare REST API
 //! - `hermet session-key add [--mode <name>]`, `hermet session-key remove <number> [--mode <name>]`: change the key the
 //!   cookies of sessions are signed with, keeping the sessions there are (2026-12-13)
 //! - `hermet d1 migrate <BINDING> [--mode <name>] [--plan]`: applies numbered SQL files to an existing D1 database, in order,

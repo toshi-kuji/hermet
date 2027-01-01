@@ -61,10 +61,10 @@ use hermet_build::{
 use crate::{
     access,
     api::{Api, Authentication, Body, Credentials, Reply},
-    assets, codes,
+    assets, codes, d1,
     domains::{self, Changes, Removal, Wanted},
     json::Json,
-    manifest_check, print_text,
+    manifest_check, preview, print_text,
     record::{self, Facts, Record},
     routes,
     shared_jobs::SharedJobs,
@@ -2753,17 +2753,26 @@ pub(crate) fn import_specifiers(text: &str) -> Vec<String> {
     out
 }
 
-/// `hermet secret put <KEY> [--mode <name>]`: the value is read from stdin (so it does not stay on the command line).
+/// `hermet secret put <KEY> [--mode <name> | --preview [--name <name>]]`: the value is read from stdin (so it does not stay on the command line).
 pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
+    let (mut preview, mut name, mut others) = (false, None, Vec::new());
+    let mut given = Args::new(args);
+    while let Some(arg) = given.next() {
+        match arg {
+            "--preview" => preview = true,
+            "--name" => name = Some(given.value(arg)?),
+            other => others.push(other.to_string()),
+        }
+    }
     let Options {
         env,
         dir,
         rest,
         input,
-    } = options(args, "secret put", true)?;
+    } = options(&others, "secret put", true)?;
     let key = match rest.as_slice() {
         ["put", key] => *key,
-        _ => return Err("usage: hermet secret put <KEY> [--mode <name>] (the value is read from standard input)".to_string()),
+        _ => return Err("usage: hermet secret put <KEY> [--mode <name> | --preview [--name <name>]] (the value is read from standard input)".to_string()),
     };
     if key.is_empty()
         || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -2779,28 +2788,22 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     if key.starts_with(hermet_syntax::SESSION_KEY_PREFIX) {
         return Err(format!("{key} is the name of one of Hermet's session keys. hermet deploy makes the first one, and hermet session-key add makes the next; give the secret another name"));
     }
+    if preview {
+        if env.is_some() {
+            return Err("secret put: --preview and --mode cannot be used together (Previews are made from the mode default)".to_string());
+        }
+        return preview::put_secret(key, name, &dir, input);
+    }
+    if name.is_some() {
+        return Err("secret put: --name is the name of a Preview. Add --preview to set the secret there; without it, secret put is for the Worker of a mode".to_string());
+    }
     let auth = Authentication::prepare(&dir, input)?;
     // Same checks as deploy (no build tools needed)
     let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, false, NO_API)? else {
         return Ok(ExitCode::from(1));
     };
     let name = worker_name(&me)?;
-    let Some((api, value)) = prepare_and_connect(auth, &me, &words, || {
-        let mut value = String::new();
-        std::io::stdin()
-            .read_to_string(&mut value)
-            .map_err(|e| format!("cannot read the value from standard input: {e}"))?;
-        if value.ends_with('\n') {
-            value.pop();
-            if value.ends_with('\r') {
-                value.pop();
-            }
-        }
-        if value.is_empty() {
-            return Err("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | hermet secret put KEY)".to_string());
-        }
-        Ok(Some(value))
-    })?
+    let Some((api, value)) = prepare_and_connect(auth, &me, &words, || secret_value().map(Some))?
     else {
         return Ok(ExitCode::from(1));
     };
@@ -2819,13 +2822,11 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         println!("Set secret {key} on {name} ({})", words.target);
         return Ok(ExitCode::SUCCESS);
     }
+    let options = d1::target_options(&words.flag, None, &dir);
     // The Worker does not exist yet (10007). A Secret can only be set once the Worker exists, so ask for a deploy first
     if reply.codes().contains(&10007) {
         println!("Failed: the Worker {name} does not exist yet. Nothing was written");
-        println!(
-            "  run hermet deploy{} first, then run secret put again",
-            words.flag
-        );
+        println!("  run hermet deploy{options} first, then run secret put again");
     } else {
         // Not `describe()`: an answer that repeats the value must not put it on the terminal (and into a CI log).
         // The status and the numeric codes only, whatever the answer holds and however it writes it
@@ -2834,13 +2835,32 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         // What Hermet knows of the code: chosen by the code alone, so it holds nothing of the answer
         for line in codes::secret(
             &reply.codes(),
-            &name,
-            &format!("hermet secret put {key}{}", words.flag),
+            &format!("the Worker {name}"),
+            "deploy",
+            &format!("hermet secret put {key}{options}"),
         ) {
             println!("  {line}");
         }
     }
     Ok(ExitCode::from(1))
+}
+
+/// The value of a secret, from standard input. One newline at its end is not part of it.
+pub(crate) fn secret_value() -> Result<String, String> {
+    let mut value = String::new();
+    std::io::stdin()
+        .read_to_string(&mut value)
+        .map_err(|e| format!("cannot read the value from standard input: {e}"))?;
+    if value.ends_with('\n') {
+        value.pop();
+        if value.ends_with('\r') {
+            value.pop();
+        }
+    }
+    if value.is_empty() {
+        return Err("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | hermet secret put KEY)".to_string());
+    }
+    Ok(value)
 }
 
 /// `hermet session-key add [--mode <name>]` and `hermet session-key remove <number> [--mode <name>]`: the way to
@@ -2930,7 +2950,8 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
             println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
             for line in codes::secret(
                 &reply.codes(),
-                &name,
+                &format!("the Worker {name}"),
+                "deploy",
                 &format!("hermet session-key add{}", words.flag),
             ) {
                 println!("  {line}");

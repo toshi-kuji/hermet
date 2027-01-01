@@ -4872,7 +4872,7 @@ export CLOUDFLARE_API_TOKEN=…  CLOUDFLARE_ACCOUNT_ID=…   # the token is requ
 cd examples/shop
 hermet check --deploy                   # can mode default be deployed with hermet deploy? (makes no API calls)
 hermet deploy                           # builds and deploys mode default's Worker; prints the workers.dev URL on success
-printf '%s' "$VALUE" | hermet secret put ADMIN_NAME   # set secrets after the first deploy
+printf '%s' "$VALUE" | hermet secret put ADMIN_NAME   # set secrets after the first deploy (for Previews: --preview, see "hermet preview")
 hermet session-key add                  # a new key for the cookies of sessions; the sessions there are go on (see "The session cookie and the session keys")
 hermet session-key remove 1             # the new Worker version stops accepting cookies signed with key 1
 
@@ -5073,6 +5073,8 @@ Builds the branch you are on and puts it at an address of its own on Cloudflare,
 export CLOUDFLARE_API_TOKEN=…  CLOUDFLARE_ACCOUNT_ID=…   # as for hermet deploy
 hermet preview                          # makes the Preview of this branch, or updates it, and prints its addresses
 hermet preview --name fix-login         # with a name of its own
+printf '%s' "$VALUE" | hermet secret put API_TOKEN --preview                    # a secret for the Previews made from now on
+printf '%s' "$VALUE" | hermet secret put API_TOKEN --preview --name fix-login   # a secret for this one alone
 hermet preview list
 hermet preview delete --name fix-login
 ```
@@ -5085,7 +5087,9 @@ A static site needs nothing else. A site with D1, KV, R2, queues, Rate Limiting,
 - **The addresses are public.** To close them, protect their host with Cloudflare Access. Pages, forms and APIs with `cloudflare_access` answer 403 on a Preview until the same Access application covers its host. The command says so for a site that has any.
 - **`X-Robots-Tag: noindex`** is on everything a Preview answers. Cloudflare adds it on `workers.dev`. On a domain, Hermet does: the public files get a rule in `_headers`, and the Worker's responses get it from a small module that is sent in front of the built Worker. Both are made when the Preview is sent, so production's build and Wasm have nothing of it. If `_headers` has 100 rules already, files without a rule do not get it, and the command says so.
 - **The build is a build of `default`**, with the Previews' storage and values. It leaves no build record, and the one in place is removed first, so `hermet deploy --no-build` does not send it. Canonical URLs and the sitemap name production's address.
-- **The session key** is made once for each Preview. Updates keep it, so a login goes on. Production's key is not read or used, and neither is one in the Worker's Previews settings, which every new Preview would share. Other secrets of a Preview are kept too. If production has secrets that the Preview lacks, their names are printed.
+- **The session key** is made once for each Preview. Updates keep it, so a login goes on. Production's key is not read or used, and neither is one in the Worker's Previews settings, which every new Preview would share. Other secrets of a Preview are kept too. If production has secrets that the Preview lacks, their names are printed, with the commands to set them.
+- <a id="secrets-of-previews"></a>**Secrets** are never taken from production. `hermet secret put <KEY> --preview` puts one in the Worker's Previews settings (Cloudflare calls them the Previews Base). Each Preview takes over what is there when it is made, so the Previews that exist do not change: the command prints the one to run for each of them. It can come before the first `hermet preview` and before the first `hermet deploy`: a Worker that does not exist is made without a version, as `hermet preview` does. With `--name`, the secret goes to that Preview alone, at once, without a build. The Preview must be there and have a deployment, and nothing is made for it. Production's secrets do not change in either case, and neither do the other secrets and the session key of the Preview. There is no `--mode`, as Previews are made from `default`. A name that `cloudflare.rs` gives Previews for something else is refused.
+- **Who can read a shared secret.** A secret set without `--name` goes to every Preview made later, whatever branch it is of, and the code of that branch can read it and send it anywhere. Use a value made for testing, with no access to production. Do not make Previews of code you do not trust, such as a pull request from a fork, while the Previews settings have a secret that matters: leaving a secret out there and setting it with `--name` keeps it to the Previews you choose. `hermet preview` also builds the branch on the machine it runs on, with the access that machine has.
 - **A binding that `cloudflare.rs` does not give** is removed at an update, and so is one (other than a secret) that the Worker's Previews settings in the dashboard would add. If one is still there after the deployment, the command fails and names it. The Preview is deployed by then, so delete it and make it again.
 - **Not run in a Preview**: cron triggers and queue consumers. The command says so for a site that declares them.
 - **Durable Objects** are separate by themselves, and `.preview(…)` does not name them. Each Preview has objects and storage of its own, apart from production and from other Previews. Updates keep the storage.

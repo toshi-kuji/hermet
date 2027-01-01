@@ -3428,8 +3428,10 @@ fn secret_put_failure_does_not_show_the_value() {
     mock.refusal_code(10035);
     let (_, stdout, _) = put("BUSY");
     assert!(
-        stdout.ends_with("Run hermet secret put BUSY again once that has finished\n")
-            && hidden(&stdout),
+        stdout.ends_with(&format!(
+            "Run hermet secret put BUSY --dir {} again once that has finished\n",
+            site.display()
+        )) && hidden(&stdout),
         "{stdout}"
     );
     mock.refusal_code(0);

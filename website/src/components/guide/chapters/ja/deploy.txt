@@ -232,6 +232,12 @@ A static site needs no setting for storage. A site with a database or other stor
 Previews answer on [a domain for Previews](#a-domain-for-previews), or on `workers.dev` with `.preview_urls(true)`. `hermet preview` does not change these settings. If Previews have no address, it stops and says what to write. `.preview_urls(true)` also opens the preview URLs of versions of production, which use the data of production. Before the first `hermet deploy`, only `workers.dev` works.
 Previewは、[Preview専用のドメイン](#a-domain-for-previews)か、`.preview_urls(true)`を付けた`workers.dev`で表示します。`hermet preview`は、この設定を変えません。Previewを表示できるURLがなければ、書くべき設定を示して止まります。`.preview_urls(true)`を付けると、本番の各バージョンのプレビューURLも有効になります。そちらは本番のデータを使います。最初の`hermet deploy`の前は、`workers.dev`だけが使えます。
 
+Secrets of production are not used. Set those a Preview needs with `hermet secret put API_TOKEN --preview`. Every Preview made after that starts with it. For one Preview that exists, add `--name fix-login`. The value is read from standard input, and production’s secrets do not change.
+本番のシークレットは、Previewでは使いません。Previewに必要なシークレットは、`hermet secret put API_TOKEN --preview`で設定します。設定したあとに作るPreviewには、すべてこの値が入ります。すでにあるPreviewに設定するには、`--name fix-login`のように名前を付けます。値は標準入力から読みます。本番のシークレットは変わりません。
+
+A secret set without `--name` can be read by the code of every branch you make a Preview of later. Use a value made for testing. Do not make Previews of code you do not trust, such as a pull request from a fork, while such a secret is set.
+`--name`を付けずに設定したシークレットは、そのあとPreviewを作るすべてのブランチのコードから読めます。テスト用の値を使ってください。このようなシークレットを設定している間は、フォークからのプルリクエストなど、信頼できないコードのPreviewを作らないでください。
+
 Anyone who knows the address can open it. To limit who can, protect the host with Cloudflare Access. Parts with `cloudflare_access` answer 403 until the Access application covers the host of the Preview too. Search engines are told not to index a Preview (`X-Robots-Tag: noindex`).
 URLを知っている人は、だれでも開けます。見られる人を限るには、そのホストをCloudflare Accessで保護します。`cloudflare_access`を付けた部分は、Accessのアプリケーションの対象にPreviewのホストも加えるまで、403を返します。検索エンジンには、Previewを登録しないように伝えます（`X-Robots-Tag: noindex`）。
 

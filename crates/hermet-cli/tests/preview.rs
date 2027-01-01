@@ -11,7 +11,7 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
 
@@ -36,6 +36,26 @@ struct Account {
     based: bool,
     /// `env` in the answer to a deployment
     env: Option<&'static str>,
+    /// What `env` of the Previews Base has, without the braces
+    base: String,
+    /// The answer to a secret that is set shows only that one
+    lossy: bool,
+}
+
+/// `env` after a secret was set: with what was there before, unless the answer is to miss it.
+fn with_secret(account: &Account, before: &str, body: &str) -> String {
+    let name = body
+        .split_once("\"env\":{\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let mut env = format!("\"{name}\":{{\"type\":\"secret_text\"}}");
+    if !account.lossy && !before.is_empty() {
+        env = format!("{before},{env}");
+    }
+    env
 }
 
 fn answer(account: &mut Account, route: &str, body: &str) -> (u16, String) {
@@ -57,13 +77,37 @@ fn answer(account: &mut Account, route: &str, body: &str) -> (u16, String) {
     };
     match route {
         "GET /workers/workers/hermet-login" if account.worker => good(format!(
-            "{{\"subdomain\":{{\"enabled\":true,\"previews_enabled\":true}},\"deployed_on\":{}}}",
+            "{{\"subdomain\":{{\"enabled\":true,\"previews_enabled\":true}},\"deployed_on\":{}{}}}",
             if account.deployed {
                 "\"2027-01-01T00:00:00Z\""
             } else {
                 "null"
+            },
+            if account.base.is_empty() {
+                String::new()
+            } else {
+                format!(",\"previews_base_config\":{{\"env\":{{{}}}}}", account.base)
             }
         )),
+        // A refused secret: the message repeats what was sent
+        "PATCH /workers/workers/hermet-login"
+        | "PATCH /workers/workers/hermet-login/previews/p1/deployments/latest"
+            if account.refuse =>
+        {
+            bad(10055, body)
+        }
+        "PATCH /workers/workers/hermet-login" => {
+            account.base = with_secret(account, &account.base, body);
+            good(format!(
+                "{{\"previews_base_config\":{{\"env\":{{{}}}}}}}",
+                account.base
+            ))
+        }
+        "PATCH /workers/workers/hermet-login/previews/p1/deployments/latest" => {
+            let before = account.latest.unwrap();
+            let env = with_secret(account, &before[1..before.len() - 1], body);
+            good(format!("{{\"id\":\"d2\",\"env\":{{{env}}}}}"))
+        }
         "GET /workers/scripts/hermet-login/deployments" if account.worker => {
             good(if account.deployed {
                 "{\"deployments\":[{\"versions\":[{\"version_id\":\"a1\"}]}]}".to_string()
@@ -93,7 +137,13 @@ fn answer(account: &mut Account, route: &str, body: &str) -> (u16, String) {
         }
         "POST /workers/workers" => {
             account.worker = true;
-            good("{\"id\":\"w1\"}".to_string())
+            if body.contains("previews_base_config") {
+                account.base = with_secret(account, "", body);
+            }
+            good(format!(
+                "{{\"id\":\"w1\",\"previews_base_config\":{{\"env\":{{{}}}}}}}",
+                account.base
+            ))
         }
         "POST /workers/scripts/hermet-login/assets-upload-session" => {
             good("{\"jwt\":\"assets-jwt\",\"buckets\":[]}".to_string())
@@ -186,9 +236,9 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// examples/login in a folder of its own, with preview URLs on and a configuration for Previews
-fn site(repo: &Path) -> PathBuf {
+fn site(repo: &Path, name: &str) -> PathBuf {
     let from = repo.join("examples/login");
-    let dir = std::env::temp_dir().join(format!("hermet-preview-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hermet-preview-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     for folder in ["src", "public", "db"] {
         copy(&from.join(folder), &dir.join(folder));
@@ -242,7 +292,7 @@ fn a_preview_is_made_kept_and_deleted_without_a_change_to_production() {
         .join("../..")
         .canonicalize()
         .unwrap();
-    let dir = site(&repo);
+    let dir = site(&repo, "site");
     let account = Arc::new(Mutex::new(Account::default()));
     let base = serve(account.clone());
     let hermet = |args: &[&str]| -> (bool, String, Vec<(String, String)>) {
@@ -382,7 +432,9 @@ fn a_preview_is_made_kept_and_deleted_without_a_change_to_production() {
     {
         let mut account = account.lock().unwrap();
         account.deployed = true;
-        account.env = Some(r#"{"DB":{"type":"d1"}}"#);
+        account.env = Some(
+            r#"{"DB":{"type":"d1"},"HERMET_SESSION_KEY_1":{"type":"secret_text"},"API_TOKEN":{"type":"secret_text"}}"#,
+        );
         account.latest = Some(
             r#"{"DB":{"type":"d1","id":"x"},"OLD":{"type":"kv_namespace","namespace_id":"y"},"HERMET_SESSION_KEY_1":{"type":"secret_text"},"API_TOKEN":{"type":"secret_text"}}"#,
         );
@@ -408,6 +460,8 @@ fn a_preview_is_made_kept_and_deleted_without_a_change_to_production() {
     assert!(
         out.contains("Updated the Preview fix/Login")
             && out.contains("secrets that production has and this Preview does not: LOGIN_KEY\n")
+            && out.contains("hermet secret put <KEY> --preview --name fix/Login --dir /")
+            && out.contains("hermet secret put <KEY> --preview --dir /")
             && !out.contains("session key: made"),
         "{out}"
     );
@@ -475,5 +529,201 @@ fn a_preview_is_made_kept_and_deleted_without_a_change_to_production() {
         writes(&log),
         ["DELETE /workers/workers/hermet-login/previews/p1"]
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `hermet secret put <KEY> --preview`, with and without a name: where the secret goes, that nothing else is written, and that
+/// the value is never shown.
+#[test]
+fn a_secret_of_previews_is_set_where_it_is_said() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("skipped: HERMET_DEPLOY_MOCK_TEST=1 is not set");
+        return;
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let dir = site(&repo, "secret");
+    let account = Arc::new(Mutex::new(Account::default()));
+    let base = serve(account.clone());
+    const VALUE: &str = "a \"secret\" value";
+    let put_value = |args: &[&str], value: &str| -> (bool, String, Vec<(String, String)>) {
+        account.lock().unwrap().log.clear();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .args(["secret", "put"])
+            .args(args)
+            .arg("--dir")
+            .arg(&dir)
+            .env("CLOUDFLARE_API_TOKEN", "test-token")
+            .env("CLOUDFLARE_ACCOUNT_ID", "acct123")
+            .env("HERMET_TEST_API_BASE", &base)
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            .env("LOGIN_FROM", "shop@example.com")
+            .env("LOGIN_DB_ID", PRODUCTION_DB)
+            .env("LOGIN_SESSIONS_ID", PRODUCTION_KV)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that stops before it reads closes the pipe
+        let _ = child.stdin.take().unwrap().write_all(value.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !text.contains("secret\\\" value") && !text.contains("secret\" value"),
+            "{text}"
+        );
+        let log = std::mem::take(&mut account.lock().unwrap().log);
+        (out.status.success(), text, log)
+    };
+    let put = |args: &[&str]| put_value(args, &format!("{VALUE}\n"));
+    let writes = |log: &[(String, String)]| -> Vec<(String, String)> {
+        log.iter()
+            .filter(|(route, _)| !route.starts_with("GET "))
+            .cloned()
+            .collect()
+    };
+    const WORKER: &str = "PATCH /workers/workers/hermet-login";
+    const LATEST: &str = "PATCH /workers/workers/hermet-login/previews/p1/deployments/latest";
+    let env = r#""env":{"TOKEN":{"type":"secret_text","text":"a \"secret\" value"}}"#;
+    let here = format!(" --dir {}", dir.display());
+
+    // Refused before anything is asked
+    let large = "x".repeat(5121);
+    for (args, value, said) in [
+        (
+            &["TOKEN", "--preview", "--mode", "local"][..],
+            VALUE,
+            "--preview and --mode cannot be used together",
+        ),
+        (
+            &["TOKEN", "--preview", "--env", "default"],
+            VALUE,
+            "--preview and --mode cannot be used together",
+        ),
+        (&["TOKEN", "--name", "fix/Login"], VALUE, "Add --preview"),
+        (
+            &["TOKEN", "--preview", "--name", " "],
+            VALUE,
+            "--name is empty",
+        ),
+        (
+            &["HERMET_SESSION_KEY_1", "--preview"],
+            VALUE,
+            "one of Hermet's session keys",
+        ),
+        (
+            &["DB", "--preview"],
+            VALUE,
+            "DB is the name of a binding or variable",
+        ),
+        (
+            &["LOGIN_FROM", "--preview", "--name", "fix/Login"],
+            VALUE,
+            "LOGIN_FROM is the name",
+        ),
+        (&["TOKEN", "--preview"], "\n", "the secret value is empty"),
+        (&["TOKEN", "--preview"], &large, "the value has 5121 bytes"),
+    ] {
+        let (ok, out, log) = put_value(args, value);
+        assert!(!ok && out.contains(said) && log.is_empty(), "{said}: {out}");
+    }
+
+    // 1. No Worker. With a name, nothing is made. Without one, the Worker is made with the secret, in one request
+    let (ok, out, log) = put(&["TOKEN", "--preview", "--name", "fix/Login"]);
+    assert!(
+        !ok && out.contains("has no Preview named fix/Login. Nothing was written")
+            && out.contains(&format!("hermet preview list{here}\n"))
+            && out.contains(&format!("hermet secret put TOKEN --preview{here}\n"))
+            && writes(&log).is_empty(),
+        "{out}"
+    );
+    let (ok, out, log) = put(&["TOKEN", "--preview"]);
+    assert!(
+        ok && out.contains("Worker hermet-login: made, without a version")
+            && out.contains("Set secret TOKEN on the Previews Base of the Worker hermet-login"),
+        "{out}"
+    );
+    assert_eq!(
+        writes(&log),
+        [(
+            "POST /workers/workers".to_string(),
+            format!(
+                r#"{{"name":"hermet-login","subdomain":{{"enabled":true,"previews_enabled":true}},"previews_base_config":{{{env}}}}}"#
+            )
+        )]
+    );
+
+    // 2. The Worker is there: only its Previews Base is sent. The Previews that exist are named, with the command for each
+    account.lock().unwrap().preview = true;
+    let (ok, out, log) = put(&["TOKEN", "--preview"]);
+    assert!(
+        ok && out.contains(&format!(
+            "    hermet secret put TOKEN --preview --name fix/Login{here}\n"
+        )),
+        "{out}"
+    );
+    assert_eq!(
+        writes(&log),
+        [(
+            WORKER.to_string(),
+            format!(r#"{{"previews_base_config":{{{env}}}}}"#)
+        )]
+    );
+
+    // 3. One Preview: not before it has a deployment, and then only the secret is sent
+    let named = ["TOKEN", "--preview", "--name", "fix/Login"];
+    let (ok, out, log) = put(&named);
+    assert!(
+        !ok && out.contains("has no deployment yet")
+            && out.contains(&format!("hermet preview --name fix/Login{here}\n"))
+            && writes(&log).is_empty(),
+        "{out}"
+    );
+    account.lock().unwrap().latest = Some(
+        r#"{"PLAIN":{"type":"plain_text","text":"x"},"HERMET_SESSION_KEY_1":{"type":"secret_text"},"OTHER":{"type":"secret_text"}}"#,
+    );
+    let (ok, out, log) = put(&named);
+    assert!(
+        ok && out.contains("Set secret TOKEN on the Preview fix/Login of the Worker hermet-login"),
+        "{out}"
+    );
+    assert_eq!(writes(&log), [(LATEST.to_string(), format!("{{{env}}}"))]);
+    // The name of something that is no secret there
+    let (ok, out, log) = put(&["PLAIN", "--preview", "--name", "fix/Login"]);
+    assert!(
+        !ok && out.contains("PLAIN is the name of a binding or variable there")
+            && writes(&log).is_empty(),
+        "{out}"
+    );
+
+    // 4. An answer without the session key and the other secret is not a success
+    account.lock().unwrap().lossy = true;
+    let (ok, out, _) = put(&named);
+    assert!(
+        !ok && out.contains("does not show that the Preview fix/Login of the Worker hermet-login has: PLAIN, HERMET_SESSION_KEY_1, OTHER")
+            && !out.contains("Set secret"),
+        "{out}"
+    );
+
+    // 5. A refusal: the codes, and the same command again with its options
+    account.lock().unwrap().refuse = true;
+    for (args, of, again) in [
+        (&named[..], "the Preview fix/Login", " --name fix/Login"),
+        (&named[..2], "the Previews Base", ""),
+    ] {
+        let (ok, out, _) = put(args);
+        assert!(
+            !ok && out.contains(&format!(
+                "code 10055: {of} of the Worker hermet-login has as many"
+            )) && out.contains(&format!(
+                "then run hermet secret put TOKEN --preview{again}{here} again"
+            )),
+            "{out}"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
