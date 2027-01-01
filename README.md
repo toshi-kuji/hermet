@@ -110,7 +110,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.15.0 --locked   # installs hermet
+cargo install hermet-cli --version 0.15.1 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -4493,6 +4493,8 @@ hermet agents                               # prints the notes for AI coding age
 - A site that takes its last route off with `triggers::fetch_detached` and wants `workers.dev` in its place: `.workers_dev(true)`.
 
 `.workers_dev(false)` turns both off, as before.
+
+**Updating does not close an address that is on already.** Earlier versions may have turned one on again after you turned it off in the dashboard. If your site must answer only at its own domain, write `.workers_dev(false).preview_urls(false)` on the Worker of each mode, deploy, and check that the result says `disabled` for both.
 
 **Upgrading from 0.14.4.** A site with [queues](#queues-background-jobs-and-retries) says once which type each queue carries, and the compiler checks what is sent and what the consumer reads against it. `hermet update` does not make this edit; until it is made, `hermet check --full` and `hermet build` stop and show the line to add for each queue. In `src/lib.rs`:
 
