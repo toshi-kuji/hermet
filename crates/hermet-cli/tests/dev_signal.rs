@@ -80,6 +80,14 @@ fn dev_no_build_escalates_to_sigkill_on_sigterm() {
     )
     .unwrap();
 
+    // Stand-in for the Cargo that Hermet starts before worker-build: nothing to compile. Any other command is the real one's
+    write_executable(
+        &tools.join("cargo"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'build --lib' ]; then exit 0; fi\nexec '{}' \"$@\"\n",
+            env!("CARGO")
+        ),
+    );
     // Stand-in worker-build so `hermet build` creates build/index.js and .hermet/build-record.json without wasm32: the
     // Wasm file only says that the Worker answers the check of the manifest
     let worker_build = tools.join("worker-build");
