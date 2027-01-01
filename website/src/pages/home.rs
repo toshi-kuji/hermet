@@ -25,6 +25,12 @@ pub struct Home {
     og_locale: &'static str,
     og_image: &'static str,
     og_alt: &'static str,
+    desk: Url,
+    bookstore: Url,
+    shared_label: &'static str,
+    shared_note: &'static str,
+    personal_label: &'static str,
+    personal_note: &'static str,
     // The three headlines
     shared_line: &'static str,
     shared_mark: &'static str,
@@ -105,6 +111,8 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
     let play = |en, ja| Markup::of(&PlayButton::new(lang, lang.pick(en, ja)));
     let font_preload = FontPreload::markup();
     let header = SiteHeader::markup(lang, "/");
+    let desk = hermet::asset_url!("img/desk.svg");
+    let bookstore = hermet::asset_url!("img/hidamari.svg");
     let terminal = Markup::of(&Terminal::new(
         lang,
         play("CLI workflow demo", "CLI操作のデモ"),
@@ -135,7 +143,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
         Lang::En => Home {
             font_preload, header, terminal, code_check, start_commands, path, guide, guide_what, security_url,
             og_locale, og_image, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
-            source,
+            source, desk, bookstore,
             island_demo: Markup::of(&IslandDemo::new(lang, play_islands, IslandNote {
                 before: "A reproduction in your browser, delayed on purpose so you can watch the islands arrive. The ",
                 link: "shop sample",
@@ -143,6 +151,10 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
             })),
             title: "Hermet: SSR. Islands. Rust.",
             description: "Hermet is a Rust web framework for Cloudflare Workers. Shared HTML is cached, personal islands are streamed apart from it, and the boundary between them is enforced by types, builds and CI.",
+            shared_label: "Shared HTML",
+            shared_note: "Book descriptions come from the edge cache.",
+            personal_label: "Personal data",
+            personal_note: "Each visitor gets their own cart.",
             shared_line: "Shared HTML.",
             shared_mark: "Personal islands.",
             rust_before: "Rust ",
@@ -202,7 +214,7 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
         Lang::Ja => Home {
             font_preload, header, terminal, code_check, start_commands, path, guide, guide_what, security_url,
             og_locale, og_image, og_alt, get_started, view_github, features_label, read_guide, samples, foot_label, docs, security,
-            source,
+            source, desk, bookstore,
             island_demo: Markup::of(&IslandDemo::new(lang, play_islands, IslandNote {
                 before: "ブラウザ上での再現です。Islandが届く様子が見えるよう意図的に遅らせています。実際のストリーミングは、",
                 link: "ショップのサンプル",
@@ -210,6 +222,10 @@ pub async fn load(ctx: context::BundledPage<Lang>) -> Result<Option<Home>> {
             })),
             title: "Hermet — Cloudflare Workers向けのRust製Webフレームワーク",
             description: "HermetはCloudflare Workers向けのRust製Webフレームワークです。共有HTMLをエッジでキャッシュし、個人データはServer Islandとして分離・ストリーミングします。その境界を型・ビルド・CIで守ります。",
+            shared_label: "共有するHTML",
+            shared_note: "本の紹介はキャッシュからすぐに表示できます。",
+            personal_label: "一人ひとりのデータ",
+            personal_note: "カートの中身は、訪問者ごとに届けます。",
             shared_line: "共有表示はCache",
             shared_mark: "個別表示はIsland",
             rust_before: "開発からデプロイまで、",

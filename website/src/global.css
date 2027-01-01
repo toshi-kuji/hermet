@@ -31,6 +31,7 @@
   --selection-mark: var(--highlight-stroke);
   --scrim: rgba(11, 16, 27, .72); --table-shadow: rgba(0, 0, 0, .35);
   --hl-text: #E3E8F0; --hl-comment: #8C97AA; --hl-keyword: #F4F6FA; --hl-type: #C9D6EA; --hl-fn: #F4F6FA; --hl-string: #9DDCB8; --hl-literal: #FFB15C; --hl-punct: #A7B1C3; --hl-error: #EF6773;
+  --drawing: invert(1) hue-rotate(180deg) brightness(1.24);
   --logo-dark: block; --logo-light: none;
   --space-4: 4px;
   --space-8: 8px;
@@ -113,7 +114,7 @@
     --window-bar: #E9E3DA; --window-body: #FFFFFF; --window-edge: #B9B0A4;
     --highlight-stroke: rgba(255, 152, 40, .5); --scrim: rgba(22, 26, 34, .4); --table-shadow: rgba(22, 26, 34, .14);
     --hl-text: #1E2430; --hl-comment: #5F6878; --hl-keyword: #161A22; --hl-type: #2E3A4E; --hl-fn: #161A22; --hl-string: #08794C; --hl-literal: #A84400; --hl-punct: #535D6D; --hl-error: #B41128;
-    --logo-dark: none; --logo-light: block;
+    --drawing: none; --logo-dark: none; --logo-light: block;
     color-scheme: light;
   }
 }
@@ -129,7 +130,7 @@
   --window-bar: #E9E3DA; --window-body: #FFFFFF; --window-edge: #B9B0A4;
   --highlight-stroke: rgba(255, 152, 40, .5); --scrim: rgba(22, 26, 34, .4); --table-shadow: rgba(22, 26, 34, .14);
   --hl-text: #1E2430; --hl-comment: #5F6878; --hl-keyword: #161A22; --hl-type: #2E3A4E; --hl-fn: #161A22; --hl-string: #08794C; --hl-literal: #A84400; --hl-punct: #535D6D; --hl-error: #B41128;
-  --logo-dark: none; --logo-light: block;
+  --drawing: none; --logo-dark: none; --logo-light: block;
   color-scheme: light;
 }
 @media (min-width: 720px) {
@@ -332,18 +333,9 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 /* IslandIllustration: shared HTML with three islands landing, again every --motion-sequence. Each island speeds up
    into its slot and stops there. The easing of a landing is on the island, not in the
    keyframes: Chromium does not read var() in a keyframe's animation-timing-function, and uses the default (ease) instead */
-.hm-island-illustration { min-width: 0; }
-.hm-island-illustration svg { display: block; width: 100%; height: auto; }
-.hm-island-illustration__sheet { fill: var(--surface); stroke: var(--divider); }
-.hm-island-illustration__front { fill: var(--window-body); stroke: var(--window-edge); }
-.hm-island-illustration__chrome { fill: var(--window-bar); }
-.hm-island-illustration__field { fill: var(--canvas); }
-.hm-island-illustration__light--red { fill: var(--light-red); }
-.hm-island-illustration__light--yellow { fill: var(--light-yellow); }
-.hm-island-illustration__light--green { fill: var(--light-green); }
-.hm-island-illustration__line { fill: var(--divider); }
-.hm-island-illustration__slot { fill: none; stroke: var(--muted); stroke-dasharray: 5 5; }
-.hm-island-illustration__fill { fill: var(--island-live); }
+.hm-island-illustration { min-width: 0; filter: var(--drawing); }
+.hm-island-illustration__slot { fill: none; stroke: #535D6D; stroke-dasharray: 5 5; }
+.hm-island-illustration__fill { fill: var(--accent); }
 .hm-island-illustration__ink { fill: var(--on-accent); opacity: .32; }
 .hm-island-illustration__island { transform-box: fill-box; animation: var(--motion-sequence) var(--ease-arrive) infinite; }
 .hm-island-illustration__island--first { animation-name: hm-island-land-first; }

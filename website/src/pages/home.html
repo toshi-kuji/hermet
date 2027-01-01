@@ -31,49 +31,52 @@
          shows one of them per visit; without JS the first one stays -->
     <x-headline class="wrap hero-grid">
       <h1 class="stack">
-        <span data-headline="workers" data-on>{shared_line}<br><mark class="hm-highlight">{shared_mark}<svg class="hm-highlight__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/><path fill="none" stroke="currentColor" stroke-opacity=".52" stroke-width=".8" stroke-linecap="round" d="M24 4.2C60 3.4 104 4 140 3.2S170 3.4 183 4"/></svg></mark></span>
+        <span data-headline="workers" data-on>{shared_line} <mark class="hm-highlight">{shared_mark}<svg class="hm-highlight__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/><path fill="none" stroke="currentColor" stroke-opacity=".52" stroke-width=".8" stroke-linecap="round" d="M24 4.2C60 3.4 104 4 140 3.2S170 3.4 183 4"/></svg></mark></span>
         <span data-headline="rust">{rust_before}<mark class="hm-highlight">{rust_mark}<svg class="hm-highlight__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/><path fill="none" stroke="currentColor" stroke-opacity=".52" stroke-width=".8" stroke-linecap="round" d="M24 4.2C60 3.4 104 4 140 3.2S170 3.4 183 4"/></svg></mark>{rust_after}</span>
         <span data-headline="ai">{ai_before}<mark class="hm-highlight">{ai_mark}<svg class="hm-highlight__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/><path fill="none" stroke="currentColor" stroke-opacity=".52" stroke-width=".8" stroke-linecap="round" d="M24 4.2C60 3.4 104 4 140 3.2S170 3.4 183 4"/></svg></mark>{ai_after}</span>
       </h1>
-      <div class="hero-row">
-        <div class="hero-copy">
-          <div class="hero-lines">
-            <p class="lead">{lead}</p>
-            <p class="what stack">
-              <span data-headline="workers" data-on>{shared_what}</span>
-              <span data-headline="rust">{rust_what}</span>
-              <span data-headline="ai">{ai_what}</span>
-            </p>
-          </div>
-          <div class="cta">
-            <a class="hm-button" href="#start">{get_started}</a>
-            <a class="hm-button hm-button--secondary" href="https://github.com/toshi-kuji/hermet">{view_github}</a>
-          </div>
+      <div class="hero-copy">
+        <div class="hero-lines">
+          <p class="lead">{lead}</p>
+          <p class="what stack">
+            <span data-headline="workers" data-on>{shared_what}</span>
+            <span data-headline="rust">{rust_what}</span>
+            <span data-headline="ai">{ai_what}</span>
+          </p>
         </div>
+        <div class="cta">
+          <a class="hm-button" href="#start">{get_started} <span aria-hidden="true">→</span></a>
+          <a class="hm-button hm-button--secondary" href="https://github.com/toshi-kuji/hermet">{view_github}</a>
+        </div>
+      </div>
+      <div class="scene">
         <div class="art hm-island-illustration" aria-hidden="true">
-          <svg viewBox="0 0 520 420">
-            <g transform="translate(36 112) skewY(-8)" stroke-width="1.5">
-              <rect class="hm-island-illustration__sheet" x="56" y="52" width="400" height="250" rx="10"/>
-              <rect class="hm-island-illustration__sheet" x="28" y="26" width="400" height="250" rx="10"/>
-              <rect class="hm-island-illustration__front" x="0" y="0" width="400" height="250" rx="10"/>
-              <g stroke="none">
-                <path class="hm-island-illustration__chrome" d="M.75 10A9.25 9.25 0 0 1 10 .75h380A9.25 9.25 0 0 1 399.25 10v18H.75z"/>
-                <circle class="hm-island-illustration__light--red" cx="18" cy="14.5" r="5"/><circle class="hm-island-illustration__light--yellow" cx="34" cy="14.5" r="5"/><circle class="hm-island-illustration__light--green" cx="50" cy="14.5" r="5"/>
-                <rect class="hm-island-illustration__field" x="72" y="7.5" width="230" height="14" rx="7"/>
-                <rect class="hm-island-illustration__line" x="20" y="42" width="120" height="12" rx="6"/>
-                <rect class="hm-island-illustration__line" x="20" y="73" width="360" height="1.5"/>
-                <rect class="hm-island-illustration__line" x="20" y="92" width="200" height="14" rx="7"/>
-                <rect class="hm-island-illustration__line" x="20" y="118" width="240" height="10" rx="5"/>
-                <rect class="hm-island-illustration__line" x="20" y="136" width="180" height="10" rx="5"/>
-              </g>
-              <rect class="hm-island-illustration__slot" x="280" y="34" width="100" height="26" rx="6"/>
-              <rect class="hm-island-illustration__slot" x="284" y="92" width="96" height="72" rx="6"/>
-              <rect class="hm-island-illustration__slot" x="20" y="184" width="360" height="46" rx="6"/>
-              <g class="hm-island-illustration__island hm-island-illustration__island--first" stroke="none"><rect class="hm-island-illustration__fill" x="280" y="34" width="100" height="26" rx="6"/><rect class="hm-island-illustration__ink" x="292" y="43" width="56" height="8" rx="4"/></g>
-              <g class="hm-island-illustration__island hm-island-illustration__island--second" stroke="none"><rect class="hm-island-illustration__fill" x="284" y="92" width="96" height="72" rx="6"/><rect class="hm-island-illustration__ink" x="296" y="106" width="60" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="296" y="122" width="44" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="296" y="142" width="32" height="10" rx="5"/></g>
-              <g class="hm-island-illustration__island hm-island-illustration__island--third" stroke="none"><rect class="hm-island-illustration__fill" x="20" y="184" width="360" height="46" rx="6"/><rect class="hm-island-illustration__ink" x="36" y="198" width="120" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="36" y="212" width="200" height="8" rx="4"/></g>
-            </g>
+          <img src="{desk}" width="560" height="460" alt="" fetchpriority="high">
+          <!-- The monitor opening in desk.svg is (121,94) to (440,294). Keep the browser bar
+               and bookshop name. Lay out the shop below them to leave room for the three islands. -->
+          <svg class="screen" viewBox="0 0 400 250" stroke-width="1.5">
+            <path fill="#faf8f4" d="M253 28h146v39H253zM1 74h398v165H1z"/>
+            <image href="{bookstore}" x="6" y="69" width="140" height="94"/>
+            <path fill="var(--accent)" d="M158 92h29v5h-29z"/>
+            <path fill="#182438" d="M158 105h100v5H158zM158 116h75v5h-75z"/>
+            <path stroke="#182438" d="M158 134h101m-101 9h92m-92 9h76"/>
+            <rect class="hm-island-illustration__slot" x="280" y="34" width="100" height="26" rx="6"/>
+            <rect class="hm-island-illustration__slot" x="284" y="92" width="96" height="72" rx="6"/>
+            <rect class="hm-island-illustration__slot" x="20" y="184" width="360" height="46" rx="6"/>
+            <g class="hm-island-illustration__island hm-island-illustration__island--first" stroke="none"><rect class="hm-island-illustration__fill" x="280" y="34" width="100" height="26" rx="6"/><rect class="hm-island-illustration__ink" x="292" y="43" width="56" height="8" rx="4"/></g>
+            <g class="hm-island-illustration__island hm-island-illustration__island--second" stroke="none"><rect class="hm-island-illustration__fill" x="284" y="92" width="96" height="72" rx="6"/><rect class="hm-island-illustration__ink" x="296" y="106" width="60" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="296" y="122" width="44" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="296" y="142" width="32" height="10" rx="5"/></g>
+            <g class="hm-island-illustration__island hm-island-illustration__island--third" stroke="none"><rect class="hm-island-illustration__fill" x="20" y="184" width="360" height="46" rx="6"/><rect class="hm-island-illustration__ink" x="36" y="198" width="120" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="36" y="212" width="200" height="8" rx="4"/></g>
           </svg>
+        </div>
+        <div class="callout shared">
+          <span class="key"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 8 10-5 10 5-10 5Z" fill="var(--accent)"/><path d="m2 12 10 5 10-5M2 16l10 5 10-5"/></svg>Workers Cache</span>
+          <strong>{shared_label}</strong>
+          <p>{shared_note}</p>
+        </div>
+        <div class="callout personal">
+          <span class="key"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4" fill="var(--accent)"/><path d="M4 21v-2a7 6 0 0 1 7-6h2a7 6 0 0 1 7 6v2Z"/></svg>Server Island</span>
+          <strong>{personal_label}</strong>
+          <p>{personal_note}</p>
         </div>
       </div>
     </x-headline>
@@ -202,18 +205,60 @@
 </body>
 </html>
 <style>
-/* Hero: the headline runs the full width; under it the copy, and the page whose islands arrive */
-.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-48); padding-block: var(--space-64) calc(var(--space-64) + var(--space-48)); }
-.stack { display: grid; grid-template-columns: minmax(0, 1fr); }
-.stack > * { grid-area: 1 / 1; visibility: hidden; }
+/* Center the copy and reserve the same space for all three headline variants. */
+.hero { border-top: 1px solid var(--divider); --selection-mark: var(--accent); }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-24); padding-block: var(--space-48) var(--space-24); text-align: center; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
+.stack > * { grid-area: 1 / 1; visibility: hidden; text-wrap: balance; }
 .stack > [data-on] { visibility: visible; }
-.hero-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: var(--space-48); align-items: start; }
-.hero-copy { display: grid; gap: var(--space-32); justify-items: start; min-width: 0; }
-.hero-lines { display: grid; gap: var(--space-4); }
-.lead { font: var(--text-lede); }
-.what { font: var(--text-lede); color: var(--muted); }
+.hero h1 { font-size: clamp(36px, 5.85vw, 70px); }
+.hero h1:lang(ja) { font-size: clamp(28px, 5.25vw, 64px); line-height: 1.22; }
+.hero-copy { display: grid; gap: var(--space-24); justify-items: center; }
+.hero-lines { display: grid; gap: var(--space-4); min-width: 0; font: var(--text-lede); font-size: clamp(16px, 1.45vw, 19px); text-wrap: balance; }
+.what { color: var(--muted); }
 .cta { display: flex; flex-wrap: wrap; gap: var(--space-16); padding-top: var(--space-8); }
-.art { margin-top: calc(-1 * var(--space-64)); }
+.hero .cta { justify-content: center; padding-top: 0; }
+.hero .cta a { height: 48px; padding-inline: var(--space-24); font-size: 16px; }
+.hero .cta span { font-size: 20px; margin-left: var(--space-8); }
+.hero-lines:lang(ja), .callout:lang(ja) { word-break: auto-phrase; }
+
+/* The desk and callouts share the width of the feature links below them. */
+.scene { position: relative; isolation: isolate; display: grid; grid-template-columns: 1fr 48% 1fr; align-items: center; text-align: left; }
+.scene::before { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(var(--control-border) 1px, transparent 1px) center / 17px 17px; opacity: .26; mask-image: radial-gradient(ellipse, black 30%, transparent 72%); }
+.art { position: relative; grid-column: 2; grid-row: 1; }
+.art img { display: block; width: 100%; height: auto; }
+.screen { position: absolute; left: calc(100% * 121 / 560); top: calc(100% * 94 / 460); width: calc(100% * 319 / 560); height: calc(100% * 200 / 460); overflow: hidden; }
+.callout { display: grid; gap: var(--space-8); justify-self: center; width: min(92%, 14em); color: var(--muted); text-wrap: pretty; }
+.shared { grid-column: 1; grid-row: 1; margin-bottom: 25%; }
+.personal { grid-column: 3; margin-top: 6%; }
+.key { display: flex; align-items: center; gap: var(--space-8); font: 500 14px var(--font-mono); }
+.key svg { width: 26px; height: 26px; stroke: var(--text); stroke-width: 1.6; fill: none; stroke-linejoin: round; }
+.callout strong { color: var(--text); font: var(--text-subhead); }
+@media (min-width: 960px) {
+  .key { position: relative; width: fit-content; max-width: 100%; }
+  .key::after {
+    content: ""; position: absolute; left: calc(100% + 12px); width: min(11vw, 135px); height: 8px;
+    background: radial-gradient(circle, var(--accent) 3px, transparent 4px) right center / 8px 8px no-repeat,
+      repeating-linear-gradient(to right, var(--control-border) 0 4px, transparent 4px 8px) left center / 100% 1px no-repeat;
+  }
+  .personal .key::after { left: auto; right: calc(100% + 12px); width: min(6vw, 78px); transform: scaleX(-1); }
+}
+@media (max-width: 800px) {
+  .hero h1:lang(ja) { font-size: clamp(28px, 8vw, 40px); }
+  .scene { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-16); }
+  .art { grid-column: 1 / -1; width: min(100%, 460px); justify-self: center; }
+  .callout { grid-column: auto; grid-row: auto; width: 100%; margin: 0; border-top: 1px solid var(--divider); padding-top: var(--space-16); font-size: 14px; overflow-wrap: anywhere; }
+  .callout strong { font-size: 16px; }
+  .key { font-size: 12px; gap: var(--space-4); }
+  .key svg { width: 20px; height: 20px; flex-shrink: 0; }
+}
+@media (max-width: 480px) {
+  .hero-grid { padding-block: var(--space-24); gap: var(--space-16); }
+  .hero .cta { gap: var(--space-8); }
+  .hero .cta a { height: var(--control-default); padding-inline: var(--space-12); font-size: 14px; }
+  .hero .cta span { margin-left: 0; }
+  .callout strong:lang(ja) { font-size: clamp(13px, 4.2vw, 16px); }
+}
 
 /* Sections */
 .band { border-top: 1px solid var(--divider); scroll-margin-top: env(safe-area-inset-top, 0px); }
@@ -247,14 +292,11 @@
 .foot-nav { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-24); }
 
 @media (max-width: 900px) {
-  .hero-row { grid-template-columns: minmax(0, 1fr); }
   .split { grid-template-columns: minmax(0, 1fr); }
-  .art { max-width: 440px; margin-top: 0; }
   .cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cols-3 { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
-  .hero-grid { gap: var(--space-32); padding-block: var(--space-48) calc(var(--space-64) + var(--space-16)); }
   .band-inner { gap: var(--space-48); padding-block: var(--space-96); }
   .split { gap: var(--space-48); }
   .split-left { gap: var(--space-48); }
