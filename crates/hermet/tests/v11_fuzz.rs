@@ -166,7 +166,7 @@ fn render(parts: &[Part], value: &dyn Fn(usize) -> String) -> String {
             }
             // The same escaping as a Url. The dangerous value holds spaces, which SrcsetUrl refuses: here it is only the
             // escaping that is compared, and tests/srcset.rs has the URLs a srcset takes
-            Part::Url(_) | Part::SrcsetUrl(_) => {
+            Part::Url(_) | Part::SrcsetUrl(_) | Part::Srcset(_) => {
                 // The Url type is a same-site path (validated). Url::local also accepts paths that contain dangerous characters
                 let url = Url::local(&format!("/{}", value(field))).expect("same-site path");
                 url.write_attr_url(&mut out);
@@ -184,7 +184,7 @@ fn kinds(parts: &[Part]) -> Vec<&'static str> {
             Part::Text(_) => Some("text"),
             Part::Attr(_) => Some("attr"),
             Part::Url(_) => Some("url"),
-            Part::SrcsetUrl(_) => Some("srcset"),
+            Part::SrcsetUrl(_) | Part::Srcset(_) => Some("srcset"),
             _ => None,
         })
         .collect()

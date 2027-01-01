@@ -194,6 +194,9 @@ pub struct RateLimit(&'static str);
 /// The name of the binding that calls a model (Cloudflare Workers AI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ai(&'static str);
+/// The name of the binding that resizes images (Cloudflare Images).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Images(&'static str);
 
 /// The name of a Queues binding: a queue the Worker sends to (Cloudflare Queues).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +266,15 @@ impl R2 {
 impl Email {
     pub const fn binding(name: &'static str) -> Self {
         Email(name)
+    }
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+impl Images {
+    pub const fn binding(name: &'static str) -> Self {
+        Images(name)
     }
     pub const fn name(self) -> &'static str {
         self.0
@@ -392,6 +404,11 @@ pub mod bindings {
     /// the site's `dev/ai.json`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct AiBinding;
+    /// The binding that resizes images (Cloudflare Images; `[images]` in Wrangler), for the site's image routes
+    /// (`ImageRoute`). It has no settings, and a Worker has one. Without the paid plan of Cloudflare Images a month's
+    /// quota is free, and an image past it is not made. `hermet dev` resizes nothing: it answers with the original.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ImagesBinding;
     /// A string the Worker reads as `env.NAME`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TextBinding(pub(crate) String);
@@ -425,6 +442,9 @@ pub mod bindings {
     }
     pub fn ai() -> AiBinding {
         AiBinding
+    }
+    pub fn images() -> ImagesBinding {
+        ImagesBinding
     }
     pub fn text(value: impl Into<String>) -> TextBinding {
         TextBinding(value.into())
@@ -816,10 +836,10 @@ pub fn hermet_classes(
 }
 
 /// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`],
-/// [`Email`], [`RateLimit`], [`Queue`], [`DurableObject`], [`Ai`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
+/// [`Email`], [`RateLimit`], [`Queue`], [`DurableObject`], [`Ai`], [`Images`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
     message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
-    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`, a `DurableObject` constant `bindings::durable_object()`, an `Ai` constant `bindings::ai()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`, a `DurableObject` constant `bindings::durable_object()`, an `Ai` constant `bindings::ai()`, an `Images` constant `bindings::images()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
 )]
 pub trait BindingFor<N>: Sized {
     #[doc(hidden)]
@@ -922,6 +942,11 @@ impl BindingFor<DurableObject> for bindings::DurableObjectBinding {
 impl BindingFor<Ai> for bindings::AiBinding {
     fn add(self, name: Ai, worker: &mut Worker) {
         worker.storage.push((name.0, Storage::Ai));
+    }
+}
+impl BindingFor<Images> for bindings::ImagesBinding {
+    fn add(self, name: Images, worker: &mut Worker) {
+        worker.storage.push((name.0, Storage::Images));
     }
 }
 impl BindingFor<RateLimit> for bindings::RateLimitBinding {
@@ -1159,6 +1184,7 @@ enum Storage {
     Queue(QueueProducer),
     DurableObject(ObjectClass),
     Ai,
+    Images,
 }
 
 /// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
@@ -1249,6 +1275,7 @@ impl Worker {
     /// - A Durable Object class of this Worker, under a typed constant:
     ///   `.env(COUNTER, bindings::durable_object().export_name("Counter"))`, with the class in [`Worker::exports`].
     /// - Calling a model of Workers AI, under a typed constant: `.env(AI, bindings::ai())`. A Worker has one such binding.
+    /// - Resizing images with Cloudflare Images, under a typed constant: `.env(IMAGES, bindings::images())`. A Worker has one such binding.
     /// - A value, under a plain name: `.env("GREETING", bindings::text("hi"))`, `.env("LIMITS", bindings::json(…))`.
     /// - The public files: `.env("ASSETS", bindings::assets())`.
     pub fn env<N, B: BindingFor<N>>(mut self, name: N, binding: B) -> Self {
@@ -1981,15 +2008,24 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             }
         }
     }
-    // Cloudflare takes one Workers AI binding per Worker (`ai` is one table in Wrangler's configuration, not a list)
-    let ai: Vec<&str> = worker
-        .storage
-        .iter()
-        .filter(|(_, storage)| matches!(storage, Storage::Ai))
-        .map(|(binding, _)| *binding)
-        .collect();
-    if ai.len() > 1 {
-        return Err(ConfigError::Invalid(format!("the Workers AI binding is given twice ({}). A Worker has one, and it calls every model", ai.join(", "))));
+    // Cloudflare takes one Workers AI binding and one Images binding per Worker (`ai` and `images` are tables in Wrangler's
+    // configuration, not lists)
+    for (kind, what, does) in [
+        (Storage::Ai, "Workers AI", "calls every model"),
+        (Storage::Images, "Cloudflare Images", "resizes every image"),
+    ] {
+        let names: Vec<&str> = worker
+            .storage
+            .iter()
+            .filter(|(_, storage)| *storage == kind)
+            .map(|(binding, _)| *binding)
+            .collect();
+        if names.len() > 1 {
+            return Err(ConfigError::Invalid(format!(
+                "the {what} binding is given twice ({}). A Worker has one, and it {does}",
+                names.join(", ")
+            )));
+        }
     }
     // The two ways to restrict where an email binding sends are a choice: one address, or a list
     for (binding, storage) in &worker.storage {
@@ -2059,7 +2095,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             Storage::RateLimit(r) => vec![("namespace", r.namespace.as_str())],
             Storage::Queue(q) => vec![("queue", q.queue.as_str())],
             Storage::DurableObject(o) => vec![("class", o.export_name.as_str())],
-            Storage::Ai => vec![],
+            Storage::Ai | Storage::Images => vec![],
         };
         for (what, value) in values {
             if value.trim().is_empty() {
@@ -2815,6 +2851,7 @@ fn kind_words(s: &Storage) -> &'static str {
         Storage::Queue(_) => "a queue to send to",
         Storage::DurableObject(_) => "a Durable Object binding",
         Storage::Ai => "a Workers AI binding",
+        Storage::Images => "a Cloudflare Images binding",
         Storage::D1(_) => "a D1 database",
         Storage::Kv(_) => "a KV namespace",
         Storage::R2(_) => "an R2 bucket",
@@ -3103,6 +3140,8 @@ impl Resolved {
                 ])),
                 // Wrangler's `[ai]`: one table, not a list (a second binding is refused at evaluation)
                 Storage::Ai => top.push(("ai", obj(vec![("binding", text(binding))]))),
+                // `[images]` is one table too
+                Storage::Images => top.push(("images", obj(vec![("binding", text(binding))]))),
                 // Wrangler's `[[durable_objects.bindings]]`
                 Storage::DurableObject(o) => objects.push(obj(vec![
                     ("name", text(binding)),
@@ -4422,6 +4461,35 @@ mod tests {
         assert_eq!(
             why(check(Worker::new("w"), "2025-11-16")),
             "compatibility_date is too old (2025-11-16). Use 2025-11-17 or later"
+        );
+    }
+
+    /// The Images binding: one, with no settings
+    #[test]
+    fn the_images_binding() {
+        const IMAGES: Images = Images::binding("IMAGES");
+        let eval = |f: ConfigFn| evaluate(&Ctx::with_env("default", []), &Site::new(f));
+        fn one(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(Config::new().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .env(IMAGES, bindings::images()),
+            ))
+        }
+        fn two(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(Config::new().worker(
+                Worker::new("w")
+                    .compatibility_date("2026-11-13")
+                    .env(IMAGES, bindings::images())
+                    .env(Images::binding("SECOND"), bindings::images()),
+            ))
+        }
+        let json = eval(one).unwrap().wrangler_json();
+        assert!(json.contains(r#""images":{"binding":"IMAGES"}"#), "{json}");
+        let why = eval(two).unwrap_err().to_string();
+        assert!(
+            why.contains("the Cloudflare Images binding is given twice (IMAGES, SECOND)"),
+            "{why}"
         );
     }
 

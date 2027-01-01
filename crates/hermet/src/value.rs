@@ -508,7 +508,7 @@ impl PlaceholderContent for TrustedHtml {}
 #[inline(always)]
 pub fn placeholder_content<T: PlaceholderContent + ?Sized>(_value: &T) {}
 
-fn query_encode(text: &str, out: &mut String) {
+pub(crate) fn query_encode(text: &str, out: &mut String) {
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             out.push(b as char);
@@ -594,6 +594,11 @@ impl Url {
         Some(Url(out))
     }
 
+    /// A path Hermet made (an image route's): it starts with `/` and has nothing that needs a check.
+    pub(crate) fn from_site_path(path: String) -> Url {
+        Url(path)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -606,8 +611,8 @@ impl Url {
     }
 }
 
-/// The URL of one candidate of a `srcset`: a [`Url`] that a browser reads as one candidate and not as two. Only this type
-/// can be inserted into `srcset` of `<img>` and `<source>`.
+/// The URL of one candidate of a `srcset`: a [`Url`] that a browser reads as one candidate and not as two. This type
+/// and [`Srcset`] are what can be inserted into `srcset` of `<img>` and `<source>`.
 ///
 /// ```ignore
 /// logo_1x: SrcsetUrl::new(hermet::asset_url!("img/logo.png"))?,
@@ -646,6 +651,58 @@ impl SrcsetUrl {
     #[doc(hidden)]
     pub fn write_srcset_url(&self, out: &mut String) {
         self.0.write_attr_url(out);
+    }
+}
+
+/// A whole `srcset`: the same image at several widths, from an [`ImageRoute`](crate::ImageRoute). It is the one value of the
+/// attribute, with no descriptor after it:
+///
+/// ```html
+/// <img src="{photo}" srcset="{photo_srcset}" sizes="(max-width: 600px) 100vw, 600px" alt="{caption}">
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Srcset(Vec<(Url, u32)>);
+
+impl Srcset {
+    /// The URLs hold no whitespace and no comma (`ImageRoute` percent-encodes them).
+    pub(crate) fn of_widths(candidates: Vec<(Url, u32)>) -> Srcset {
+        Srcset(candidates)
+    }
+}
+
+/// What fills `srcset="{field}"`, the only value of the attribute: a [`Srcset`], or the one candidate of a [`SrcsetUrl`].
+/// Nothing else does:
+///
+/// ```compile_fail,E0277
+/// let mut out = String::new();
+/// hermet::SrcsetValue::write_srcset(&hermet::Url::local("/a.png").unwrap(), &mut out);
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot fill `srcset`",
+    label = "not a `Srcset` or a `SrcsetUrl`",
+    note = "an `ImageRoute` makes a `Srcset` of every declared width: `PHOTOS.srcset(key)?`",
+    note = "for one URL, `SrcsetUrl::new(url)?`, with its descriptor in the template: `srcset=\"{{small}} 640w, {{large}} 1280w\"`"
+)]
+pub trait SrcsetValue {
+    #[doc(hidden)]
+    fn write_srcset(&self, out: &mut String);
+}
+
+impl SrcsetValue for SrcsetUrl {
+    fn write_srcset(&self, out: &mut String) {
+        self.write_srcset_url(out);
+    }
+}
+
+impl SrcsetValue for Srcset {
+    fn write_srcset(&self, out: &mut String) {
+        for (i, (url, width)) in self.0.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            url.write_attr_url(out);
+            out.push_str(&format!(" {width}w"));
+        }
     }
 }
 

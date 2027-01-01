@@ -608,9 +608,11 @@ fn expand_file(
             .filter(|part| !matches!(part, Part::Lit(_)))
             .zip(&offsets)
             .find_map(|(part, at)| match part {
-                Part::Text(f) | Part::Attr(f) | Part::Url(f) | Part::SrcsetUrl(f) => {
-                    Some((f, line(html[..*at].matches('\n').count() + 1)))
-                }
+                Part::Text(f)
+                | Part::Attr(f)
+                | Part::Url(f)
+                | Part::SrcsetUrl(f)
+                | Part::Srcset(f) => Some((f, line(html[..*at].matches('\n').count() + 1))),
                 Part::Lit(_)
                 | Part::Head
                 | Part::BasePath
@@ -684,6 +686,7 @@ fn expand_file(
             | Part::Attr(_)
             | Part::Url(_)
             | Part::SrcsetUrl(_)
+            | Part::Srcset(_)
             | Part::Head
             | Part::BasePath
             | Part::PageLang
@@ -698,6 +701,7 @@ fn expand_file(
             Part::Attr(f) => format!("::hermet::AttrValue::write_attr(&self.{f}, out);"),
             Part::Url(f) => format!("::hermet::Url::write_attr_url(&self.{f}, out);"),
             Part::SrcsetUrl(f) => format!("::hermet::SrcsetUrl::write_srcset_url(&self.{f}, out);"),
+            Part::Srcset(f) => format!("::hermet::SrcsetValue::write_srcset(&self.{f}, out);"),
             Part::Head => "out.push_str(::hermet::head());".to_string(),
             Part::BasePath => "out.push_str(::hermet::__base_path());".to_string(),
             // The language of the page being rendered: what the Shared Renderer set for it (a site with languages)

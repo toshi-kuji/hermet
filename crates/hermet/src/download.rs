@@ -104,6 +104,8 @@ pub enum FileKind {
     Png,
     Jpeg,
     Webp,
+    Avif,
+    Gif,
     Pdf,
     Csv,
     Json,
@@ -115,13 +117,15 @@ pub enum FileKind {
     OctetStream,
 }
 
-const FILE_KINDS: [FileKind; 13] = [
+const FILE_KINDS: [FileKind; 15] = [
     FileKind::Mpeg,
     FileKind::Ogg,
     FileKind::Wav,
     FileKind::Png,
     FileKind::Jpeg,
     FileKind::Webp,
+    FileKind::Avif,
+    FileKind::Gif,
     FileKind::Pdf,
     FileKind::Csv,
     FileKind::Json,
@@ -200,6 +204,8 @@ impl FileKind {
             FileKind::Png => "image/png",
             FileKind::Jpeg => "image/jpeg",
             FileKind::Webp => "image/webp",
+            FileKind::Avif => "image/avif",
+            FileKind::Gif => "image/gif",
             FileKind::Pdf => "application/pdf",
             FileKind::Csv => "text/csv; charset=utf-8",
             FileKind::Json => "application/json",
@@ -223,6 +229,8 @@ impl FileKind {
                 | FileKind::Png
                 | FileKind::Jpeg
                 | FileKind::Webp
+                | FileKind::Avif
+                | FileKind::Gif
         )
     }
 }

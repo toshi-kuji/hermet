@@ -1,0 +1,28 @@
+[package]
+name = "hermet-images"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Photos at several widths, in the format each browser takes: from R2, and from assets/"
+
+[lib]
+crate-type = ["cdylib"]
+
+# The render program of the page generated at build time (/harbor)
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+# The program holds the site's code (it reads src/lib.rs): the site's tests run once, in the library
+test = false
+
+[package.metadata.hermet.prerender]
+native = "hermet-images"
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

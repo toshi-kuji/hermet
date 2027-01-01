@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photos in several sizes</title>
+{hermet:head}
+</head>
+<body>
+<main>
+<h1>Photos in several sizes</h1>
+<img src="{harbor}" srcset="{harbor_srcset}" sizes="(max-width: 42rem) 100vw, 40rem" width="1600" height="900" alt="A boat in a harbor at sunset">
+<form method="post" action="/" enctype="multipart/form-data">
+<p><label for="photo">Photo (PNG, JPEG or WebP, up to 10 MB)</label> <input id="photo" type="file" name="photo" accept="image/png,image/jpeg,image/webp" required></p>
+<p><button>Send</button></p>
+</form>
+<div data-island="photos"></div>
+</main>
+</body>
+</html>

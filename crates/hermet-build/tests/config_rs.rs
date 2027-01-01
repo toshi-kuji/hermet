@@ -12,6 +12,8 @@ mod sample_contact;
 mod sample_counter;
 #[path = "../../../examples/guide/cloudflare.rs"]
 mod sample_guide;
+#[path = "../../../examples/images/cloudflare.rs"]
+mod sample_images;
 #[path = "../../../examples/knowledge-base/cloudflare.rs"]
 mod sample_knowledge_base;
 #[path = "../../../examples/law/cloudflare.rs"]
@@ -384,10 +386,10 @@ mod samples {
     use super::through_the_config;
     use super::{
         sample_contact as contact, sample_counter as counter, sample_guide as guide,
-        sample_knowledge_base as knowledge_base, sample_law as law, sample_login as login,
-        sample_min_form as min_form, sample_prerender_worker as prerender_worker,
-        sample_queue as queue, sample_rooms as rooms, sample_shop as shop, sample_status as status,
-        sample_summaries as summaries,
+        sample_images as images, sample_knowledge_base as knowledge_base, sample_law as law,
+        sample_login as login, sample_min_form as min_form,
+        sample_prerender_worker as prerender_worker, sample_queue as queue, sample_rooms as rooms,
+        sample_shop as shop, sample_status as status, sample_summaries as summaries,
     };
     use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
 
@@ -521,6 +523,21 @@ mod samples {
                 "{mode}: {metadata}"
             );
         }
+    }
+
+    #[test]
+    fn images() {
+        // The Images binding, the bucket of the originals, and the public files as a binding
+        modes("images", images::site(), []);
+        let ctx = Ctx::with_env("default", []);
+        let json = evaluate(&ctx, &images::site()).unwrap().wrangler_json();
+        assert!(json.contains(r#""images":{"binding":"IMAGES"}"#), "{json}");
+        let metadata =
+            through_the_config(&images::site(), &ctx, true).upload_metadata("index.js", None);
+        assert!(
+            metadata.contains(r#"{"name":"IMAGES","type":"images"}"#),
+            "{metadata}"
+        );
     }
 
     #[test]

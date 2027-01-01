@@ -46,6 +46,7 @@ Share public content. Stream personalized content. Keep ephemeral state in the D
 - [examples/shop](https://github.com/toshi-kuji/hermet/tree/main/examples/shop): A shop with a product list, product pages, a cart, members-only pages, offers per member type and login. Server Islands and Client Islands together.
 - [examples/programs](https://github.com/toshi-kuji/hermet/tree/main/examples/programs): APIs for programs outside the browser: a key per customer, one token in a secret, and a small MCP server.
 - [examples/upload](https://github.com/toshi-kuji/hermet/tree/main/examples/upload): a photo wall: an HTML form with a file, stored in R2 as it arrives.
+- [examples/images](https://github.com/toshi-kuji/hermet/tree/main/examples/images): photos at several widths (`App::images`), made by Cloudflare Images: from R2 and from `assets/`.
 - [examples/law](https://github.com/toshi-kuji/hermet/tree/main/examples/law): A large site for reading statutes: Japanese fonts, audio and webhooks.
 - [examples/guide](https://github.com/toshi-kuji/hermet/tree/main/examples/guide): Static generation with the render program in a package of its own.
 - [examples/prerender-worker](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker): Static generation with the render program in the site's own package.

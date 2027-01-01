@@ -1,7 +1,7 @@
 //! Typed binding names: which storage a name is, in its type.
 //!
 //! A site configured in Rust (`cloudflare.rs`) gets one constant per storage binding from its build
-//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, `MAIL: Email` for a binding that sends email, `BRAKE: RateLimit` for a Rate Limiting binding, `JOBS: Queue<Notify>` for a binding that sends to a queue, `COUNTER: DurableObject` for a Durable Object binding, and `AI: Ai` for the binding that calls a model of Workers AI
+//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, `MAIL: Email` for a binding that sends email, `BRAKE: RateLimit` for a Rate Limiting binding, `JOBS: Queue<Notify>` for a binding that sends to a queue, `COUNTER: DurableObject` for a Durable Object binding, `AI: Ai` for the binding that calls a model of Workers AI, `IMAGES: Images` for the one that resizes images, and `ASSETS: Assets` for the one that reads the public files
 //! (a queue the site receives from gets a `Consumer<Notify>` constant, which is not a binding). The places that take a binding of one kind
 //! (`App::shared_d1`, `Sessions::kv`, `App::shared_r2`, `Bindings::d1`, ...) take that kind's type, so a KV constant passed
 //! where a D1 is expected does not compile.
@@ -106,6 +106,15 @@ binding!(
     Ai
 );
 names!(Ai);
+binding!(
+    /// The name of the binding that resizes images (Cloudflare Images), for an [`ImageRoute`](crate::ImageRoute).
+    Images
+);
+binding!(
+    /// The name of the binding that reads the site's public files (Static Assets), for an
+    /// [`ImageRoute`](crate::ImageRoute) whose originals are in `assets/`.
+    Assets
+);
 
 /// The name of a binding that sends to a queue (Cloudflare Queues), with the type `T` of the queue's messages.
 ///
@@ -218,7 +227,7 @@ impl<T> std::fmt::Debug for Consumer<T> {
     }
 }
 
-/// The typed constants of the site's storage, email, Rate Limiting, queue, Durable Object and Workers AI bindings and of the queues it receives from, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
+/// The typed constants of the site's storage, email, Rate Limiting, queue, Durable Object, Workers AI, Images and Static Assets bindings and of the queues it receives from, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
 /// Use it inside a module of the site:
 ///
 /// ```ignore

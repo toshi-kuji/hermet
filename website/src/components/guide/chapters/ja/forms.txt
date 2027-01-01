@@ -298,8 +298,8 @@ Give every file a new key, such as `random_name()`. A key that is in use is a 50
 If the handler answers `Err(…)` after `store`, Hermet deletes the file again. A file can still be left when the Worker is stopped between the file and your row in D1.
 `store`のあとでハンドラーが`Err(…)`を返すと、Hermetがファイルを消します。それでも、ファイルの保存とD1への行の書き込みの間でWorkerが止まると、ファイルが残ることがあります。
 
-An upload is not public. To show it, return a `File` from [a GET API](#get-api-who): for a logged-in user, or for everyone with `shared(…)` and `App::shared_r2`.
-アップロードされたファイルは、公開されません。表示するには、[GETのAPI](#get-api-who)から`File`を返します。ログインしているユーザー向けにも、`shared(…)`と`App::shared_r2`で誰にでも向けることもできます。
+An upload is not public. To show it, return a `File` from [a GET API](#get-api-who): for a logged-in user, or for everyone with `shared(…)` and `App::shared_r2`. To show a photo at several widths, see [Images at several widths](/guide/static#images-at-several-widths).
+アップロードされたファイルは、公開されません。表示するには、[GETのAPI](#get-api-who)から`File`を返します。ログインしているユーザー向けにも、`shared(…)`と`App::shared_r2`で誰にでも向けることもできます。写真を複数の幅で表示するには、[複数の幅の画像](/guide/static#images-at-several-widths)をご覧ください。
 
 A form takes one file.
 1つのフォームが受け取るファイルは1つです。

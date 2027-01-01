@@ -3,7 +3,7 @@
 //! With `HERMET_SRCSET_OUT=/path/cases.json`, the HTML is also written for `tests/srcset_browser.mjs`, which checks the
 //! candidate a browser chooses.
 
-use hermet::{SrcsetUrl, Template, Url};
+use hermet::{Cache, ImageRoute, Srcset, SrcsetUrl, Template, Url};
 
 struct Images {
     logo_1x: SrcsetUrl,
@@ -128,4 +128,32 @@ fn material_for_the_browser() {
     if let Ok(path) = std::env::var("HERMET_SRCSET_OUT") {
         std::fs::write(path, serde_json::to_string(&cases).unwrap()).unwrap();
     }
+}
+
+/// The whole list from an image route, or one URL, in the same place of a template
+#[test]
+fn one_field_is_the_whole_list() {
+    struct Photo {
+        photo: Url,
+        photo_srcset: Srcset,
+        sizes: &'static str,
+        one: SrcsetUrl,
+    }
+    hermet::template!(Photo, "testdata/SrcsetOfAnImageRoute.html");
+    const PHOTOS: ImageRoute = ImageRoute::r2(
+        "/photos",
+        hermet::Images::binding("IMAGES"),
+        hermet::R2::binding("PHOTOS"),
+    )
+    .widths(&[400, 800])
+    .cache(Cache::Ttl(60));
+    let html = Photo {
+        photo: PHOTOS.src("a b.jpg").unwrap(),
+        photo_srcset: PHOTOS.srcset("a b.jpg").unwrap(),
+        sizes: "(max-width: 600px) 100vw, 600px",
+        one: candidate("/a.png"),
+    }
+    .to_html();
+    assert!(html.contains(r#"<img src="/photos/800/a%20b.jpg" srcset="/photos/400/a%20b.jpg 400w, /photos/800/a%20b.jpg 800w" sizes="(max-width: 600px) 100vw, 600px" alt="">"#), "{html}");
+    assert!(html.contains(r#"<img srcset="/a.png" alt="">"#), "{html}");
 }

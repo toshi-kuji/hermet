@@ -76,8 +76,8 @@ The view (Rust)
 The template (HTML)
 テンプレート（HTML）
 
-Hermet does not make the sizes. Put a file for each in `assets/`.
-Hermetは、サイズ違いの画像を作りません。サイズごとのファイルを`assets/`に置いてください。
+Put a file for each size in `assets/`. To have the sizes made from one file, see [the next section](#images-at-several-widths).
+サイズごとのファイルを`assets/`に置きます。1つのファイルから自動で作るには、[次の節](#images-at-several-widths)をご覧ください。
 
 Write the descriptor as text in the template: a pixel density (`2x`) or a width (`640w`, together with the `sizes` attribute). A list that mixes the two, or has one twice, is a compile error.
 記述子は、テンプレートに直接書きます。ピクセル密度（`2x`）か、幅（`640w`。`sizes`属性と一緒に使います）です。2つを混ぜたリストや、同じものが2回あるリストは、コンパイルエラーになります。
@@ -87,6 +87,63 @@ For several formats, use `<picture>` with `<source type="image/avif" srcset="{av
 
 `SrcsetUrl::new` returns an error for a URL that contains whitespace or a comma, because these separate the images of the list. The URLs of `hermet::asset_url!` never contain them.
 空白やコンマはリストの画像を区切る文字なので、これらを含むURLを渡すと`SrcsetUrl::new`はエラーを返します。`hermet::asset_url!`のURLに含まれることはありません。
+
+Images at several widths, made for you (`App::images`)
+複数の幅の画像を自動で作る（`App::images`）
+
+Give Hermet one large photo, and each browser gets it at a width that fits its screen, as AVIF or WebP where the browser takes it. Cloudflare Images makes each image when it is first asked for, and Workers Cache keeps it. The originals are in an R2 bucket (photos that visitors send), or in `assets/`.
+大きな写真を1つ用意するだけで、それぞれのブラウザが、画面に合う幅の画像を受け取ります。ブラウザが対応していれば、形式はAVIFかWebPになります。画像は、最初にリクエストされたときにCloudflare Imagesが作り、Workers Cacheに保存されます。元の画像は、R2のバケット（訪問者が送った写真など）か、`assets/`に置きます。
+
+Declare the route
+ルートを宣言する
+
+Show the image
+画像を表示する
+
+// cloudflare.rs
+// cloudflare.rs
+
+// in the Worker: .env(IMAGES, bindings::images())
+// Workerに書く: .env(IMAGES, bindings::images())
+
+// src/images.rs
+// src/images.rs
+
+// The manifest
+// マニフェスト
+
+// The view: a Url and a Srcset. `key` is the R2 key of the photo
+// ビュー: UrlとSrcsetです。`key`は、写真のR2のキーです
+
+Declare the widths once. They make the `srcset`, and a request for any other width is a 404.
+幅は1か所で宣言します。宣言した幅から`srcset`が作られ、それ以外の幅へのリクエストは404になります。
+
+You write `sizes`: how wide the image is shown in your layout.
+`sizes`は、サイトで自由に書きます。レイアウトの中で、画像がどのくらいの幅で表示されるかを指定します。
+
+An original that is narrower than a declared width is enlarged to it, in the same proportions.
+元画像より大きい幅を指定すると、縦横比を維持して拡大されます。
+
+The images made from an R2 original are public, for the keys under a location declared with `App::shared_r2`. The original itself is not, and where a photo was taken is not in the images.
+R2の元画像から作った画像は、`App::shared_r2`で宣言した場所にあるキーなら、誰でも見られます。元画像そのものは公開されません。作った画像に、撮影場所の情報は入りません。
+
+For an original in `assets/`, use `ImageRoute::assets(…)` and name it by `hermet::asset_url!("img/harbor.jpg")`. That original is public at its own URL. Remove what should not be public, such as where the photo was taken, before you put the file there.
+元画像を`assets/`に置くときは、`ImageRoute::assets(…)`を使い、`hermet::asset_url!("img/harbor.jpg")`で指定します。この場合は、元画像も自身のURLで公開されます。撮影場所など、公開したくない情報は、ファイルを置く前に消してください。
+
+An original is a PNG, JPEG, WebP or GIF file of at most 20 MB. An animation becomes a still image.
+元画像にできるのは、20 MBまでのPNG、JPEG、WebP、GIFです。アニメーションは静止画になります。
+
+When an image cannot be made, the answer is an error: 503 when the free quota of Cloudflare Images is used up, 502 when it does not answer. With `.fallback_to_original()`, these two send the original file. Write it only where anyone may see the original.
+画像を作れないときは、エラーになります。Cloudflare Imagesの無料枠を使い切ったときは503、応答がないときは502です。`.fallback_to_original()`を付けると、この2つの場合には元画像をそのまま送ります。元画像を誰が見てもよいルートにだけ付けてください。
+
+Cloudflare counts each combination of an original and a width once a month. 5,000 a month are free.
+Cloudflareの利用量は、元画像と幅の組み合わせごとに、月に1回だけ数えられます。月に5,000回まで無料です。
+
+`hermet dev` does not resize: every width is the original. Deploy the site to see the widths.
+`hermet dev`は、画像のサイズを変えません。どの幅でも元画像が表示されます。実際の幅は、デプロイして確かめてください。
+
+The sample [`examples/images`](https://github.com/toshi-kuji/hermet/tree/main/examples/images) has both kinds of originals. The README has the full rules ("Images at several widths").
+サンプルの[`examples/images`](https://github.com/toshi-kuji/hermet/tree/main/examples/images)には、R2と`assets/`の両方の例があります。すべての規則は、READMEの「Images at several widths」（英語）にあります。
 
 Files at a fixed URL (`public/`)
 固定のURLで配信するファイル（`public/`）

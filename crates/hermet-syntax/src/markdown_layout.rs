@@ -158,7 +158,8 @@ fn html_lang(parts: &[Part]) -> Option<String> {
             | Part::Text(_)
             | Part::Attr(_)
             | Part::Url(_)
-            | Part::SrcsetUrl(_) => text.push(MARK),
+            | Part::SrcsetUrl(_)
+            | Part::Srcset(_) => text.push(MARK),
             Part::Head | Part::LangField | Part::BasePath => {}
         }
     }
@@ -260,7 +261,11 @@ fn parse_html(
             })
         };
         // {hermet:head} has its own check of its place, below
-        if let Part::Text(name) | Part::Attr(name) | Part::Url(name) | Part::SrcsetUrl(name) = &part
+        if let Part::Text(name)
+        | Part::Attr(name)
+        | Part::Url(name)
+        | Part::SrcsetUrl(name)
+        | Part::Srcset(name) = &part
         {
             let known = matches!(
                 name.as_str(),
@@ -316,7 +321,7 @@ fn parse_html(
                 "body" | "nav" | "pagination" => problem(format!("{{{name}}} is HTML, and cannot be the value of an attribute: write it in the content of an element")),
                 _ => problem(format!("{{{name}}} is not a value of layout.html. Its values are {VALUES}")),
             },
-            Part::Url(name) | Part::SrcsetUrl(name) => match name.as_str() {
+            Part::Url(name) | Part::SrcsetUrl(name) | Part::Srcset(name) => match name.as_str() {
                 "title" | "description" | "body" | "nav" | "pagination" => problem(format!("{{{name}}} cannot be the URL of an attribute: no value of layout.html is a URL")),
                 _ => problem(format!("{{{name}}} is not a value of layout.html. Its values are {VALUES}")),
             },

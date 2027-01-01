@@ -7461,6 +7461,9 @@ pub(crate) struct AppCore {
     login: Option<Url>,
     shared: std::rc::Rc<SharedNames>,
     shared_r2: Vec<(&'static str, &'static str)>,
+    /// The image routes (`App::images`), with the code they need: `None` for a manifest without one
+    images: Vec<crate::images::ImageSpec>,
+    image_hooks: Option<&'static crate::images::ImageHooks>,
     purge_queue: Option<&'static str>,
     cron: Option<CronFn>,
     /// The handler of incoming email (`App::incoming_email`), one of `INCOMING_EMAIL`
@@ -7577,6 +7580,8 @@ impl App {
                 login: None,
                 shared: Default::default(),
                 shared_r2: Vec::new(),
+                images: Vec::new(),
+                image_hooks: None,
                 purge_queue: None,
                 cron: None,
                 incoming_email: None,
@@ -8331,7 +8336,49 @@ pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
     if let (Some(prepare), Some(hooks)) = (app.core.prepare_login, L::hooks()) {
         prepare(&mut app, hooks);
     }
+    // What the image routes need of the rest of the manifest, which may come after them
+    if let Some(hooks) = app.core.image_hooks {
+        (hooks.check)(&app);
+    }
     app
+}
+
+/// What an image route asks of the manifest.
+impl App {
+    pub(crate) fn image_specs(&self) -> &[crate::images::ImageSpec] {
+        &self.core.images
+    }
+
+    /// Whether the manifest shares anything of an R2 bucket (`App::shared_r2`).
+    pub(crate) fn shares_r2(&self, bucket: &str) -> bool {
+        self.core.shared_r2.iter().any(|(name, _)| *name == bucket)
+    }
+
+    pub(crate) fn shares_r2_key(&self, bucket: &str, key: &str) -> bool {
+        crate::shared_r2_allows(&self.core.shared_r2, bucket, key)
+    }
+
+    /// Every route that answers GET, the WebSocket routes too.
+    pub(crate) fn get_patterns(&self) -> impl Iterator<Item = Pattern> + '_ {
+        let core = &self.core;
+        let sockets = core
+            .websocket_hooks
+            .map(|hooks| (hooks.paths)(core.websockets))
+            .unwrap_or_default();
+        core.pages
+            .iter()
+            .map(|page| &page.pattern)
+            .chain(core.cached.iter().map(|api| &api.pattern))
+            .chain(core.logged_in.iter().map(|api| &api.pattern))
+            .chain(
+                core.apis
+                    .iter()
+                    .filter(|api| api.is_get())
+                    .map(|api| &api.pattern),
+            )
+            .cloned()
+            .chain(sockets.into_iter().map(|path| Pattern::parse(&path)))
+    }
 }
 
 impl<L: SiteLocale> App<L> {
@@ -8470,6 +8517,19 @@ impl<L: SiteLocale> App<L> {
         let record = std::env::var_os(hermet_syntax::langs_record::ENV)
             .filter(|file| !file.is_empty())
             .map(std::path::PathBuf::from);
+        if let Some(file) =
+            std::env::var_os(hermet_syntax::PRERENDER_IMAGES_ENV).filter(|file| !file.is_empty())
+        {
+            let routes: String = self.core.images.iter().map(|spec| spec.folders()).collect();
+            if !routes.is_empty() {
+                std::fs::write(&file, routes).map_err(|e| {
+                    format!(
+                        "cannot write {}: {e}",
+                        std::path::Path::new(&file).display()
+                    )
+                })?;
+            }
+        }
         self.write_prerendered_with(out, record.as_deref())
     }
 
@@ -8972,6 +9032,11 @@ impl<L: SiteLocale> App<L> {
                 .iter()
                 .for_each(|path| add("GET", path));
         }
+        if let Some(hooks) = core.image_hooks {
+            (hooks.paths)(&core.images)
+                .iter()
+                .for_each(|path| add("GET", path));
+        }
         list
     }
 
@@ -9093,6 +9158,17 @@ impl<L: SiteLocale> App<L> {
     /// is set by configuration. Before, if a handler forgot the key prefix, members-only files ended up in the public cache).
     pub fn shared_r2(mut self, binding: impl Into<crate::R2>, prefix: &'static str) -> Self {
         self.core.shared_r2.push((binding.into().name(), prefix));
+        self
+    }
+
+    /// Serves the images of an [`ImageRoute`](crate::ImageRoute): each original at the declared widths, in a format the
+    /// browser takes.
+    ///
+    /// Stops at startup if another route can have the path of one of the images, or if the originals are in an R2 bucket of
+    /// which [`App::shared_r2`] shares nothing.
+    pub fn images<K: ?Sized>(mut self, route: crate::ImageRoute<K>) -> Self {
+        self.core.images.push(route.spec());
+        self.core.image_hooks = Some(&crate::images::IMAGE_HOOKS);
         self
     }
 
@@ -10360,14 +10436,7 @@ async fn ask_shared_renderer(
     if answered(&res)? {
         return Ok(res);
     }
-    // Boxed: this is rare, and every page request would carry the state of the render otherwise
-    let res = Box::pin(render_shared(
-        app,
-        path.to_string(),
-        env.clone(),
-        Some(props),
-    ))
-    .await?;
+    let res = rendered_shared(app, path.to_string(), env.clone(), Some(props)).await?;
     if !answered(&res)? {
         // This version refuses its own props: not a deploy but a mistake in Hermet, and the refusal is the answer
         console_error!("{path}: this version of the Worker does not accept the props it made for the Shared Renderer; {}", res.status_code());
@@ -10869,6 +10938,12 @@ async fn run_app(
     // WebSocket routes (App::websocket): the handshake is the route's own code, which a manifest without a route does not have
     if let Some(hooks) = app.core.websocket_hooks {
         if let Some(answer) = (hooks.answer)(app, &req, &env, &url, &path) {
+            return answer.await;
+        }
+    }
+    // Images at several widths (App::images). No other route is at their paths
+    if let Some(hooks) = app.core.image_hooks {
+        if let Some(answer) = (hooks.answer)(app, &req, &env, &ctx, &path) {
             return answer.await;
         }
     }
@@ -12163,11 +12238,11 @@ async fn webhook(hook: &Webhook, call: ServiceCall) -> Result<Response> {
 }
 
 /// The time (milliseconds) the Shared Renderer produced a file that is the same for everyone. Read only by the Gate, never passed to the browser.
-const SHARED_RENDERER_MADE_AT: &str = "x-hermet-shared-renderer-made-at";
+pub(crate) const SHARED_RENDERER_MADE_AT: &str = "x-hermet-shared-renderer-made-at";
 
 /// A file that is the same for everyone (a `File` at `shared(…)`). Passes the Range (single, without If-Range) to the Shared Renderer and lets the cache slice it.
 /// Headers are reset here. If the Shared Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
-async fn public_file(
+pub(crate) async fn public_file(
     app: &App,
     req: &Request,
     env: &Env,
@@ -13305,7 +13380,18 @@ async fn shared_renderer_inner(
             return Ok(response);
         }
     }
-    render_shared(app, path, env, ctx.props::<serde_json::Value>().ok()).await
+    rendered_shared(app, path, env, ctx.props::<serde_json::Value>().ok()).await
+}
+
+/// [`render_shared`], for both of its callers. Boxed: the compiler puts its whole code into each caller otherwise (10 KB of
+/// Wasm twice), and every page request would carry the state of a render that the Gate rarely makes.
+fn rendered_shared(
+    app: &App,
+    path: String,
+    env: Env,
+    props: Option<serde_json::Value>,
+) -> futures_util::future::LocalBoxFuture<'_, Result<Response>> {
+    Box::pin(render_shared(app, path, env, props))
 }
 
 /// The response the Shared Renderer returns for `path`. Called behind the cache with the props of the call, and by the
@@ -13337,6 +13423,15 @@ async fn render_shared(
             "",
         ))
     };
+    if let Some(hooks) = app.core.image_hooks {
+        if let Some(image) = (hooks.render)(app, &env, &path) {
+            return if keyed(None, None) {
+                image.await
+            } else {
+                not_keyed()
+            };
+        }
+    }
     // On a site with languages, resolve the route and locale in one pass, as the Gate resolved it
     #[cfg_attr(not(feature = "locales"), allow(unused_variables))]
     let (page, params, locale) = match resolve_get(app, &path, None)? {
@@ -13700,7 +13795,7 @@ fn shared_renderer_response(
     )
 }
 
-fn shared_renderer_typed_response(
+pub(crate) fn shared_renderer_typed_response(
     status: u16,
     cache_control: &str,
     content_type: &str,
@@ -13751,10 +13846,10 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated {
+    pub(crate) static GENERATED: crate::Generated = crate::Generated {
         head: "",
         csp: "default-src 'none'",
         form_redirects: &[],

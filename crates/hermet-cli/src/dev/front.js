@@ -253,6 +253,51 @@ async function toSite(request, env) {
   return passed;
 }
 
+// What Static Assets answers for a URL: _redirects, then the file, and what `missing` gives for a URL with neither
+async function answer(request, env, url, missing) {
+  redirects ??= parseRedirects(env.REDIRECTS);
+  const base = env.BASE_PATH ?? "";
+  let pathname = url.pathname;
+  let proxied = false;
+  const rule = redirectFor(redirects, pathname);
+  if (rule && rule.status === 200) {
+    pathname = new URL(rule.to, request.url).pathname;
+    proxied = true;
+  } else if (rule) {
+    const to = new URL(rule.to, request.url);
+    const location = to.origin === url.origin ? `${to.pathname}${to.search || url.search}${to.hash}` : `${to.href.slice(0, to.href.length - (to.search.length + to.hash.length))}${to.search || url.search}${to.hash}`;
+    return withHeaders(env, url, new Response(null, { status: rule.status, headers: { location } }));
+  }
+  if (base && !pathname.startsWith(`${base}/`)) return withHeaders(env, url, new Response(null, { status: 404 }));
+  const decoded = decodePath(pathname.slice(base.length));
+  const intent = intentFor(env.FILES, decoded);
+  if (!intent) {
+    // A 200 rule that names no file is a 404 here; anything else is the site's
+    if (proxied) return withHeaders(env, url, new Response(null, { status: 404 }));
+    return missing();
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") return withHeaders(env, url, new Response(null, { status: 405 }));
+  const destination = base + encodePath(intent.redirect ?? decoded);
+  if ((destination !== pathname && intent.file !== undefined) || intent.redirect !== undefined) {
+    return withHeaders(env, url, new Response(null, { status: 307, headers: { location: destination + url.search } }));
+  }
+  const found = await env.PUBLIC.fetch("http://public" + encodePath(intent.file), { method: request.method });
+  if (!found.ok) return withHeaders(env, url, new Response(null, { status: 500 }));
+  const headers = new Headers();
+  const type = env.FILES[intent.file].type;
+  if (type) headers.set("content-type", type);
+  const length = found.headers.get("content-length");
+  if (length) headers.set("content-length", length);
+  if (!request.headers.has("authorization") && !request.headers.has("range")) headers.set("cache-control", "public, max-age=0, must-revalidate");
+  return withHeaders(env, url, new Response(request.method === "HEAD" ? null : found.body, { headers }));
+}
+
+// The binding of the public files (bindings::assets()): the site's Worker asks by the public URL, with the base path. What
+// has no file is a 404, and does not go back to the Worker.
+export const Assets = {
+  fetch: (request, env) => answer(request, env, new URL(request.url), async () => new Response(null, { status: 404 })),
+};
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -270,44 +315,11 @@ export default {
     if (!ready) {
       return new Response("hermet dev is starting (the local database is being set up). Try again in a moment.\n", { status: 503, headers: { "retry-after": "1", "cache-control": "no-store" } });
     }
-    redirects ??= parseRedirects(env.REDIRECTS);
     const base = env.BASE_PATH ?? "";
     if (base && url.pathname === base) return new Response(null, { status: 307, headers: { location: `${base}/${url.search}` } });
     if (base && !url.pathname.startsWith(`${base}/`)) {
       return new Response(`This site is under ${base}/ (base_path in cloudflare.rs), and ${url.pathname} is not. In production the site at the root of the host answers it.\nOpen ${url.origin}${base}/\n`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     }
-    let pathname = url.pathname;
-    let proxied = false;
-    const rule = redirectFor(redirects, pathname);
-    if (rule && rule.status === 200) {
-      pathname = new URL(rule.to, request.url).pathname;
-      proxied = true;
-    } else if (rule) {
-      const to = new URL(rule.to, request.url);
-      const location = to.origin === url.origin ? `${to.pathname}${to.search || url.search}${to.hash}` : `${to.href.slice(0, to.href.length - (to.search.length + to.hash.length))}${to.search || url.search}${to.hash}`;
-      return withHeaders(env, url, new Response(null, { status: rule.status, headers: { location } }));
-    }
-    if (base && !pathname.startsWith(`${base}/`)) return withHeaders(env, url, new Response(null, { status: 404 }));
-    const decoded = decodePath(pathname.slice(base.length));
-    const intent = intentFor(env.FILES, decoded);
-    if (!intent) {
-      // A 200 rule that names no file is a 404 here; anything else is the site's
-      if (proxied) return withHeaders(env, url, new Response(null, { status: 404 }));
-      return env.SITE.fetch(await toSite(request, env));
-    }
-    if (request.method !== "GET" && request.method !== "HEAD") return withHeaders(env, url, new Response(null, { status: 405 }));
-    const destination = base + encodePath(intent.redirect ?? decoded);
-    if ((destination !== pathname && intent.file !== undefined) || intent.redirect !== undefined) {
-      return withHeaders(env, url, new Response(null, { status: 307, headers: { location: destination + url.search } }));
-    }
-    const found = await env.PUBLIC.fetch("http://public" + encodePath(intent.file), { method: request.method });
-    if (!found.ok) return withHeaders(env, url, new Response(null, { status: 500 }));
-    const headers = new Headers();
-    const type = env.FILES[intent.file].type;
-    if (type) headers.set("content-type", type);
-    const length = found.headers.get("content-length");
-    if (length) headers.set("content-length", length);
-    if (!request.headers.has("authorization") && !request.headers.has("range")) headers.set("cache-control", "public, max-age=0, must-revalidate");
-    return withHeaders(env, url, new Response(request.method === "HEAD" ? null : found.body, { headers }));
+    return answer(request, env, url, async () => env.SITE.fetch(await toSite(request, env)));
   },
 };
