@@ -883,6 +883,11 @@ jobs:
           # 2026-11-23. Before, each copy was built from scratch and this step took about 6 min. Locally, about 2 min with this setting)
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked -p hermet-build --test generate -- --nocapture
+      # Hermet compiles the site before worker-build does: with the command worker-build runs, or the site is compiled twice
+      - name: Cargo is started as worker-build starts it (crates/hermet-build/tests/worker_build_cargo.rs)
+        env:
+          HERMET_GENERATE_TEST: "1"
+        run: cargo test --locked -p hermet-build --test worker_build_cargo -- --nocapture
       - name: Types of the GET entry points (their contexts cannot call sessions() or purge())
         run: node scripts/check-get-deps.mjs
       # hermet dev's R2 stand-in (crates/hermet-cli/src/dev/r2.js) against what Wrangler 4.177.0's local R2 gave for the same

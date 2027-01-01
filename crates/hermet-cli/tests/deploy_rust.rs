@@ -159,7 +159,7 @@ fn tools() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("target/deploy-rust-tools")
 }
 
-/// A PATH that starts with a folder holding the stand-in `worker-build`: `--version` prints the version Hermet expects;
+/// A PATH that starts with a folder holding the stand-in `worker-build` (and the `cargo` Hermet starts before it): `--version` prints the version Hermet expects;
 /// anything else is "the build", which records the mode it was started with, writes the Worker's main file and its Wasm
 /// file and copies `static/` to the public directory (as the site's build script does in a real build); it fails if
 /// `fail-build` exists. The Wasm file says it answers the check of the manifest, unless `old-hermet` exists (a Worker
@@ -196,6 +196,13 @@ if [ -e names-public-files ]; then
   { printf \"\\\\000\\\\$length\\\\023hermet_public_files\"; cat names-public-files; } >> build/index_bg.wasm
 fi
 if [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi
+";
+
+/// The Cargo that Hermet starts before worker-build has nothing to compile here: the stand-in worker-build makes the Worker.
+/// Every other Cargo command is the real one's.
+const CARGO: &str = "#!/bin/sh
+if [ \"$1 $2\" = 'build --lib' ]; then exit 0; fi
+exec 'CARGO' \"$@\"
 ";
 
 const WORKERD: &str = r#"#!/usr/bin/env node
@@ -247,7 +254,12 @@ fn write_tools() {
     WRITTEN.call_once(|| {
         let dir = tools();
         fs::create_dir_all(&dir).unwrap();
-        for (name, text) in [("worker-build", WORKER_BUILD), ("workerd", WORKERD)] {
+        let cargo = CARGO.replace("CARGO", env!("CARGO"));
+        for (name, text) in [
+            ("worker-build", WORKER_BUILD),
+            ("cargo", &cargo),
+            ("workerd", WORKERD),
+        ] {
             let tmp = dir.join(format!("{name}.{}", std::process::id()));
             fs::write(&tmp, text).unwrap();
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();

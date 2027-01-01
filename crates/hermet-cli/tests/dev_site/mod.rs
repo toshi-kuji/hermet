@@ -68,6 +68,14 @@ pub fn setup_site(tag: &str) -> (TempDir, PathBuf, PathBuf, std::ffi::OsString) 
     )
     .unwrap();
 
+    // Stand-in for the Cargo that Hermet starts before worker-build: nothing to compile. Any other command is the real one's
+    write_executable(
+        &tools.join("cargo"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'build --lib' ]; then exit 0; fi\nexec '{}' \"$@\"\n",
+            env!("CARGO")
+        ),
+    );
     // Stand-in worker-build: emits build/index.js embedding the content of src/version.txt (so editing src/lib.rs
     // alone produces an identical build output, while editing src/version.txt changes the Worker output).
     let worker_build = tools.join("worker-build");
