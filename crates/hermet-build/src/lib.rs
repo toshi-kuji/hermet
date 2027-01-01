@@ -1506,32 +1506,48 @@ pub fn cargo_home() -> Option<PathBuf> {
 /// A file that cannot be read as TOML, and a configuration that includes others, count as saying it: the variable would
 /// take their place unseen.
 pub fn development_debug_off(root: &Path) -> Option<(&'static str, &'static str)> {
-    (std::env::var_os(DEV_DEBUG_ENV).is_none() && !names_dev_debug(root, cargo_home().as_deref()))
+    (std::env::var_os(DEV_DEBUG_ENV).is_none() && !names_dev_debug(&CargoSettings::of(root)))
         .then_some((DEV_DEBUG_ENV, "0"))
 }
 
-fn names_dev_debug(root: &Path, cargo_home: Option<&Path>) -> bool {
-    dev_profiles(root, cargo_home).is_none_or(|all| all.iter().any(|dev| dev.contains_key("debug")))
+/// Where a site's settings for Cargo can be. The tests make one of their own, so that the settings of the developer who
+/// runs them do not count.
+pub(crate) struct CargoSettings {
+    /// The site folder and every folder above it
+    pub(crate) folders: Vec<PathBuf>,
+    pub(crate) home: Option<PathBuf>,
+    /// [`DEV_OPT_LEVEL_ENV`] is set
+    pub(crate) opt_level_env: bool,
+}
+
+impl CargoSettings {
+    pub(crate) fn of(root: &Path) -> CargoSettings {
+        let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+        CargoSettings {
+            folders: root.ancestors().map(Path::to_path_buf).collect(),
+            home: cargo_home(),
+            opt_level_env: std::env::var_os(DEV_OPT_LEVEL_ENV).is_some(),
+        }
+    }
+}
+
+fn names_dev_debug(settings: &CargoSettings) -> bool {
+    dev_profiles(settings).is_none_or(|all| all.iter().any(|dev| dev.contains_key("debug")))
 }
 
 /// The `[profile.dev]` of each file Cargo may take one from: the `Cargo.toml` and the configuration of the site and of
-/// every folder above it, and the configuration in `cargo_home`. `None` when what one of them says cannot be told: it
+/// every folder above it, and the configuration in Cargo's home. `None` when what one of them says cannot be told: it
 /// cannot be read as TOML, or it is a configuration that includes others.
-fn dev_profiles(root: &Path, cargo_home: Option<&Path>) -> Option<Vec<toml::Table>> {
-    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+fn dev_profiles(settings: &CargoSettings) -> Option<Vec<toml::Table>> {
     let configs = |dir: PathBuf| [dir.join("config.toml"), dir.join("config")];
-    let files = root
-        .ancestors()
+    let files = settings
+        .folders
+        .iter()
         .flat_map(|dir| {
             let [a, b] = configs(dir.join(".cargo"));
             [dir.join("Cargo.toml"), a, b]
         })
-        .chain(
-            cargo_home
-                .map(|d| configs(d.to_path_buf()))
-                .into_iter()
-                .flatten(),
-        );
+        .chain(settings.home.clone().map(configs).into_iter().flatten());
     let mut profiles = Vec::new();
     for file in files {
         match fs::read_to_string(&file) {
@@ -1565,11 +1581,8 @@ const RENDER_OPTIMIZED: [&str; 2] = ["hermet-syntax", "pulldown-cmark"];
 /// of it is left to the site when it names an `opt-level` for everything (`[profile.dev]`, its `package."*"`, or
 /// [`DEV_OPT_LEVEL_ENV`]) or when what it says cannot be told ([`dev_profiles`]); one library, when `[profile.dev.package]`
 /// has an entry for it, whatever the entry sets (Cargo stops at two entries for one package).
-pub fn development_render_optimized(root: &Path) -> Vec<String> {
-    if std::env::var_os(DEV_OPT_LEVEL_ENV).is_some() {
-        return Vec::new();
-    }
-    render_optimized(root, cargo_home().as_deref())
+pub(crate) fn development_render_optimized(settings: &CargoSettings) -> Vec<String> {
+    render_optimized(settings)
         .iter()
         .flat_map(|name| {
             [
@@ -1580,8 +1593,11 @@ pub fn development_render_optimized(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn render_optimized(root: &Path, cargo_home: Option<&Path>) -> Vec<&'static str> {
-    let Some(profiles) = dev_profiles(root, cargo_home) else {
+fn render_optimized(settings: &CargoSettings) -> Vec<&'static str> {
+    if settings.opt_level_env {
+        return Vec::new();
+    }
+    let Some(profiles) = dev_profiles(settings) else {
         return Vec::new();
     };
     let packages = || {
@@ -3632,7 +3648,8 @@ pub(crate) mod tests {
         let top = std::env::temp_dir().join(format!("hermet-dev-debug-{}", std::process::id()));
         let (site, home) = (top.join("work/site"), top.join("home"));
         std::fs::create_dir_all(&site).unwrap();
-        let named = || super::names_dev_debug(&site, Some(&home));
+        let settings = test_cargo_settings(&site, &top, &home);
+        let named = || super::names_dev_debug(&settings);
         std::fs::write(
             site.join("Cargo.toml"),
             "[profile.release]\ndebug = true\n[profile.dev]\nopt-level = 1\n",
@@ -3670,13 +3687,31 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&top).unwrap();
     }
 
+    /// The settings in the folders from `site` up to `top`, and in `home`: none of the machine the tests run on.
+    pub(crate) fn test_cargo_settings(
+        site: &Path,
+        top: &Path,
+        home: &Path,
+    ) -> super::CargoSettings {
+        super::CargoSettings {
+            folders: site
+                .ancestors()
+                .take_while(|dir| dir.starts_with(top))
+                .map(Path::to_path_buf)
+                .collect(),
+            home: Some(home.to_path_buf()),
+            opt_level_env: false,
+        }
+    }
+
     /// `hermet dev` optimizes two libraries of the render program, and not in place of what the site says (Issue #749).
     #[test]
     fn an_optimization_setting_of_the_site_is_left_as_it_is() {
         let top = std::env::temp_dir().join(format!("hermet-dev-opt-{}", std::process::id()));
         let (site, home) = (top.join("work/site"), top.join("home"));
         std::fs::create_dir_all(&site).unwrap();
-        let given = || super::render_optimized(&site, Some(&home));
+        let settings = test_cargo_settings(&site, &top, &home);
+        let given = || super::render_optimized(&settings);
         let (both, syntax, markdown) = (
             &super::RENDER_OPTIMIZED[..],
             &["hermet-syntax"][..],
@@ -3762,6 +3797,11 @@ pub(crate) mod tests {
             }
             assert_eq!(given(), both);
         }
+        let with_env = super::CargoSettings {
+            opt_level_env: true,
+            ..settings
+        };
+        assert_eq!(super::render_optimized(&with_env), [""; 0]);
         std::fs::remove_dir_all(&top).unwrap();
     }
 

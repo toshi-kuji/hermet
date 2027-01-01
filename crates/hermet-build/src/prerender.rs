@@ -433,7 +433,8 @@ fn steps(
             "2-3. rendering natively (cargo run --locked -p {package})"
         ))
     };
-    let argv = render_command(root, package, development, &out);
+    let settings = development.then(|| crate::CargoSettings::of(root));
+    let argv = render_command(root, package, settings.as_ref(), &out);
     // The render program leaves every Client Island script and scoped stylesheet in the pages and writes their lists
     // to these files: the unused ones are taken out after the assembly, below
     let scripts_list = staging.join("page-scripts");
@@ -546,17 +547,22 @@ fn steps(
     Ok(Outcome { removed, report })
 }
 
-/// The command that compiles the site's render program `package` and has it write the pages to `out`. For development, in a
-/// folder of its own and with two libraries optimized ([`crate::development_render_optimized`]).
-fn render_command(root: &Path, package: &str, development: bool, out: &Path) -> Vec<String> {
+/// The command that compiles the site's render program `package` and has it write the pages to `out`. For development (with
+/// `development`, the site's settings for Cargo), in a folder of its own and with two libraries optimized ([`crate::development_render_optimized`]).
+fn render_command(
+    root: &Path,
+    package: &str,
+    development: Option<&crate::CargoSettings>,
+    out: &Path,
+) -> Vec<String> {
     let mut argv = ["cargo", "run", "--locked", "-p", package]
         .map(String::from)
         .to_vec();
-    if development {
+    if let Some(settings) = development {
         // In the site's folder, Cargo would have the two builds wait for each other
         let target = root.join(RENDER_TARGET);
         argv.extend(["--target-dir".into(), target.to_string_lossy().to_string()]);
-        argv.extend(crate::development_render_optimized(root));
+        argv.extend(crate::development_render_optimized(settings));
     }
     argv.extend(["--".into(), out.to_string_lossy().to_string()]);
     argv
@@ -2705,33 +2711,29 @@ mod tests {
     /// `opt-level` itself (Issue #749).
     #[test]
     fn the_render_program_is_optimized_for_development_only() {
-        let site = tmp("render-command");
+        let top = tmp("render-command");
+        let (site, home) = (top.join("site"), top.join("home"));
         write(&site.join("Cargo.toml"), "[package]\nname = \"x\"\n");
-        let given = |development| {
-            render_command(&site, "x", development, Path::new("out"))
+        let settings = crate::tests::test_cargo_settings(&site, &top, &home);
+        let given = || {
+            render_command(&site, "x", Some(&settings), Path::new("out"))
                 .into_iter()
                 .filter(|arg| arg.starts_with("profile."))
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            render_command(&site, "x", false, Path::new("out")),
+            render_command(&site, "x", None, Path::new("out")),
             ["cargo", "run", "--locked", "-p", "x", "--", "out"]
         );
-        // A developer may have the variable set: nothing is given then
-        if std::env::var_os(crate::DEV_OPT_LEVEL_ENV).is_none() {
-            assert_eq!(
-                given(true),
-                [
-                    "profile.dev.package.hermet-syntax.opt-level=1",
-                    "profile.dev.package.pulldown-cmark.opt-level=1"
-                ]
-            );
-        }
-        write(
-            &site.join("Cargo.toml"),
-            "[package]\nname = \"x\"\n[profile.dev]\nopt-level = 0\n",
+        assert_eq!(
+            given(),
+            [
+                "profile.dev.package.hermet-syntax.opt-level=1",
+                "profile.dev.package.pulldown-cmark.opt-level=1"
+            ]
         );
-        assert_eq!(given(true), [""; 0]);
+        write(&home.join("config.toml"), "[profile.dev]\nopt-level = 0\n");
+        assert_eq!(given(), [""; 0]);
     }
 
     #[test]
