@@ -53,6 +53,27 @@ pub struct Options<'a> {
     pub progress: &'a dyn Fn(&str),
 }
 
+/// The limit on how many jobs the two Cargos of [`generate_sharing_jobs`] run together (the one worker-build starts, and
+/// the one of the render program). The caller's, so that what it takes is not among the dependencies of a site, whose
+/// build script is made with this crate.
+pub trait SharedJobs: Sync {
+    /// Called with each of the two commands before it is started.
+    fn give_to(&self, command: &mut Command);
+    /// Called when one of them has ended: the other can run what is left of the limit.
+    fn one_ended(&self);
+}
+
+/// When the render program is compiled.
+#[derive(Clone, Copy)]
+enum Rendering<'a> {
+    /// After the build of the Worker
+    After,
+    /// At the same time
+    Beside(&'a dyn SharedJobs),
+    /// At the same time, and both for development
+    Development,
+}
+
 /// Generation steps. A [`Failure`] says where it stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -188,7 +209,23 @@ pub fn generate_resolved(
     worker_build: Option<&Path>,
     resolved: &crate::target::Resolved,
 ) -> Result<Outcome, Vec<Failure>> {
-    generate_inner(root, opts, worker_build, resolved, false)
+    generate_inner(root, opts, worker_build, resolved, Rendering::After)
+}
+
+/// [`generate_resolved`] with the render program compiled while the Worker is (Issue #758): the same files, sooner. A site
+/// that names its own build command is built in the order of [`generate_resolved`]: that command can write what the render
+/// program reads.
+///
+/// Each Cargo alone would run as many jobs as the machine has CPUs, and both would need the memory of two builds: `jobs`
+/// is one limit for the two.
+pub fn generate_sharing_jobs(
+    root: &Path,
+    opts: &Options,
+    worker_build: Option<&Path>,
+    resolved: &crate::target::Resolved,
+    jobs: &dyn SharedJobs,
+) -> Result<Outcome, Vec<Failure>> {
+    generate_inner(root, opts, worker_build, resolved, Rendering::Beside(jobs))
 }
 
 /// [`generate_resolved`] for `hermet dev`: a site that names no build command is built with `worker-build --dev`, which
@@ -202,7 +239,7 @@ pub fn generate_development(
     worker_build: Option<&Path>,
     resolved: &crate::target::Resolved,
 ) -> Result<Outcome, Vec<Failure>> {
-    generate_inner(root, opts, worker_build, resolved, true)
+    generate_inner(root, opts, worker_build, resolved, Rendering::Development)
 }
 
 /// The mode a resolved environment is the configuration of.
@@ -215,7 +252,7 @@ fn generate_inner(
     opts: &Options,
     worker_build: Option<&Path>,
     resolved: &crate::target::Resolved,
-    development: bool,
+    rendering: Rendering,
 ) -> Result<Outcome, Vec<Failure>> {
     let at = |step: Step| move |e: String| vec![Failure::new(step, e)];
     // Make the site path absolute first. Child processes (build, render, assemble) are started with the site as their working directory
@@ -225,8 +262,12 @@ fn generate_inner(
         .map_err(|e| at(Step::Config)(format!("cannot make {} absolute: {e}", root.display())))?;
     let mut cfg = config(root).map_err(at(Step::Config))?;
     // A build command the site names can write what its render program reads, so that one is run first, as for a deploy
-    let development = development && !names_build(root).map_err(at(Step::Config))?;
-    if development {
+    let rendering = match rendering {
+        Rendering::After => rendering,
+        _ if names_build(root).map_err(at(Step::Config))? => Rendering::After,
+        _ => rendering,
+    };
+    if matches!(rendering, Rendering::Development) {
         cfg.build = vec!["worker-build".into(), "--dev".into()];
     }
     let Some(native) = cfg.native.clone() else {
@@ -299,18 +340,8 @@ fn generate_inner(
     keep_previous(&hermet, &public).map_err(at(Step::Clean))?;
     let fold = !crate::assets_answer_unknown_paths(&wrangler);
     match steps(
-        root,
-        &cfg,
-        &native,
-        &build,
-        &hermet,
-        &public,
-        &staging,
-        &lock.file,
-        fold,
-        opts,
-        resolved,
-        development,
+        root, &cfg, &native, &build, &hermet, &public, &staging, &lock.file, fold, opts, resolved,
+        rendering,
     ) {
         Ok(outcome) => {
             discard_previous(&hermet);
@@ -366,8 +397,9 @@ fn steps(
     fold: bool,
     opts: &Options,
     resolved: &crate::target::Resolved,
-    development: bool,
+    order: Rendering,
 ) -> Result<Outcome, Vec<Failure>> {
+    let development = matches!(order, Rendering::Development);
     let at = |step: Step| move |e: String| vec![Failure::new(step, e)];
     // A site configured in Rust: every child that can build the site (the build, the native rendering, the assembly) is
     // started with the mode, always, so its build script does not fall back to default or to the caller's environment
@@ -418,7 +450,7 @@ fn steps(
         // With no files to serve, hermet-build does not create .hermet/public
         fs::create_dir_all(public).map_err(|e| format!("cannot create {}: {e}", public.display()))
     };
-    if !development {
+    if matches!(order, Rendering::After) {
         command(root, build, &build_env, Some(lock)).map_err(at(Step::Build))?;
         built().map_err(at(Step::Build))?;
     }
@@ -461,14 +493,37 @@ fn steps(
         ])
         .chain(debug)
         .collect();
-    if development {
+    if matches!(order, Rendering::After) {
+        rendering();
+        command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
+    } else {
         // Beside the build of the Worker. What it prints waits for the end of that one, and is not printed when that one
         // fails: both compile the site's code, and the same error would be there twice
+        let jobs = match order {
+            Rendering::Beside(jobs) => Some(jobs),
+            _ => None,
+        };
+        let sharing = |argv: &[String], env: &[(&str, &std::ffi::OsStr)]| {
+            let mut c = prepared(root, argv, env, Some(lock));
+            if let Some(jobs) = jobs {
+                jobs.give_to(&mut c);
+            }
+            c
+        };
+        let one_ended = || {
+            if let Some(jobs) = jobs {
+                jobs.one_ended();
+            }
+        };
         let printed = Held::default();
         std::thread::scope(|threads| {
-            let render =
-                threads.spawn(|| command_held(root, &argv, &render_env, Some(lock), &printed));
-            let worker = command(root, build, &build_env, Some(lock));
+            let render = threads.spawn(|| {
+                let rendered = run_held(sharing(&argv, &render_env), &argv, &printed);
+                one_ended();
+                rendered
+            });
+            let worker = run(sharing(build, &build_env), build);
+            one_ended();
             if worker.is_ok() {
                 rendering();
             }
@@ -477,9 +532,6 @@ fn steps(
             worker.and_then(|()| built()).map_err(at(Step::Build))?;
             rendered.map_err(at(Step::Render))
         })?;
-    } else {
-        rendering();
-        command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
     }
     place_image_routes(&image_routes, public).map_err(at(Step::Render))?;
     if let Some(main) = resolved.main() {
@@ -1972,17 +2024,10 @@ impl Held {
     }
 }
 
-/// [`command`] with its output in the hands of `printed`. Colored as it would be without that: a program that writes to a
+/// [`run`] with its output in the hands of `printed`. Colored as it would be without that: a program that writes to a
 /// pipe does not see the terminal behind it.
-fn command_held(
-    root: &Path,
-    argv: &[String],
-    env: &[(&str, &std::ffi::OsStr)],
-    lock: Option<&fs::File>,
-    printed: &Held,
-) -> Result<(), String> {
+fn run_held(mut c: Command, argv: &[String], printed: &Held) -> Result<(), String> {
     const COLOR: &str = "CARGO_TERM_COLOR";
-    let mut c = prepared(root, argv, env, lock);
     let plain = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
         || std::env::var_os("TERM").is_some_and(|v| v == "dumb");
     if std::io::stderr().is_terminal() && !plain && std::env::var_os(COLOR).is_none() {
@@ -2029,7 +2074,11 @@ fn command(
     env: &[(&str, &std::ffi::OsStr)],
     lock: Option<&fs::File>,
 ) -> Result<(), String> {
-    let status = prepared(root, argv, env, lock)
+    run(prepared(root, argv, env, lock), argv)
+}
+
+fn run(mut c: Command, argv: &[String]) -> Result<(), String> {
+    let status = c
         .status()
         .map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
     ended(argv, status)
@@ -2704,6 +2753,103 @@ mod tests {
                 lines.borrow().contains(&format!("1. worker-build {given}")),
                 "{lines:?}"
             );
+        }
+    }
+
+    /// A site that names no build command, with a render program that has no dependencies: `main` is the body of its `main`.
+    #[cfg(unix)]
+    fn site_with_render_program(name: &str, main: &str) -> PathBuf {
+        let site = previous_site(name, "[]");
+        let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+        write(&site.join("Cargo.toml"), &toml.replace("build = []\n", ""));
+        write(
+            &site.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"x\"\nversion = \"0.0.0\"\n",
+        );
+        write(
+            &site.join("src/main.rs"),
+            &format!("fn main() {{\n{main}\n}}\n"),
+        );
+        site
+    }
+
+    /// Counts the calls: how many commands it was given to, and how many have ended.
+    #[derive(Default)]
+    struct Counted(Mutex<(usize, usize)>);
+    impl SharedJobs for Counted {
+        fn give_to(&self, command: &mut Command) {
+            self.0.lock().unwrap().0 += 1;
+            command.env("HERMET_TEST_SHARED", "1");
+        }
+        fn one_ended(&self) {
+            self.0.lock().unwrap().1 += 1;
+        }
+    }
+
+    /// The render program is compiled and run while the Worker is built, and both commands are given the one limit
+    /// (Issue #758). A site that names its own build command has it run first, as it always was.
+    #[test]
+    #[cfg(unix)]
+    fn the_worker_and_the_render_program_are_built_at_the_same_time() {
+        let opts = Options { progress: &|_| {} };
+        let bin = tmp("beside-bin").join("worker-build");
+        // Ends only once the render program has run
+        write(&bin, "#!/bin/sh\nprintf %s \"$*$HERMET_TEST_SHARED\" > given\nmkdir -p build; echo > build/index.js\ni=0\nwhile [ ! -e rendered ]; do i=$((i+1)); [ $i -gt 600 ] && exit 3; sleep 0.1; done\n");
+        fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let main = "std::fs::write(\"rendered\", std::env::var(\"HERMET_TEST_SHARED\").unwrap()).unwrap();";
+        let site = site_with_render_program("beside", main);
+        let jobs = Counted::default();
+        generate_sharing_jobs(&site, &opts, Some(&bin), &resolved_dev(), &jobs).unwrap();
+        assert_eq!(*jobs.0.lock().unwrap(), (2, 2));
+        let read = |file: &str| fs::read_to_string(site.join(file)).unwrap();
+        assert_eq!(
+            (read("given"), read("rendered")),
+            ("--release1".into(), "1".into())
+        );
+
+        let site = site_with_render_program(
+            "beside-named",
+            "assert!(std::path::Path::new(\"built\").exists());",
+        );
+        let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+        let build = r#"build = ["sh", "-c", "sleep 1; touch built; mkdir -p build; echo > build/index.js"]"#;
+        write(&site.join("Cargo.toml"), &format!("{toml}{build}\n"));
+        let jobs = Counted::default();
+        generate_sharing_jobs(&site, &opts, None, &resolved_dev(), &jobs).unwrap();
+        assert_eq!(*jobs.0.lock().unwrap(), (0, 0));
+    }
+
+    /// Whichever of the two fails, also after the other has ended, the run fails at that step and the previous pages are
+    /// as they were. When both fail, the failure is the Worker's.
+    #[test]
+    #[cfg(unix)]
+    fn a_failure_of_either_build_keeps_the_previous_pages() {
+        let opts = Options { progress: &|_| {} };
+        let (good, panics, broken) = ("", "panic!(\"no page\");", "does not compile");
+        for (i, (worker, main, step)) in [
+            ("rm -rf .hermet/public; exit 3", good, Step::Build),
+            ("rm -rf .hermet/public; sleep 3; exit 3", good, Step::Build),
+            ("rm -rf .hermet/public", broken, Step::Render),
+            ("rm -rf .hermet/public; sleep 3", broken, Step::Render),
+            ("rm -rf .hermet/public", panics, Step::Render),
+            ("rm -rf .hermet/public; exit 3", broken, Step::Build),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bin = tmp(&format!("beside-failure-bin-{i}")).join("worker-build");
+            write(&bin, &format!("#!/bin/sh\n{worker}\n"));
+            fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let site = site_with_render_program(&format!("beside-failure-{i}"), main);
+            let before = site_state(&site);
+            let jobs = Counted::default();
+            let failures = generate_sharing_jobs(&site, &opts, Some(&bin), &resolved_dev(), &jobs)
+                .unwrap_err();
+            assert_eq!(failures.len(), 1, "{i}: {failures:?}");
+            assert_eq!(failures[0].step, step, "{i}: {failures:?}");
+            assert_eq!(site_state(&site), before, "{i}");
+            assert!(!site.join(".hermet/previous").exists(), "{i}");
+            assert_eq!(*jobs.0.lock().unwrap(), (2, 2), "{i}");
         }
     }
 

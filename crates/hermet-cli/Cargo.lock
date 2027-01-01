@@ -452,6 +452,7 @@ dependencies = [
  "hermet-build",
  "hermet-config",
  "hermet-syntax",
+ "jobserver",
  "rcgen",
  "reqwest",
  "rpassword",
