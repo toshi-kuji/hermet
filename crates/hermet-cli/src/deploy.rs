@@ -15,7 +15,8 @@
 //! file upload -> the Worker is removed from the queues the mode declares as detached (concurrently) -> Worker upload
 //! (with it, Cloudflare creates, renames and deletes the Durable Object classes as the mode declares them) -> in
 //! parallel: cron settings, declared queue consumers attached or updated, and custom domains (only when the mode lists
-//! any) -> the routes that are missing are added and the ones declared as detached removed (only when the mode names any; [`routes`]) -> workers.dev settings.
+//! any) -> the routes that are missing are added and the ones declared as detached removed (only when the mode names any; [`routes`]) -> workers.dev settings
+//! (right after the Worker upload for a new Worker that gets them by default).
 //!
 //! How the build runs depends on the site's setup (2026-11-22):
 //! - No public files: worker-build only
@@ -32,7 +33,7 @@
 //! are sent before the build with an environment token and after the build with explicit token input. If the public file upload fails,
 //! the new Worker is not published. Because cron settings, queue consumer attaches/updates, and custom domains run concurrently after the Worker upload,
 //! any of those changes can take effect even if another fails; on partial failure, the steps already applied, any removed custom domains, and the failed step
-//! are printed (and workers.dev settings are not changed), and the exit code is 1.
+//! are printed (and workers.dev settings are not changed, except on that new Worker), and the exit code is 1.
 //! Running the same command again completes every step (each step replaces its settings wholesale).
 
 use std::{
@@ -51,7 +52,9 @@ use hermet_build::{
     credentials,
     diag::json_string,
     prerender,
-    target::{self, AssetsUpload, Build, QueueConsumer, QueueConsumerSettings, Resolved},
+    target::{
+        self, Addresses, AssetsUpload, Build, QueueConsumer, QueueConsumerSettings, Resolved,
+    },
     Severity, PUBLIC_DIR,
 };
 
@@ -687,7 +690,9 @@ fn routes_checked(
         base_path: base,
     };
     // On its workers.dev address, a preview URL or a custom domain, the Worker answers every path
-    let elsewhere = !me.domains().is_empty() || me.workers_dev() || me.preview_urls();
+    // (asked with a route in the mode, so what the Worker has now makes no difference to workers.dev)
+    let addresses = me.addresses(None);
+    let elsewhere = !me.domains().is_empty() || addresses.workers_dev || addresses.preview_urls;
     print_text(&routes::unused(&declared, &endpoints, &pages));
     let mut problems = if elsewhere {
         Vec::new()
@@ -1071,17 +1076,35 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
             routes.join().expect("routes plan thread panicked"),
         )
     });
-    match access_res {
-        Ok(notes) => {
+    let worker = match access_res {
+        Ok((worker, notes)) => {
             for note in &notes {
                 println!("Token: {note}");
             }
+            worker
         }
         Err((what, why)) => {
             println!("Failed: {what} ({why}). {NOTHING_WRITTEN}");
             return Ok(ExitCode::from(1));
         }
+    };
+    // What cloudflare.rs leaves out stays as it is, so what it is has to be known. It is not guessed: a guess could open
+    // an address that was closed
+    let now = match worker {
+        access::Worker::Exists(now) => now,
+        access::Worker::New | access::Worker::Unknown => None,
+    };
+    let is_new = worker == access::Worker::New;
+    if now.is_none() && !is_new && (me.keeps_workers_dev() || me.keeps_preview_urls()) {
+        let missing = unwritten_calls(&me, "true or false");
+        println!("Failed: workers.dev settings (Cloudflare did not say whether the Worker's workers.dev address and preview URLs are on, and {} does not set them, so what to keep is not known). {NOTHING_WRITTEN}", hermet_build::CONFIG_RS);
+        println!(
+            "  run the same command again, or write {missing} on the Worker in {}",
+            hermet_build::CONFIG_RS
+        );
+        return Ok(ExitCode::from(1));
     }
+    let mut addresses = me.addresses(now);
     let queue_plan = match queue_res {
         Ok(plan) => plan,
         Err(why) => {
@@ -1318,6 +1341,28 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         }
     }
 
+    // workers.dev and preview URLs. On a new Worker that gets them by default, they are set here and not as the last
+    // step: Cloudflare makes a Worker with both off, and the next deploy could not tell that from an owner's choice if a
+    // step between failed. There is no domain and no route to wait for then
+    let set_addresses = |addresses: Addresses| {
+        step(api.call(
+            "POST",
+            &format!("{script}/subdomain"),
+            &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"],
+            Body::Json(&addresses.json()),
+        ))
+    };
+    let addresses_first =
+        is_new && (me.keeps_workers_dev() || (me.keeps_preview_urls() && addresses.preview_urls));
+    if addresses_first {
+        if let Err(why) = set_addresses(addresses) {
+            print_failure("workers.dev settings", &why, &done, &[]);
+            println!("  the Worker exists now, and a deploy does not turn on what is off on a Worker that exists. If the next one says \"disabled\", write {} on the Worker in {}", unwritten_calls(&me, "true"), hermet_build::CONFIG_RS);
+            return Ok(ExitCode::from(1));
+        }
+        done.push("workers.dev settings");
+    }
+
     // Steps 2 & 3 (independent post-upload writes): cron triggers, declared queue consumers, and custom domains run
     // concurrently before step 4 (workers.dev settings). Each branch's success is recorded in `done`, and failures are
     // reported in deterministic precedence order: cron triggers -> queue consumers -> custom domains.
@@ -1381,19 +1426,50 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         done.push("routes");
     }
 
-    // Step 4: workers.dev and preview URLs
-    if let Err(why) = step(api.call(
-        "POST",
-        &format!("{script}/subdomain"),
-        &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"],
-        Body::Json(&me.subdomain_json()),
-    )) {
-        return fail_with_removed("workers.dev settings", why, &done);
+    // Step 4: workers.dev and preview URLs. On a Worker that exists, what cloudflare.rs leaves out is read again here:
+    // the steps before can take minutes, and the owner may have changed it in the dashboard since the first read.
+    // Cloudflare has no call that sets one of the two and keeps the other, so nothing is sent when nothing would change
+    let (keeps_workers_dev, keeps_preview_urls) = (me.keeps_workers_dev(), me.keeps_preview_urls());
+    let mut unread = None;
+    if !is_new && (keeps_workers_dev || keeps_preview_urls) {
+        let again = match access::worker(&api, &name) {
+            Ok(access::Worker::Exists(Some(now))) => Ok(now),
+            Ok(_) => Err(
+                "Cloudflare did not say whether the two are on when asked again at the end"
+                    .to_string(),
+            ),
+            Err(why) => Err(why),
+        };
+        match again {
+            Ok(now) => {
+                addresses = me.addresses(Some(now));
+                if addresses != now {
+                    if let Err(why) = set_addresses(addresses) {
+                        return fail_with_removed("workers.dev settings", why, &done);
+                    }
+                }
+            }
+            // Both stay as they are, so there is nothing to set: only the result is less sure
+            Err(why) if keeps_workers_dev && keeps_preview_urls => unread = Some(why),
+            Err(why) => {
+                return fail_with_removed(
+                    "workers.dev settings",
+                    format!("{why}. What to keep is not known, so neither was changed"),
+                    &done,
+                )
+            }
+        }
+    } else if !addresses_first {
+        if let Err(why) = set_addresses(addresses) {
+            return fail_with_removed("workers.dev settings", why, &done);
+        }
     }
 
     report(
         &api,
         &me,
+        addresses,
+        is_new,
         &name,
         &script,
         &words,
@@ -1402,6 +1478,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         &queue_plan,
         &route_plan,
     );
+    if let Some(why) = unread {
+        println!("  warning: workers.dev and the preview URLs were left as they are, and are shown as they were when the deploy began ({why})");
+    }
     // The address without the slash at its end, on the hosts where only a route brings requests here
     if !me.base_path.is_empty() {
         let mut hosts: Vec<&str> = declared_routes
@@ -2152,7 +2231,8 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     Ok(plan)
 }
 
-/// The reads that say, before anything is written, whether the token can deploy the Worker. `Ok`: what to tell about it.
+/// The reads that say, before anything is written, whether the token can deploy the Worker. `Ok`: the Worker as it is, and
+/// what to tell about the token.
 /// `Err`: what stops the deploy, and why.
 ///
 /// On a Worker that exists, the custom domains are planned here with the call the step after the upload starts with, so
@@ -2163,20 +2243,21 @@ fn check_access(
     script: &str,
     name: &str,
     origins: Option<&str>,
-) -> Result<Vec<String>, (&'static str, String)> {
+) -> Result<(access::Worker, Vec<String>), (&'static str, String)> {
     let worker = access::worker(api, name).map_err(|why| ("token", why))?;
     let Some(origins) = origins else {
-        return Ok(Vec::new());
+        return Ok((worker, Vec::new()));
     };
     let added = match worker {
-        access::Worker::Exists => {
+        access::Worker::Exists(_) => {
             plan_domains(api, script, name, origins)
                 .map_err(|why| ("custom domains", why))?
                 .added
         }
         access::Worker::New | access::Worker::Unknown => me.domains(),
     };
-    Ok(access::zones(api, &added))
+    let notes = access::zones(api, &added);
+    Ok((worker, notes))
 }
 
 /// Check queues and, when the manifest needs a session key, read its Worker's secret names concurrently.
@@ -2409,11 +2490,97 @@ fn fetch_report_info(
     }
 }
 
+/// The calls of the two settings that `cloudflare.rs` leaves out and a deploy keeps, with `value` in each.
+fn unwritten_calls(me: &Resolved, value: &str) -> String {
+    [
+        (me.keeps_workers_dev(), "workers_dev"),
+        (me.keeps_preview_urls(), "preview_urls"),
+    ]
+    .iter()
+    .filter(|(kept, _)| *kept)
+    .map(|(_, name)| format!(".{name}({value})"))
+    .collect::<Vec<_>>()
+    .join(" and ")
+}
+
+/// The custom domains of the Worker that bring production traffic to it. `None`: they could not be read.
+fn attached_domains(api: &Api, name: &str) -> Option<Vec<String>> {
+    let reply = api
+        .call(
+            "GET",
+            &format!("/workers/domains?service={name}"),
+            &[],
+            Body::None,
+        )
+        .ok()
+        .filter(Reply::ok)?;
+    let Some(Json::Arr(items)) = reply.result() else {
+        return None;
+    };
+    items
+        .iter()
+        // One for previews only has `enabled: false`
+        .filter(|d| d.get("enabled") != Some(&Json::Bool(false)))
+        .map(|d| d.get("hostname").and_then(Json::str).map(str::to_string))
+        .collect()
+}
+
+/// What to say about the two settings that `cloudflare.rs` leaves out, on a Worker that existed before the deploy and in a
+/// mode without a domain. `attached`: [`attached_domains`]. `other_routes`: whether routes are known that the mode does not name.
+fn address_warnings(
+    me: &Resolved,
+    addresses: Addresses,
+    attached: Option<&[String]>,
+    other_routes: bool,
+) -> Vec<String> {
+    let config = hermet_build::CONFIG_RS;
+    let open: Vec<(&str, &str)> = [
+        (
+            me.keeps_workers_dev() && addresses.workers_dev,
+            "its workers.dev address",
+            ".workers_dev(false)",
+        ),
+        (
+            me.keeps_preview_urls() && addresses.preview_urls,
+            "its preview URLs",
+            ".preview_urls(false)",
+        ),
+    ]
+    .into_iter()
+    .filter(|(open, ..)| *open)
+    .map(|(_, what, call)| (what, call))
+    .collect();
+    let all = |pick: fn(&(&'static str, &'static str)) -> &'static str| {
+        open.iter().map(pick).collect::<Vec<_>>().join(" and ")
+    };
+    let mut lines = Vec::new();
+    match attached {
+        None => lines.push("the Worker's custom domains could not be read, so whether one is attached that cloudflare.rs does not name is not known".to_string()),
+        Some(hosts) if !hosts.is_empty() && !open.is_empty() => lines.push(format!(
+            "the Worker has a custom domain that {config} does not name ({}), and it also answers at {}. What you set for the domain at Cloudflare (WAF rules, rate limits, Access) does not apply there. Write {} on the Worker to turn that off, or the same with true to keep it",
+            hosts.join(", "),
+            all(|(what, _)| what),
+            all(|(_, call)| call),
+        )),
+        Some(_) => {}
+    }
+    if me.keeps_workers_dev()
+        && !addresses.workers_dev
+        && !other_routes
+        && attached.is_none_or(<[String]>::is_empty)
+    {
+        lines.push(format!("this deploy knows of no address where visitors reach the Worker: {config} names no domain and no route, and workers.dev was off and stays off. Write .workers_dev(true) on the Worker to turn it on, or .workers_dev(false) if it is meant to be off. (A route made in the Cloudflare dashboard is not looked for)"));
+    }
+    lines
+}
+
 /// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
 #[allow(clippy::too_many_arguments)]
 fn report(
     api: &Api,
     me: &Resolved,
+    addresses: Addresses,
+    is_new: bool,
     name: &str,
     script: &str,
     words: &Words,
@@ -2423,7 +2590,17 @@ fn report(
     routes: &routes::Plan,
 ) {
     let crons = me.crons().unwrap_or_default();
-    let (subdomain, names) = fetch_report_info(api, script, me.workers_dev());
+    // The domains are of interest only where a setting was left as it was: a new Worker has none, and a mode with
+    // domains has just set them
+    let ask_domains =
+        !is_new && domains.is_empty() && (me.keeps_workers_dev() || me.keeps_preview_urls());
+    let ((subdomain, names), attached) = std::thread::scope(|s| {
+        let attached = ask_domains.then(|| s.spawn(|| attached_domains(api, name)));
+        (
+            fetch_report_info(api, script, addresses.workers_dev),
+            attached.map(|t| t.join().expect("custom domains lookup thread panicked")),
+        )
+    });
     println!("Deployed: {name}");
     // Where the site begins under each address
     let at = match me.base_path.as_str() {
@@ -2431,7 +2608,17 @@ fn report(
         base => format!("{base}/"),
     };
     // Fetch the account's subdomain only when a URL is shown
-    let url = if me.workers_dev() {
+    let disabled = |kept: bool| {
+        if kept && !is_new {
+            format!(
+                "disabled (as before; {} does not set it)",
+                hermet_build::CONFIG_RS
+            )
+        } else {
+            "disabled".to_string()
+        }
+    };
+    let url = if addresses.workers_dev {
         match subdomain {
             Some(s) => format!("https://{name}.{s}.workers.dev{at}"),
             None => format!(
@@ -2439,17 +2626,23 @@ fn report(
             ),
         }
     } else {
-        "disabled".to_string()
+        disabled(me.keeps_workers_dev())
     };
     println!("  workers.dev URL: {url}");
     println!(
         "  preview URLs: {}",
-        if me.preview_urls() {
-            "enabled"
+        if addresses.preview_urls {
+            "enabled".to_string()
         } else {
-            "disabled"
+            disabled(me.keeps_preview_urls())
         }
     );
+    if let Some(attached) = attached {
+        let other_routes = !routes.undeclared.is_empty();
+        for line in address_warnings(me, addresses, attached.as_deref(), other_routes) {
+            println!("  warning: {line}");
+        }
+    }
     // Shown only when the mode lists domains: without them the deploy neither reads nor changes the Worker's domains
     if !domains.is_empty() {
         println!(
@@ -3830,7 +4023,22 @@ mod tests {
         assert!(check_with(REFUSED, INVALID, INVALID, OK)
             .unwrap_err()
             .starts_with("it cannot use the Worker app in the account acc ("));
-        assert_eq!(check(OK, INVALID, INVALID), Ok(access::Worker::Exists));
+        assert_eq!(
+            check(OK, INVALID, INVALID),
+            Ok(access::Worker::Exists(None)),
+            "the setting is not in the answer"
+        );
+        const SET: Answer = (
+            200,
+            r#"{"success":true,"errors":[],"result":{"enabled":true,"previews_enabled":false}}"#,
+        );
+        assert_eq!(
+            check(SET, INVALID, INVALID),
+            Ok(access::Worker::Exists(Some(Addresses {
+                workers_dev: true,
+                preview_urls: false,
+            })))
+        );
         assert_eq!(check(NONE, INVALID, INVALID), Ok(access::Worker::New));
         // Not the token's failure, or not known to be: the deploy goes on as before
         for (worker, user, account) in [

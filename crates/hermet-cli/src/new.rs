@@ -1857,7 +1857,7 @@ mod tests {
         assert!(metadata.contains(r#""cache_options":{"cross_version_cache":true,"enabled":true}"#) && metadata.contains(r#"{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}"#) && metadata.contains(r#""exports":{"SharedRenderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
         assert_eq!(after.schedules_json().unwrap(), "[]");
         assert_eq!(
-            after.subdomain_json(),
+            after.addresses(None).json(),
             r#"{"enabled":true,"previews_enabled":true}"#
         );
         assert_eq!(after.main(), Some("build/index.js"));

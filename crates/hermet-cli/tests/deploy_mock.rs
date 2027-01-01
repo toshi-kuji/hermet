@@ -112,6 +112,18 @@ struct Mock {
     stale_secret_names: Arc<Mutex<Option<Vec<String>>>>,
     /// The names of the secrets of each Worker that exists, as the uploads, `PUT …/secrets` and `DELETE …/secrets/<name>` left them
     secrets: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
+    /// The workers.dev address and the preview URLs of the Worker (one Worker per mock), as `POST …/subdomain` left them.
+    /// On for one that exists before the first upload; off for one an upload made, as on Cloudflare (2027-01-01)
+    addresses: Arc<Mutex<(bool, bool)>>,
+    /// While set, reading the two gets a 500 (1), an answer without them (2), or setting them a 500 (3)
+    fail_addresses: Arc<std::sync::atomic::AtomicU8>,
+    /// What the owner does in the dashboard during the next deploy: the two settings, and what fails of them, from the
+    /// Worker upload on
+    during_deploy: Arc<Mutex<Option<((bool, bool), u8)>>>,
+    /// The Worker's custom domains, as GET /workers/domains lists them (the JSON of `result`), or "refused" for a 403
+    attached: Arc<Mutex<&'static str>>,
+    /// The routes of the zone example.com, as GET /zones/z1/workers/routes lists them. `None`: the token sees no zone
+    zone_routes: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Mock {
@@ -189,6 +201,16 @@ impl Mock {
         let kept = secrets.clone();
         let stale_secret_names = Arc::new(Mutex::new(None::<Vec<String>>));
         let stale = stale_secret_names.clone();
+        let addresses = Arc::new(Mutex::new((true, true)));
+        let set_addresses = addresses.clone();
+        let fail_addresses = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let addresses_fail = fail_addresses.clone();
+        let during_deploy = Arc::new(Mutex::new(None::<((bool, bool), u8)>));
+        let owner_changes = during_deploy.clone();
+        let attached = Arc::new(Mutex::new("[]"));
+        let attached_domains = attached.clone();
+        let zone_routes = Arc::new(Mutex::new(None));
+        let routes_of_zone = zone_routes.clone();
         std::thread::spawn(move || {
             let mut uploads_left = 0usize;
             // The Durable Object classes that exist for the Worker (one Worker per mock)
@@ -263,12 +285,49 @@ impl Mock {
                     if worker_refused.load(std::sync::atomic::Ordering::SeqCst) {
                         (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"result\":null}".to_string())
                     } else if kept.lock().unwrap().contains_key(&worker) || !classes.is_empty() {
-                        (200, "{\"success\":true,\"errors\":[],\"result\":{\"enabled\":true,\"previews_enabled\":true}}".to_string())
+                        let (on, previews) = *set_addresses.lock().unwrap();
+                        match addresses_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                            1 => (500, "{\"success\":false,\"errors\":[{\"code\":10013,\"message\":\"mock failure\"}],\"result\":null}".to_string()),
+                            2 => (200, "{\"success\":true,\"errors\":[],\"result\":{}}".to_string()),
+                            _ => (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"enabled\":{on},\"previews_enabled\":{previews}}}}}")),
+                        }
                     } else {
                         (404, "{\"success\":false,\"errors\":[{\"code\":10007,\"message\":\"This Worker does not exist on your account.\"}],\"result\":null}".to_string())
                     }
+                } else if req.method == "POST" && route.ends_with("/subdomain") {
+                    if addresses_fail.load(std::sync::atomic::Ordering::SeqCst) == 3 {
+                        (500, "{\"success\":false,\"errors\":[{\"code\":10013,\"message\":\"mock failure\"}],\"result\":null}".to_string())
+                    } else {
+                        let sent = req.text();
+                        *set_addresses.lock().unwrap() = (
+                            sent.contains("\"enabled\":true"),
+                            sent.contains("\"previews_enabled\":true"),
+                        );
+                        (
+                            200,
+                            "{\"success\":true,\"errors\":[],\"result\":{}}".to_string(),
+                        )
+                    }
+                } else if route.starts_with("GET /workers/domains?") {
+                    match *attached_domains.lock().unwrap() {
+                        "refused" => (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"result\":null}".to_string()),
+                        list => (200, format!("{{\"success\":true,\"errors\":[],\"result\":{list}}}")),
+                    }
                 } else if req.path == "/user/tokens/verify" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"id\":\"t\",\"status\":\"active\"}}".to_string())
+                } else if req.path.starts_with("/zones?name=example.com&")
+                    && routes_of_zone.lock().unwrap().is_some()
+                {
+                    (200, "{\"success\":true,\"errors\":[],\"result\":[{\"id\":\"z1\",\"name\":\"example.com\"}]}".to_string())
+                } else if req.method == "GET" && req.path == "/zones/z1/workers/routes" {
+                    let list = routes_of_zone.lock().unwrap().unwrap_or("[]");
+                    (
+                        200,
+                        format!("{{\"success\":true,\"errors\":[],\"result\":{list}}}"),
+                    )
+                } else if req.method == "GET" && req.path == "/zones/z1/workers/routes/r1" {
+                    // Asked again right before it is removed
+                    (200, "{\"success\":true,\"errors\":[],\"result\":{\"id\":\"r1\",\"pattern\":\"example.com/api/*\",\"script\":\"addresses\"}}".to_string())
                 } else if req.path.starts_with("/zones?") {
                     // The token sees no zone
                     (
@@ -593,6 +652,13 @@ impl Mock {
                 // secrets in its metadata beside the ones it had (`keep_bindings`); a secret that was put is there too
                 if status == 200 && is_upload {
                     let mut all = kept.lock().unwrap();
+                    if !all.contains_key(&worker) && classes.is_empty() {
+                        *set_addresses.lock().unwrap() = (false, false);
+                    }
+                    if let Some((changed, fail)) = owner_changes.lock().unwrap().take() {
+                        *set_addresses.lock().unwrap() = changed;
+                        addresses_fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+                    }
                     let names = all.entry(worker.clone()).or_default();
                     for (name, _) in secret_bindings(&metadata(&req)) {
                         names.retain(|n| *n != name);
@@ -625,6 +691,11 @@ impl Mock {
             refusal_code,
             stale_secret_names,
             secrets,
+            addresses,
+            fail_addresses,
+            during_deploy,
+            attached,
+            zone_routes,
         }
     }
     /// From now on, the list of a Worker's secrets answers these names (`None`: what the Worker has)
@@ -658,16 +729,27 @@ impl Mock {
     fn secrets(&self, worker: &str) -> Option<Vec<String>> {
         self.secrets.lock().unwrap().get(worker).cloned()
     }
+    /// The Worker exists from now on, with its workers.dev address and its preview URLs as given
+    fn exists_with(&self, worker: &str, addresses: (bool, bool)) {
+        self.set_secrets(worker, &[]);
+        *self.addresses.lock().unwrap() = addresses;
+    }
+    /// What fails of the two settings from now on (see `fail_addresses` above; 0: nothing)
+    fn fail_addresses(&self, what: u8) {
+        self.fail_addresses
+            .store(what, std::sync::atomic::Ordering::SeqCst);
+    }
     /// From now on, setting the cron triggers fails (`true`) or works (`false`)
     fn fail_cron(&self, fail: bool) {
         self.fail_cron
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
-    /// The calls in order, without the reads of the check of the token: they run beside the read of the queues, so
-    /// their place is not fixed. `find` has them
+    /// The calls in order, without the reads of the check of the token and of the attached domains: they run beside other
+    /// reads, so their place is not fixed. `find` has them
     fn routes(&self) -> Vec<String> {
         let token_check = |r: &String| {
             r.starts_with("GET /zones?")
+                || r.starts_with("GET /workers/domains?")
                 || (r.starts_with("GET /workers/scripts/") && r.ends_with("/subdomain"))
         };
         self.log
@@ -1058,8 +1140,8 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
         [
             "GET /queues?page=1&per_page=100",
             "PUT /workers/scripts/plain",
-            "PUT /workers/scripts/plain/schedules",
-            "POST /workers/scripts/plain/subdomain"
+            "POST /workers/scripts/plain/subdomain",
+            "PUT /workers/scripts/plain/schedules"
         ],
         "{routes:?}"
     );
@@ -1971,6 +2053,256 @@ fn custom_domains_against_a_mock_api() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// The workers.dev address and the preview URLs (#755): a setting that cloudflare.rs leaves out never opens an address of a
+/// Worker that exists, and the result says what was kept and what to write.
+#[test]
+fn addresses_are_kept_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!(
+            "runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)"
+        );
+        return;
+    }
+    let base = std::env::temp_dir().join(format!(
+        "hermet-deploy-mock-addresses-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet"))
+        .args(["new", "addresses", "--hermet-path"])
+        .arg(repo())
+        .current_dir(&base)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let site = base.join("addresses");
+    plain(&site);
+    let template = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
+    assert_eq!(template.matches("Worker::new(\"addresses\")").count(), 1);
+    let script = "/workers/scripts/addresses";
+    let post = format!("POST {script}/subdomain");
+    // Deploys the site with these calls on its Worker. Built once for the calls: the next deploy with the same ones sends
+    // what is there
+    let built = std::cell::RefCell::new(None::<String>);
+    let run = |calls: &str, mock: &Mock| {
+        if built.borrow().as_deref() == Some(calls) {
+            return deploy_with(&site, None, &["--no-build"], mock);
+        }
+        fs::write(
+            site.join("cloudflare.rs"),
+            template.replace(
+                "Worker::new(\"addresses\")",
+                &format!("Worker::new(\"addresses\"){calls}"),
+            ),
+        )
+        .unwrap();
+        *built.borrow_mut() = Some(calls.to_string());
+        deploy(&site, None, mock)
+    };
+    let exists = |addresses: (bool, bool)| {
+        let mock = Mock::start(false);
+        mock.exists_with("addresses", addresses);
+        mock
+    };
+    let has = |mock: &Mock| *mock.addresses.lock().unwrap();
+    const NOWHERE: &str =
+        "warning: this deploy knows of no address where visitors reach the Worker";
+    const KEPT: &str = "disabled (as before; cloudflare.rs does not set it)\n";
+
+    const ATTACHED: &str = r#"[{"hostname":"shop.example.com","service":"addresses","enabled":true},{"hostname":"previews.example.com","service":"addresses","enabled":false,"previews_enabled":true}]"#;
+    const OPEN: &str = "warning: the Worker has a custom domain that cloudflare.rs does not name (shop.example.com), and it also answers at ";
+
+    // 1. Nothing written: a Worker that exists keeps what it has, whatever that is
+    for now in [(false, false), (false, true), (true, false), (true, true)] {
+        let mock = exists(now);
+        let (ok, out) = run("", &mock);
+        assert!(ok, "{now:?}: {out}");
+        assert_eq!(has(&mock), now, "{out}");
+        assert_eq!(
+            (
+                out.contains(&format!("  workers.dev URL: {KEPT}")),
+                out.contains(&format!("  preview URLs: {KEPT}")),
+                out.contains(NOWHERE),
+            ),
+            (!now.0, !now.1, !now.0),
+            "{now:?}: {out}"
+        );
+        // With a domain from the dashboard, it is named with the addresses it does not cover
+        *mock.attached.lock().unwrap() = ATTACHED;
+        let (ok, out) = run("", &mock);
+        assert!(ok && !out.contains(NOWHERE), "{now:?}: {out}");
+        let said = match now {
+            (false, false) => "",
+            (false, true) => "its preview URLs. ",
+            (true, false) => "its workers.dev address. ",
+            (true, true) => "its workers.dev address and its preview URLs. What you set for the domain at Cloudflare (WAF rules, rate limits, Access) does not apply there. Write .workers_dev(false) and .preview_urls(false) on the Worker to turn that off",
+        };
+        if said.is_empty() {
+            assert!(!out.contains("warning: "), "{out}");
+        } else {
+            assert!(out.contains(&format!("{OPEN}{said}")), "{out}");
+        }
+        assert_eq!(has(&mock), now);
+    }
+    let mock = exists((true, true));
+    *mock.attached.lock().unwrap() = "refused";
+    let (ok, out) = run("", &mock);
+    assert!(
+        ok && out.contains("warning: the Worker's custom domains could not be read"),
+        "{out}"
+    );
+
+    // 2. What the Worker has cannot be read: it is not guessed, and nothing is written
+    for what in [1, 2] {
+        let mock = exists((false, false));
+        mock.fail_addresses(what);
+        let (ok, out) = run("", &mock);
+        assert!(!ok && out.contains("so what to keep is not known). Nothing was written to Cloudflare\n  run the same command again, or write .workers_dev(true or false) and .preview_urls(true or false) on the Worker in cloudflare.rs\n"), "{out}");
+        assert!(
+            mock.log.lock().unwrap().iter().all(|r| r.method == "GET"),
+            "{:?}",
+            mock.routes()
+        );
+    }
+
+    // 3. A new Worker: both on, set right after the upload
+    let mock = Mock::start(false);
+    let (ok, out) = run("", &mock);
+    assert!(ok && !out.contains("warning: "), "{out}");
+    assert_eq!(has(&mock), (true, true));
+    let routes = mock.routes();
+    let upload = routes
+        .iter()
+        .position(|r| *r == format!("PUT {script}"))
+        .unwrap();
+    assert_eq!(routes[upload + 1], post, "{routes:?}");
+    assert_eq!(mock.find(&post).len(), 1, "{routes:?}");
+    assert!(mock.find("GET /workers/domains?").is_empty());
+    // A first deploy that fails at a step after that, and the same command again: the site has its addresses
+    let mock = Mock::start(false);
+    mock.fail_cron(true);
+    let (ok, out) = run("", &mock);
+    assert!(
+        !ok && out.contains("  steps already applied: Worker upload, workers.dev settings\n"),
+        "{out}"
+    );
+    mock.fail_cron(false);
+    let (ok, out) = run("", &mock);
+    assert!(ok && !out.contains("warning: "), "{out}");
+    assert_eq!(has(&mock), (true, true));
+    // ... and one that fails at the setting itself: it says what the next deploy will not do, and that one says it too
+    let mock = Mock::start(false);
+    mock.fail_addresses(3);
+    let (ok, out) = run("", &mock);
+    assert!(!ok && out.contains("Failed: workers.dev settings (") && out.contains("If the next one says \"disabled\", write .workers_dev(true) and .preview_urls(true) on the Worker in cloudflare.rs\n"), "{out}");
+    mock.fail_addresses(0);
+    let (ok, out) = run("", &mock);
+    assert!(ok && out.contains(NOWHERE), "{out}");
+    assert_eq!(has(&mock), (false, false));
+
+    // 4. `.workers_dev(false)` alone turns both off, also where what the Worker has cannot be read
+    let off = ".workers_dev(false)";
+    let mock = exists((true, true));
+    *mock.attached.lock().unwrap() = ATTACHED;
+    let (ok, out) = run(off, &mock);
+    assert!(ok && !out.contains("warning: "), "{out}");
+    assert_eq!(has(&mock), (false, false));
+    mock.fail_addresses(1);
+    let (ok, out) = run(off, &mock);
+    assert!(ok, "{out}");
+
+    // 5. With a domain, `.workers_dev(true)` opens that address alone: the preview URLs are off on a new Worker, where
+    // the two are set after the domain, and stay as they are on one that exists
+    let domain = ".domains([\"shop.example.com\"]).workers_dev(true)";
+    let mock = Mock::start(false);
+    let (ok, out) = run(domain, &mock);
+    assert!(ok && out.contains("  preview URLs: disabled\n"), "{out}");
+    assert_eq!(has(&mock), (true, false));
+    assert_eq!(
+        mock.routes().iter().rfind(|r| !r.starts_with("GET ")),
+        Some(&post)
+    );
+    for previews in [false, true] {
+        let mock = exists((false, previews));
+        let (ok, out) = run(domain, &mock);
+        assert!(ok, "{out}");
+        assert_eq!(has(&mock), (true, previews));
+    }
+
+    // 6. The owner changes the two in the dashboard while the deploy runs: what cloudflare.rs leaves out is as the owner
+    // left it, and nothing is sent when nothing is to change
+    let changed = |calls: &str, before, during, fail| {
+        let mock = exists(before);
+        *mock.during_deploy.lock().unwrap() = Some((during, fail));
+        let (ok, out) = run(calls, &mock);
+        (ok, out, has(&mock), mock.find(&post).len())
+    };
+    let open = (true, true);
+    let (ok, out, after, posts) = changed("", open, (false, false), 0);
+    assert!(
+        ok && out.contains(&format!("  workers.dev URL: {KEPT}  preview URLs: {KEPT}")),
+        "{out}"
+    );
+    assert_eq!((after, posts), ((false, false), 0));
+    // ... also when they cannot be read again: there is nothing to set
+    let (ok, out, after, posts) = changed("", open, (false, false), 1);
+    assert!(
+        ok && out.contains("are shown as they were when the deploy began ("),
+        "{out}"
+    );
+    assert_eq!((after, posts), ((false, false), 0));
+    // One is written, the other is kept
+    let on = ".workers_dev(true)";
+    let (ok, out, after, posts) = changed(on, (false, true), (false, false), 0);
+    assert!(ok, "{out}");
+    assert_eq!((after, posts), ((true, false), 1));
+    let (ok, out, after, posts) = changed(on, open, (true, false), 0);
+    assert!(ok, "{out}");
+    assert_eq!((after, posts), ((true, false), 0));
+    // ... and is not guessed when it cannot be read again
+    let (ok, out, after, posts) = changed(on, (false, true), (false, false), 1);
+    assert!(
+        !ok && out.contains("What to keep is not known, so neither was changed)\n  steps already applied: Worker upload, cron triggers"),
+        "{out}"
+    );
+    assert_eq!((after, posts), ((false, false), 0));
+    let closed = ".preview_urls(false)";
+    let (ok, out, after, posts) = changed(closed, open, (false, true), 0);
+    assert!(ok, "{out}");
+    assert_eq!((after, posts), ((false, false), 1));
+
+    // 7. The last route is taken off: workers.dev was off with it and stays off, and the result says that no address is left
+    let detached = ".triggers([triggers::fetch_detached(\"example.com/api/*\")])";
+    let mock = exists((false, false));
+    *mock.zone_routes.lock().unwrap() =
+        Some(r#"[{"id":"r1","pattern":"example.com/api/*","script":"addresses"}]"#);
+    let (ok, out) = run(detached, &mock);
+    assert!(
+        ok && out.contains("  routes removed (triggers::fetch_detached): example.com/api/*\n")
+            && out.contains(NOWHERE)
+            && out.contains("Write .workers_dev(true) on the Worker to turn it on"),
+        "{out}"
+    );
+    assert_eq!(mock.find("DELETE /zones/z1/workers/routes/r1").len(), 1);
+    assert_eq!(has(&mock), (false, false));
+    // ... but not while the Worker has another route there, which is named
+    let mock = exists((false, false));
+    *mock.zone_routes.lock().unwrap() = Some(
+        r#"[{"id":"r1","pattern":"example.com/api/*","script":"addresses"},{"id":"r2","pattern":"example.com/hook","script":"addresses"}]"#,
+    );
+    let (ok, out) = run(detached, &mock);
+    assert!(
+        ok && out.contains("  routes left as they are") && !out.contains(NOWHERE),
+        "{out}"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// A site that receives email (examples/inbox): the deploy says where the addresses are set, and asks Cloudflare nothing
 /// about them.
 #[test]
@@ -2029,11 +2361,13 @@ fn queue_consumers_against_a_mock_api() {
         assert_eq!(a, e, "{all:?}");
     };
 
+    // The Worker exists in these cases: a new one gets its workers.dev address right after the upload
     // 1. Both queues are there and have no consumer. They are read first; the Worker is sent with the binding that
     // sends; after the Worker upload, cron triggers and queue consumers run before workers.dev
     let mock = Mock::start_queues(
         r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#,
     );
+    mock.exists_with(name, (true, true));
     let (ok, out) = deploy(&site, local, &mock);
     assert!(ok, "{out}");
     let routes = steps(&mock);
@@ -2051,7 +2385,10 @@ fn queue_consumers_against_a_mock_api() {
         ],
         &routes,
     );
-    assert_eq!(routes[5], format!("POST {script}/subdomain"), "{routes:?}");
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
+    );
     assert!(
         metadata(&mock.find(&format!("PUT {script}"))[0])
             .contains(r#"{"name":"JOBS","type":"queue","queue_name":"hermet-queue-jobs"}"#),
@@ -2088,6 +2425,7 @@ fn queue_consumers_against_a_mock_api() {
     const ATTACHED: &str = r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-jobs","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-dead","script_name":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-old","queue_name":"hermet-queue-old","consumers":[{"consumer_id":"c-old","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#;
     const UPDATED: &str = r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-jobs","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-dead","script_name":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-old","queue_name":"hermet-queue-old","consumers":[]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#;
     let mock = Mock::start_queues(ATTACHED);
+    mock.exists_with(name, (true, true));
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(!ok, "{out}");
     assert!(
@@ -2103,6 +2441,7 @@ fn queue_consumers_against_a_mock_api() {
 
     // 2a. With every queue it receives from named, the two consumers are updated in place
     let mock = Mock::start_queues(UPDATED);
+    mock.exists_with(name, (true, true));
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(ok, "{out}");
     let routes = steps(&mock);
@@ -2117,7 +2456,10 @@ fn queue_consumers_against_a_mock_api() {
         ],
         &routes,
     );
-    assert_eq!(routes[5], format!("POST {script}/subdomain"), "{routes:?}");
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
+    );
     assert_eq!(
         mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(),
         r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#
@@ -2152,6 +2494,7 @@ fn queue_consumers_against_a_mock_api() {
     };
     fs::write(site.join("cloudflare.rs"), detaching("hermet-queue-old")).unwrap();
     let mock = Mock::start_queues(ATTACHED);
+    mock.exists_with(name, (true, true));
     let (ok, out) = deploy(&site, local, &mock);
     assert!(ok, "{out}");
     let all = mock.routes();
@@ -2188,7 +2531,10 @@ fn queue_consumers_against_a_mock_api() {
         ],
         &routes,
     );
-    assert_eq!(routes[6], format!("POST {script}/subdomain"), "{routes:?}");
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
+    );
     assert_eq!(
         all.iter().filter(|r| r.starts_with("DELETE ")).count(),
         1,
@@ -2310,6 +2656,7 @@ fn queue_consumers_against_a_mock_api() {
     let mock = Mock::start_queues(
         r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[]}]"#,
     );
+    mock.exists_with(name, (true, true));
     let (ok, out) = deploy(&site, local, &mock);
     assert!(!ok, "{out}");
     assert!(out.contains("Failed: queue consumers: RUN on hermet-queue-jobs (HTTP 400: mock refusal of the consumer"), "{out}");
@@ -2373,18 +2720,19 @@ fn a_mode_without_queues_is_checked_too() {
     // The queues cannot be read (a token that may not): a mode that names none is deployed as before, and the result
     // says that the check was not made
     let mock = Mock::start_queues("refused");
+    mock.exists_with("plain-site", (true, true));
     let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
     assert_eq!(routes[0], read, "{routes:?}");
     assert_eq!(
-        routes[1..4],
-        [
-            format!("PUT {script}"),
-            format!("PUT {script}/schedules"),
-            format!("POST {script}/subdomain")
-        ],
+        routes[1..3],
+        [format!("PUT {script}"), format!("PUT {script}/schedules")],
         "{routes:?}"
+    );
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
     );
     assert!(out.contains("  queues: the account's queues could not be read (HTTP 403: Authentication error") && out.contains("This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at\n"), "{out}");
 
@@ -2419,6 +2767,7 @@ fn a_mode_without_queues_is_checked_too() {
     // is not touched
     fs::write(site.join("cloudflare.rs"), detaching("jobs kept")).unwrap();
     let mock = Mock::start_queues(QUEUES);
+    mock.exists_with("plain-site", (true, true));
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
@@ -2434,12 +2783,8 @@ fn a_mode_without_queues_is_checked_too() {
         "{routes:?}"
     );
     assert_eq!(
-        routes[3..6],
-        [
-            format!("PUT {script}"),
-            format!("PUT {script}/schedules"),
-            format!("POST {script}/subdomain")
-        ],
+        routes[3..5],
+        [format!("PUT {script}"), format!("PUT {script}/schedules")],
         "{routes:?}"
     );
     assert_eq!(
