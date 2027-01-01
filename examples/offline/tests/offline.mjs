@@ -65,6 +65,13 @@ const proxy = http.createServer((req, res) => {
   net.seen.push(pathname);
   const headers = { ...req.headers, "accept-encoding": "identity" };
   const out = http.request(upstream + req.url, { method: req.method, headers }, (answer) => {
+    // hermet dev's connection that has an open page load again has no end: passed on as it comes, and not kept for one.
+    // A browser left without any answer to it can hold its next request back (WebKit on macOS)
+    if (/^text\/event-stream/.test(answer.headers["content-type"] || "")) {
+      res.writeHead(answer.statusCode, answer.headers);
+      res.on("close", () => out.destroy());
+      return answer.pipe(res);
+    }
     const chunks = [];
     answer.on("data", (c) => chunks.push(c));
     answer.on("end", () => {
