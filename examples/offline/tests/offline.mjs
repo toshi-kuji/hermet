@@ -123,7 +123,9 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     const errors = [];
     const open = async (p) => {
       const page = await context.newPage();
-      page.on("console", (m) => { if (m.type() === "error") errors.push(`${p}: ${m.text()}`); });
+      // Not the page's own: hermet dev's connection that has an open page load again, which asks again while the network is cut
+      const devs = (m) => m.location().url.endsWith("/__hermet_dev/events");
+      page.on("console", (m) => { if (m.type() === "error" && !devs(m)) errors.push(`${p}: ${m.text()}`); });
       page.on("pageerror", (e) => errors.push(`${p}: ${e}`));
       let response = null, error = "";
       try { response = await page.goto(base + p); } catch (e) { error = String(e).split("\n")[0]; }

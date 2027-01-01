@@ -246,7 +246,9 @@ the site names in Cargo.toml is run as it is.
 
 Changes: a change in the site folder (or under a --watch path) is built. The
 version from before answers meanwhile, a build that passes is served in its
-place, a build that fails leaves it.
+place, a build that fails leaves it. The page open in the browser loads again by
+itself when a new build is served (a script that hermet dev adds to the page;
+not with --no-watch or --no-build).
 
 Local data: public files, each D1, KV and R2 binding, and the Shared Renderer's
 cache and purge are local stand-ins. Their data stays in

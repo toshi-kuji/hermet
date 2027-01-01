@@ -140,17 +140,51 @@ pub(crate) fn binary() -> Result<PathBuf, String> {
         }
         return Ok(bin);
     }
-    let (platform, sha256, executable) = package(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+    let (platform, sha256, pinned) = package(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
         format!("there is no workerd package for this machine ({} {}). Set {BIN_ENV} to a workerd executable of version {VERSION}", std::env::consts::OS, std::env::consts::ARCH)
     })?;
     let root = cache_root(|name| std::env::var(name).ok(), cfg!(windows)).ok_or_else(|| format!("no cache folder (HOME is not set). Set XDG_CACHE_HOME, or {BIN_ENV} to a workerd executable"))?;
-    let folder = root.join("hermet").join("workerd").join(VERSION);
-    let bin = folder.join(file_name());
+    let bin = executable(&root);
     if !bin.is_file() {
-        download(&package_url(platform), sha256, &folder, &bin)?;
+        let folder = bin.parent().ok_or("the cache path has no folder")?;
+        download(&package_url(platform), sha256, folder, &bin)?;
     }
-    verify_executable(&bin, executable)?;
+    verify_executable(&bin, pinned)?;
     Ok(bin)
+}
+
+/// The workerd of one build, for both places that start it: the check of the manifest, and `hermet dev`. It is looked
+/// for and checked once ([`binary`], the SHA-256 included), and the second place is given the same answer.
+#[derive(Clone, Default)]
+pub(crate) struct Checked(std::sync::Arc<std::sync::OnceLock<Result<PathBuf, String>>>);
+
+impl Checked {
+    /// Begins the check now, beside what the caller does next: reading the executable takes a tenth of a second or more.
+    /// Only for the pinned one that is in the cache: a download, and what is said of another one, wait for
+    /// [`Checked::binary`], where the output belongs.
+    pub(crate) fn begin() -> Checked {
+        let this = Checked::default();
+        let given = std::env::var_os(BIN_ENV).is_some_and(|v| !v.is_empty());
+        let cached = cache_folder().is_some_and(|root| executable(&root).is_file());
+        if !given && cached {
+            let beside = this.clone();
+            std::thread::spawn(move || beside.binary().is_ok());
+        }
+        this
+    }
+
+    /// The executable to run. Waits for a check that has begun.
+    pub(crate) fn binary(&self) -> Result<PathBuf, String> {
+        self.0.get_or_init(binary).clone()
+    }
+}
+
+/// Where the pinned executable is, in the cache folder `root`.
+fn executable(root: &Path) -> PathBuf {
+    root.join("hermet")
+        .join("workerd")
+        .join(VERSION)
+        .join(file_name())
 }
 
 /// Starts workerd with `listener` as the socket its configuration calls `name`. On Unix workerd is given the open socket, so

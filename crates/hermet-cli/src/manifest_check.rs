@@ -107,11 +107,11 @@ impl<'a> Site<'a> {
 }
 
 /// Runs the check of the site in `dir` with the `workerd` Hermet uses (`HERMET_WORKERD_BIN`, or the pinned one).
-pub(crate) fn check(dir: &Path, site: &Site) -> Outcome {
+pub(crate) fn check(dir: &Path, site: &Site, workerd: &crate::workerd::Checked) -> Outcome {
     if let Some(outcome) = cannot_answer(site.modules) {
         return outcome;
     }
-    match crate::workerd::binary() {
+    match workerd.binary() {
         Ok(bin) => run(&bin, &dir.join(FOLDER), site, TIMEOUT),
         Err(why) => Outcome::Failed(format!(
             "workerd, which runs the check, is not available ({why})"
