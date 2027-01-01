@@ -23,7 +23,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, SystemTime},
 };
 
 use hermet_syntax::sha256;
@@ -107,66 +106,44 @@ impl Inputs {
 
     /// Puts the kept files into `build/` if they were made from `compiled` and the rest. `false`: worker-build is needed.
     pub(crate) fn put_back(&self, root: &Path, worker_build: &Command, compiled: &str) -> bool {
-        let build = root.join(BUILD);
-        // The lock of worker-build: another one is running, or stopped half way. That is for worker-build to tell
-        if self.kept.as_ref() != Some(&self.with(compiled)) || build.join(".tmp").exists() {
-            return false;
-        }
-        let from = folder(root, worker_build).join(BUILD);
-        let put = || -> std::io::Result<()> {
-            fs::create_dir_all(&build)?;
-            for entry in fs::read_dir(&build)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                if from.join(&name).exists() || name.to_string_lossy().starts_with(SIDECARS) {
-                    remove(&entry.path())?;
-                }
-            }
-            copy(&from, &build, &|_| true)
-        };
-        put().is_ok()
+        self.kept.as_ref() == Some(&self.with(compiled))
+            && !is_locked(root)
+            && put(&folder(root, worker_build).join(BUILD), &root.join(BUILD)).is_ok()
     }
 
-    /// Keeps what worker-build, started at `started`, wrote into `build/`. Nothing is kept when that fails: the next build
-    /// starts worker-build. `messages` is what Cargo printed ([`compiled`]), to look at its files again: a file saved while it ran
-    /// can have given it another Wasm than the one this build began with, and then nothing is kept either.
-    pub(crate) fn keep(
+    /// Puts what worker-build wrote into the folder of [`fresh`] into `build/`, and keeps it. `false`: it is not in
+    /// `build/`, and worker-build has to write there itself.
+    ///
+    /// `messages` is what Cargo printed ([`compiled`]), to look at its files again: a file saved while worker-build ran can
+    /// have given it another Wasm than the one this build began with. Then, and when it cannot be kept, the next build
+    /// starts worker-build.
+    pub(crate) fn take(
         &self,
         root: &Path,
         worker_build: &Command,
         compiled: &str,
         messages: &[u8],
-        started: SystemTime,
-    ) {
+    ) -> bool {
         let kept = folder(root, worker_build);
         let new = kept.with_extension("new");
-        let build = root.join(BUILD);
-        // `build/` can have files of others too. Some file systems keep the time in steps of two seconds
-        let since = started - Duration::from_secs(2);
-        let written = |path: &Path| {
-            fs::metadata(path)
-                .and_then(|m| m.modified())
-                .is_ok_and(|at| at >= since)
-        };
-        let copied = || -> std::io::Result<()> {
-            if new.exists() {
-                fs::remove_dir_all(&new)?;
-            }
-            fs::create_dir_all(&new)?;
-            copy(&build, &new.join(BUILD), &written)?;
-            for name in ["index.js", "index_bg.wasm"] {
-                fs::metadata(new.join(BUILD).join(name))?;
-            }
-            fs::write(new.join("files"), hashes(&new.join(BUILD))?)?;
-            fs::write(new.join("made-from"), self.with(compiled))
-        };
-        let (copied, same) = std::thread::scope(|threads| {
+        let written = new.join(BUILD);
+        let whole = ["index.js", "index_bg.wasm"]
+            .iter()
+            .all(|name| written.join(name).is_file())
+            && !written.join(".tmp").exists();
+        if !whole || is_locked(root) || put(&written, &root.join(BUILD)).is_err() {
+            let _ = fs::remove_dir_all(&new);
+            return false;
+        }
+        let (recorded, same) = std::thread::scope(|threads| {
             let text = threads.spawn(|| Inputs::text(root, worker_build));
             let now = threads.spawn(|| self::compiled(root, messages));
-            let copied = copied();
+            let recorded = hashes(&written)
+                .and_then(|files| fs::write(new.join("files"), files))
+                .and_then(|()| fs::write(new.join("made-from"), self.with(compiled)));
             let same = now.join().expect("reading does not panic").as_deref() == Some(compiled)
                 && text.join().expect("reading does not panic").as_ref() == Some(&self.text);
-            (copied, same)
+            (recorded, same)
         });
         let keep = || -> std::io::Result<()> {
             if kept.exists() {
@@ -175,10 +152,47 @@ impl Inputs {
             // Under its name only when everything is in it
             fs::rename(&new, &kept)
         };
-        if copied.is_err() || !same || keep().is_err() {
+        if recorded.is_err() || !same || keep().is_err() {
             let _ = fs::remove_dir_all(&new);
         }
+        true
     }
+}
+
+/// An empty folder for worker-build to write into, relative to the site's: everything in it afterwards is worker-build's.
+/// In `build/` that cannot be told, as a site can have files of its own there. `None`: worker-build has to write into
+/// `build/` itself, because the folder cannot be made, or because of the lock there.
+pub(crate) fn fresh(root: &Path, worker_build: &Command) -> Option<PathBuf> {
+    if is_locked(root) {
+        return None;
+    }
+    let new = folder(root, worker_build).with_extension("new");
+    if new.exists() {
+        fs::remove_dir_all(&new).ok()?;
+    }
+    let dir = new.join(BUILD);
+    fs::create_dir_all(&dir).ok()?;
+    dir.strip_prefix(root).ok().map(Path::to_path_buf)
+}
+
+/// Whether the lock of a worker-build is in `build/`: one that was started without Hermet is running, or was stopped half
+/// way. That is for worker-build to tell.
+fn is_locked(root: &Path) -> bool {
+    root.join(BUILD).join(".tmp").exists()
+}
+
+/// Puts the files and folders that worker-build wrote (`from`) into `build`, as worker-build does when it ends: each takes
+/// the place of the one with its name, the files it wrote earlier beside the Wasm go, and everything else stays.
+fn put(from: &Path, build: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(build)?;
+    for entry in fs::read_dir(build)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if from.join(&name).exists() || name.to_string_lossy().starts_with(SIDECARS) {
+            remove(&entry.path())?;
+        }
+    }
+    copy(from, build)
 }
 
 /// What a finished `cargo build --message-format=json-render-diagnostics` (`messages`) compiled, or found compiled, for the
@@ -291,17 +305,14 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Copies the files and folders directly in `from` that `which` takes, each with everything in it. An error for a link.
-fn copy(from: &Path, to: &Path, which: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+/// Copies everything in `from`. An error for a link.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let (path, name, kind) =
             entry.and_then(|e| Ok((e.path(), e.file_name(), e.file_type()?)))?;
-        if !which(&path) {
-            continue;
-        }
         if kind.is_dir() {
-            copy(&path, &to.join(name), &|_| true)?;
+            copy(&path, &to.join(name))?;
         } else if kind.is_file() {
             fs::copy(&path, to.join(name))?;
         } else {
@@ -320,17 +331,19 @@ mod tests {
     /// `runs`, and writes a `build/` that has the Wasm and the value of a variable wasm-bindgen reads in it.
     struct Site(PathBuf);
 
-    const WORKER_BUILD: &str = r#"use std::fs;
+    const WORKER_BUILD: &str = r#"use std::{env, fs};
 fn main() {
     let runs = fs::read_to_string("runs").unwrap_or_default();
     fs::write("runs", runs + "x").unwrap();
-    fs::create_dir_all("build/snippets/a").unwrap();
-    let value = std::env::var("WASM_BINDGEN_MULTI_VALUE").unwrap_or_default();
-    fs::write("build/index.js", value + VERSION).unwrap();
+    let args: Vec<String> = env::args().collect();
+    let out = args.iter().position(|a| a == "--out-dir").map_or("build", |at| &args[at + 1]);
+    fs::create_dir_all(format!("{out}/snippets/a")).unwrap();
+    let value = env::var("WASM_BINDGEN_MULTI_VALUE").unwrap_or_default();
+    fs::write(format!("{out}/index.js"), value + VERSION).unwrap();
     for file in ["site.wasm", "Cargo.toml"] { let _ = fs::rename(format!("saved/{file}"), file); }
     if fs::metadata("stops").is_ok() { std::process::exit(1); }
-    fs::write("build/snippets/a/inline.js", "a").unwrap();
-    fs::copy("site.wasm", "build/index_bg.wasm").unwrap();
+    fs::write(format!("{out}/snippets/a/inline.js"), "a").unwrap();
+    fs::copy("site.wasm", format!("{out}/index_bg.wasm")).unwrap();
 }
 "#;
 
@@ -505,6 +518,16 @@ fn main() {
         assert!(site.started());
         fs::remove_dir_all(site.0.join("build/.tmp")).unwrap();
 
+        // And again after it, from the kept files of the build before
+        site.write("site.wasm", "one");
+        assert!(site.started());
+        site.write("site.wasm", "stopped");
+        site.write("stops", "");
+        assert_eq!(site.build_with("--release", &[]), (true, false));
+        fs::remove_file(site.0.join("stops")).unwrap();
+        site.write("site.wasm", "one");
+        assert!(!site.started());
+
         // A file saved while worker-build runs: what it wrote is not what this build began with
         fs::create_dir_all(site.0.join("saved")).unwrap();
         for file in ["site.wasm", "Cargo.toml"] {
@@ -527,5 +550,32 @@ fn main() {
         assert_eq!(site.build_with("--release", &[]), (false, false));
         fs::remove_file(site.0.join("broken")).unwrap();
         assert!(site.started() && !site.started());
+    }
+
+    #[test]
+    fn files_of_others_in_build_stay_as_they_are() {
+        let site = Site::new("others");
+        let read = |file: &str| fs::read_to_string(site.0.join(file)).unwrap();
+        // Made just before the build, so its time says nothing about who wrote it
+        fs::create_dir_all(site.0.join("build/user-files")).unwrap();
+        site.write("build/user-files/note", "first");
+        site.write("build/note", "first");
+        assert!(site.started());
+        assert!(!site
+            .0
+            .join(".hermet/worker-build/release/build/note")
+            .exists());
+        site.write("build/user-files/note", "second");
+        site.write("build/user-files/another", "new");
+        site.write("build/note", "second");
+        // Once with the kept files, and once with worker-build
+        for (wasm, started) in [("one", false), ("two", true)] {
+            site.write("site.wasm", wasm);
+            assert_eq!(site.started(), started);
+            assert_eq!(read("build/index_bg.wasm"), wasm);
+            assert_eq!(read("build/user-files/note"), "second");
+            assert_eq!(read("build/user-files/another"), "new");
+            assert_eq!(read("build/note"), "second");
+        }
     }
 }

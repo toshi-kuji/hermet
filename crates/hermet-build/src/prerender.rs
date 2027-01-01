@@ -920,13 +920,21 @@ fn build_worker(
             }
         }
     }
-    let started = std::time::SystemTime::now();
     let named = argv(&build);
+    if let Some((inputs, compiled, messages)) = made {
+        if let Some(folder) = kept_build::fresh(root, &build) {
+            // Before the others: worker-build gives Cargo what follows the options it knows
+            let mut apart = like(root, &build, build.get_program());
+            apart.arg("--out-dir").arg(folder).args(build.get_args());
+            ready(&mut apart);
+            let status = apart.status().map_err(|e| cannot(&named, e))?;
+            if !status.success() || inputs.take(root, &build, &compiled, &messages) {
+                return Ok((named, status));
+            }
+        }
+    }
     ready(&mut build);
     let status = build.status().map_err(|e| cannot(&named, e))?;
-    if let Some((inputs, compiled, messages)) = made.filter(|_| status.success()) {
-        inputs.keep(root, &build, &compiled, &messages, started);
-    }
     Ok((named, status))
 }
 
@@ -969,6 +977,19 @@ const WORKER_TARGET: &str = "wasm32-unknown-unknown";
 /// worker-build sets it for its Cargo, and the macro of wasm-bindgen reads it.
 const WORKER_BUILD_CARGO_ENV: (&str, &str) = ("WASM_BINDGEN_USE_JS_SYS", "1");
 
+/// `program`, without arguments, in the environment of `worker_build`.
+fn like(root: &Path, worker_build: &Command, program: &std::ffi::OsStr) -> Command {
+    let mut c = child(program);
+    c.current_dir(root);
+    for (k, v) in worker_build.get_envs() {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    c
+}
+
 /// [`cargo_before`] for `worker_build`, in the same environment. `None` also when the Rust of the site does not have the
 /// Worker's target: worker-build adds it before it compiles.
 fn cargo_of(root: &Path, worker_build: &Command) -> Option<Command> {
@@ -977,18 +998,7 @@ fn cargo_of(root: &Path, worker_build: &Command) -> Option<Command> {
         .map(|a| a.to_str().map(String::from))
         .collect::<Option<_>>()?;
     let argv = cargo_before(&build)?;
-    let like_it = |program: &str| {
-        let mut c = child(program);
-        c.current_dir(root);
-        for (k, v) in worker_build.get_envs() {
-            match v {
-                Some(v) => c.env(k, v),
-                None => c.env_remove(k),
-            };
-        }
-        c
-    };
-    let found = like_it("rustc")
+    let found = like(root, worker_build, "rustc".as_ref())
         .args(["--print", "target-libdir", "--target", WORKER_TARGET])
         .output()
         .ok()?;
@@ -996,7 +1006,7 @@ fn cargo_of(root: &Path, worker_build: &Command) -> Option<Command> {
     if !found.status.success() || !Path::new(libdir.trim()).is_dir() {
         return None;
     }
-    let mut cargo = like_it(&argv[0]);
+    let mut cargo = like(root, worker_build, argv[0].as_ref());
     cargo.args(&argv[1..]);
     cargo.env(WORKER_BUILD_CARGO_ENV.0, WORKER_BUILD_CARGO_ENV.1);
     Some(cargo)

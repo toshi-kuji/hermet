@@ -80,11 +80,13 @@ fn starts(at: &Path, command: &str) -> (String, String) {
     fs::write(site.join("src/lib.rs"), "").unwrap();
     fs::copy(repo.join("Cargo.lock"), site.join("Cargo.lock")).unwrap();
     let recorder = bin.join("cargo");
-    // The first build succeeds, so worker-build is started; its own stops there. Anything else is for the real one
+    fs::write(at.join("site.wasm"), "").unwrap();
+    // The first build succeeds and says what it compiled, so worker-build is started with a folder of its own to write
+    // into; its own build stops there. Anything else is for the real one
     fs::write(
         &recorder,
         format!(
-            "#!/bin/sh\n[ \"$1\" = build ] || exec '{}' \"$@\"\nto='{at}/first'\ncode=0\n[ -e \"$to\" ] && to='{at}/second' && code=1\n{{ printf '%s\\n' \"$@\"; pwd -P; env | sed 's/=.*//' | sort; env | grep -E '^(CARGO|RUST|WASM)' | sort; }} > \"$to\"\nexit $code\n",
+            "#!/bin/sh\n[ \"$1\" = build ] || exec '{}' \"$@\"\nto='{at}/first'\ncode=0\n[ -e \"$to\" ] && to='{at}/second' && code=1\nprintf '%s\\n' '{{\"reason\":\"compiler-artifact\",\"manifest_path\":\"{at}/site/Cargo.toml\",\"filenames\":[\"{at}/site.wasm\"]}}'\n{{ printf '%s\\n' \"$@\"; pwd -P; env | sed 's/=.*//' | sort; env | grep -E '^(CARGO|RUST|WASM)' | sort; }} > \"$to\"\nexit $code\n",
             env!("CARGO"),
             at = at.display()
         ),
@@ -100,6 +102,16 @@ fn starts(at: &Path, command: &str) -> (String, String) {
     build.env("PATH", std::env::join_paths(folders).unwrap());
     let status = run_worker_build(&site, build, None, "", &Options { progress: &|_| {} }).unwrap();
     assert!(!status.success(), "the second cargo build fails");
+    let apart = if command.contains("--dev") {
+        "dev"
+    } else {
+        "release"
+    };
+    let apart = site.join(format!(".hermet/worker-build/{apart}.new/build"));
+    assert!(
+        apart.is_dir(),
+        "{command}: worker-build writes into a folder of its own"
+    );
     let read = |name: &str| {
         fs::read_to_string(at.join(name)).unwrap_or_else(|e| panic!("{command}: {name}: {e}"))
     };
