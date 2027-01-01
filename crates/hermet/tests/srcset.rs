@@ -104,10 +104,17 @@ fn a_url_that_could_be_two_candidates_is_refused() {
     }
 }
 
-/// The only candidate of a list, in a field that holds the `SrcsetUrl` behind a reference: these compiled before `Srcset`
-/// could be the whole value too.
+/// The only candidate of a list, in a field that holds the `SrcsetUrl` behind something that dereferences to it, a type of
+/// the site too: these compiled before `Srcset` could be the whole value.
 #[test]
 fn the_value_may_be_behind_a_reference() {
+    struct Own(SrcsetUrl);
+    impl std::ops::Deref for Own {
+        type Target = SrcsetUrl;
+        fn deref(&self) -> &SrcsetUrl {
+            &self.0
+        }
+    }
     struct Behind {
         by_ref: &'static SrcsetUrl,
         by_ref_ref: &'static &'static SrcsetUrl,
@@ -115,6 +122,9 @@ fn the_value_may_be_behind_a_reference() {
         rc: std::rc::Rc<SrcsetUrl>,
         arc: std::sync::Arc<SrcsetUrl>,
         cow: std::borrow::Cow<'static, SrcsetUrl>,
+        by_mut: &'static mut SrcsetUrl,
+        pinned: std::pin::Pin<Box<SrcsetUrl>>,
+        own: Own,
         list: &'static Srcset,
     }
     hermet::template!(Behind, "testdata/SrcsetBehind.html");
@@ -134,10 +144,13 @@ fn the_value_may_be_behind_a_reference() {
         rc: url().into(),
         arc: url().into(),
         cow: std::borrow::Cow::Owned(url()),
+        by_mut: Box::leak(Box::new(url())),
+        pinned: Box::pin(url()),
+        own: Own(url()),
         list: Box::leak(Box::new(PHOTOS.srcset("a.jpg").unwrap())),
     }
     .to_html();
-    assert_eq!(html.matches(r#"srcset="/a.png""#).count(), 6, "{html}");
+    assert_eq!(html.matches(r#"srcset="/a.png""#).count(), 9, "{html}");
     assert!(
         html.contains(r#"srcset="/photos/400/a.jpg 400w""#),
         "{html}"

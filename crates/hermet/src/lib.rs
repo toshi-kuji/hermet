@@ -93,7 +93,8 @@ pub use upload::{IncomingFile, SentFile, Upload};
 pub use value::{
     escape_attr, escape_text, placeholder_content, shared_placeholder_name, AttrValue, Closed,
     DocumentTemplate, EmbeddableTemplate, ExternalUrl, Islands, LocalUrl, Markup, PageMarkup,
-    PlaceholderContent, Srcset, SrcsetUrl, SrcsetValue, Template, TextValue, TrustedHtml, Url,
+    PlaceholderContent, Srcset, SrcsetField, SrcsetUrl, SrcsetValue, Template, TextValue,
+    TrustedHtml, Url,
 };
 pub use webhook::{
     constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT,

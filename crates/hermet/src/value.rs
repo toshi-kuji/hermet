@@ -675,7 +675,9 @@ impl Srcset {
 ///
 /// ```compile_fail,E0277
 /// let mut out = String::new();
-/// hermet::SrcsetValue::write_srcset(&hermet::Url::local("/a.png").unwrap(), &mut out);
+/// use hermet::SrcsetField as _;
+/// let url = hermet::Url::local("/a.png").unwrap();
+/// hermet::SrcsetValue::write_srcset(url.__hermet_srcset(), &mut out);
 /// ```
 ///
 /// ```compile_fail,E0277
@@ -698,31 +700,21 @@ pub trait SrcsetValue: sealed::Sealed {
 impl sealed::Sealed for SrcsetUrl {}
 impl sealed::Sealed for Srcset {}
 
-impl<T: SrcsetValue + ?Sized> SrcsetValue for &T {
-    fn write_srcset(&self, out: &mut String) {
-        (**self).write_srcset(out);
+/// The value itself. The code `hermet::template!` generates calls it as a method, so a field may hold the value behind
+/// anything that dereferences to it (`&`, `Box`, a type of the site), as a field of type `Url` may. Types that cannot fill
+/// `srcset` have it too: what the compiler then says is the message of [`SrcsetValue`], not that a method is missing.
+#[doc(hidden)]
+pub trait SrcsetField {
+    fn __hermet_srcset(&self) -> &Self {
+        self
     }
 }
-
-// A field that holds the value behind one of these is written too, as a `Url` field is
-macro_rules! srcset_behind {
-    ($($t:ty),*) => {$(
-        impl<T: SrcsetValue> sealed::Sealed for $t {}
-        impl<T: SrcsetValue> SrcsetValue for $t {
-            fn write_srcset(&self, out: &mut String) {
-                (**self).write_srcset(out);
-            }
-        }
-    )*};
-}
-srcset_behind!(Box<T>, std::rc::Rc<T>, std::sync::Arc<T>);
-
-impl<T: SrcsetValue + Clone> sealed::Sealed for std::borrow::Cow<'_, T> {}
-impl<T: SrcsetValue + Clone> SrcsetValue for std::borrow::Cow<'_, T> {
-    fn write_srcset(&self, out: &mut String) {
-        (**self).write_srcset(out);
-    }
-}
+impl SrcsetField for SrcsetUrl {}
+impl SrcsetField for Srcset {}
+impl SrcsetField for Url {}
+impl SrcsetField for str {}
+impl SrcsetField for String {}
+impl<T> SrcsetField for Option<T> {}
 
 impl SrcsetValue for SrcsetUrl {
     fn write_srcset(&self, out: &mut String) {

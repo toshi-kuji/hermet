@@ -701,7 +701,7 @@ fn expand_file(
             Part::Attr(f) => format!("::hermet::AttrValue::write_attr(&self.{f}, out);"),
             Part::Url(f) => format!("::hermet::Url::write_attr_url(&self.{f}, out);"),
             Part::SrcsetUrl(f) => format!("::hermet::SrcsetUrl::write_srcset_url(&self.{f}, out);"),
-            Part::Srcset(f) => format!("::hermet::SrcsetValue::write_srcset(&self.{f}, out);"),
+            Part::Srcset(f) => format!("{{ use ::hermet::SrcsetField as _; ::hermet::SrcsetValue::write_srcset(self.{f}.__hermet_srcset(), out); }}"),
             Part::Head => "out.push_str(::hermet::head());".to_string(),
             Part::BasePath => "out.push_str(::hermet::__base_path());".to_string(),
             // The language of the page being rendered: what the Shared Renderer set for it (a site with languages)
