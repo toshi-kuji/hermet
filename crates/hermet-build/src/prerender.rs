@@ -2905,12 +2905,25 @@ mod tests {
         site
     }
 
-    /// Counts the calls: how many commands it was given to, and how many have ended.
+    /// The commands it was given to, and how many of the two builds have ended.
     #[derive(Default)]
-    struct Counted(Mutex<(usize, usize)>);
+    struct Counted(Mutex<(Vec<String>, usize)>);
+    impl Counted {
+        /// Both builds were given the limit: the render program's Cargo, and worker-build. The Cargo before worker-build
+        /// is left out, because it is started only where the Worker's target is installed.
+        fn of_both(&self) -> bool {
+            let (given, ended) = &*self.0.lock().unwrap();
+            let count = |text: &str| given.iter().filter(|c| c.contains(text)).count();
+            (count("cargo run"), count("worker-build"), *ended) == (1, 1, 2)
+        }
+    }
     impl SharedJobs for Counted {
         fn give_to(&self, command: &mut Command) {
-            self.0.lock().unwrap().0 += 1;
+            let words: Vec<_> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|a| a.to_string_lossy())
+                .collect();
+            self.0.lock().unwrap().0.push(words.join(" "));
             command.env("HERMET_TEST_SHARED", "1");
         }
         fn one_ended(&self) {
@@ -2932,8 +2945,7 @@ mod tests {
         let site = site_with_render_program("beside", main);
         let jobs = Counted::default();
         generate_sharing_jobs(&site, &opts, Some(&bin), &resolved_dev(), &jobs).unwrap();
-        // The render program's, and Cargo's and worker-build's for the Worker
-        assert_eq!(*jobs.0.lock().unwrap(), (3, 2));
+        assert!(jobs.of_both());
         let read = |file: &str| fs::read_to_string(site.join(file)).unwrap();
         assert_eq!(
             (read("given"), read("rendered")),
@@ -2949,7 +2961,7 @@ mod tests {
         write(&site.join("Cargo.toml"), &format!("{toml}{build}\n"));
         let jobs = Counted::default();
         generate_sharing_jobs(&site, &opts, None, &resolved_dev(), &jobs).unwrap();
-        assert_eq!(*jobs.0.lock().unwrap(), (0, 0));
+        assert_eq!(*jobs.0.lock().unwrap(), (vec![], 0));
     }
 
     /// Whichever of the two fails, also after the other has ended, the run fails at that step and the previous pages are
@@ -2982,7 +2994,7 @@ mod tests {
             assert_eq!(failures[0].step, step, "{i}: {failures:?}");
             assert_eq!(site_state(&site), before, "{i}");
             assert!(!site.join(".hermet/previous").exists(), "{i}");
-            assert_eq!(*jobs.0.lock().unwrap(), (3, 2), "{i}");
+            assert!(jobs.of_both(), "{i}");
         }
     }
 
@@ -3007,30 +3019,34 @@ mod tests {
         assert!(cargo_of(&d, &build).is_some());
     }
 
-    /// An error in the site's code is Cargo's to find: worker-build, which would leave its lock, is not started.
+    /// An error in the site's code is Cargo's to find: worker-build, which would leave its lock, is not started. Stand-ins
+    /// for all three programs, so the Worker's target need not be installed.
     #[test]
     #[cfg(unix)]
     fn worker_build_is_not_started_for_a_site_that_does_not_compile() {
         let opts = Options { progress: &|_| {} };
-        let bin = tmp("not-started-bin").join("worker-build");
-        write(
-            &bin,
-            "#!/bin/sh\ntouch started\nmkdir -p build; echo > build/index.js\n",
-        );
-        fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let site = site_with_render_program("not-started", "");
-        let main = Some("build/index.js");
-        for (code, compiles) in [("does not compile", false), ("", true)] {
-            write(&site.join("src/lib.rs"), code);
+        let bin = tmp("not-started-bin");
+        for (program, body) in [
+            ("rustc", format!("echo {}", bin.display())),
+            ("cargo", "test ! -e broken".to_string()),
+            ("worker-build", "touch started".to_string()),
+        ] {
+            write(&bin.join(program), &format!("#!/bin/sh\n{body}\n"));
+            let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            fs::set_permissions(bin.join(program), executable).unwrap();
+        }
+        let site = previous_site("not-started", "[]");
+        for compiles in [true, false] {
             let _ = fs::remove_file(site.join("started"));
-            let generated = generate_development(&site, &opts, Some(&bin), &resolved_dev());
-            assert_eq!(generated.is_ok(), compiles, "{generated:?}");
-            assert_eq!(site.join("started").exists(), compiles);
-
-            let _ = fs::remove_file(site.join("started"));
-            let mut build = Command::new(&bin);
-            build.arg("--release").current_dir(&site);
-            let status = run_worker_build(&site, build, main, "", &opts).unwrap();
+            if !compiles {
+                write(&site.join("broken"), "");
+            }
+            let mut build = Command::new(bin.join("worker-build"));
+            build
+                .arg("--release")
+                .current_dir(&site)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+            let status = run_worker_build(&site, build, None, "", &opts).unwrap();
             assert_eq!(status.success(), compiles);
             assert_eq!(site.join("started").exists(), compiles);
         }

@@ -1,7 +1,10 @@
 //! Hermet runs Cargo before worker-build, so that worker-build finds the site compiled (`cargo_before` in
 //! `src/prerender.rs`, Issue #686). This starts a build with a `cargo` that only writes down how it was started, and
-//! compares the one Hermet starts with the one worker-build starts: arguments, folder and environment.
+//! compares the one Hermet starts with the one worker-build starts: arguments, folder and environment (the names of all
+//! variables, and the values of the ones Cargo, rustc and wasm-bindgen read).
 //! If they differ, Cargo compiles the site twice. When `WORKER_BUILD_REV` changes and this fails, change `cargo_before`.
+//!
+//! The builds run in an environment made for the test, so that nothing of the machine's is written or printed.
 //!
 //! Needs worker-build, so it runs only when HERMET_GENERATE_TEST=1.
 #![cfg(unix)]
@@ -14,6 +17,28 @@ use hermet_build::prerender::{run_worker_build, Options};
 fn cargo_is_started_as_worker_build_starts_it() {
     if !std::env::var("HERMET_GENERATE_TEST").is_ok_and(|v| v == "1") {
         eprintln!("runs only when HERMET_GENERATE_TEST=1 (needs worker-build)");
+        return;
+    }
+    const CHILD: &str = "HERMET_TEST_WORKER_BUILD_CARGO";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "cargo_is_started_as_worker_build_starts_it"]);
+        child.args(["--nocapture", "--test-threads=1"]).env_clear();
+        // Where the tools are, and nothing else
+        for name in [
+            "PATH",
+            "HOME",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "TMPDIR",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                child.env(name, value);
+            }
+        }
+        child.env(CHILD, "1").env("HERMET_GENERATE_TEST", "1");
+        assert!(child.status().unwrap().success());
         return;
     }
     let base =
@@ -57,7 +82,7 @@ fn starts(at: &Path, command: &str) -> (String, String) {
     fs::write(
         &recorder,
         format!(
-            "#!/bin/sh\n[ \"$1\" = build ] || exec '{}' \"$@\"\nto='{at}/first'\ncode=0\n[ -e \"$to\" ] && to='{at}/second' && code=1\n{{ printf '%s\\n' \"$@\"; pwd -P; env | grep -v '^_=' | sort; }} > \"$to\"\nexit $code\n",
+            "#!/bin/sh\n[ \"$1\" = build ] || exec '{}' \"$@\"\nto='{at}/first'\ncode=0\n[ -e \"$to\" ] && to='{at}/second' && code=1\n{{ printf '%s\\n' \"$@\"; pwd -P; env | sed 's/=.*//' | sort; env | grep -E '^(CARGO|RUST|WASM)' | sort; }} > \"$to\"\nexit $code\n",
             env!("CARGO"),
             at = at.display()
         ),
