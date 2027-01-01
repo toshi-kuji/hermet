@@ -2838,7 +2838,7 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         for line in codes::secret(
             &reply.codes(),
             &format!("the Worker {name}"),
-            "deploy",
+            codes::ROOM_ON_WORKER,
             &again,
         ) {
             println!("  {line}");
@@ -2954,7 +2954,7 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
             for line in codes::secret(
                 &reply.codes(),
                 &format!("the Worker {name}"),
-                "deploy",
+                codes::ROOM_ON_WORKER,
                 &format!("hermet session-key add{}", words.flag),
             ) {
                 println!("  {line}");

@@ -79,10 +79,13 @@ pub(crate) fn upload(codes: &[i64], sent: &Upload) -> Vec<String> {
     lines
 }
 
+/// How to make room for a secret on the Worker of a mode.
+pub(crate) const ROOM_ON_WORKER: &str = "Delete a secret the site no longer uses (in the Cloudflare dashboard), or take out a variable in cloudflare.rs and deploy";
+
 /// The explanations for the codes of a refused write of a secret (`hermet secret put`, `hermet session-key add`), one
-/// line each. `of` is what has the secrets (`the Worker <name>`), `send` how a change of `cloudflare.rs` gets there, and
-/// `again` the command to run again.
-pub(crate) fn secret(codes: &[i64], of: &str, send: &str, again: &str) -> Vec<String> {
+/// line each. `of` is what has the secrets (`the Worker <name>`), `room` how to have fewer variables
+/// and secrets there, and `again` the command to run again.
+pub(crate) fn secret(codes: &[i64], of: &str, room: &str, again: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for code in unique(codes) {
         let line = match code {
@@ -90,7 +93,7 @@ pub(crate) fn secret(codes: &[i64], of: &str, send: &str, again: &str) -> Vec<St
             // Not KV, D1 or R2: what reads those is not what reads a Worker's secrets, so a credential put there can
             // be read by people and tools that have access to the data
             VALUE_TOO_LARGE => "the value is larger than Cloudflare takes for a secret (5 KB). Make it smaller; a credential that cannot be made smaller belongs in a secret manager suited to it, not in a store for the site's data".to_string(),
-            TOO_MANY_VALUES => format!("{of} has as many variables and secrets as Cloudflare takes (64 on Workers Free, 128 on Workers Paid, the two counted together), so it takes no new one. Delete a secret the site no longer uses (in the Cloudflare dashboard), or take out a variable in cloudflare.rs and {send}, then run {again} again"),
+            TOO_MANY_VALUES => format!("{of} has as many variables and secrets as Cloudflare takes (64 on Workers Free, 128 on Workers Paid, the two counted together), so it takes no new one. {room}, then run {again} again"),
             _ => continue,
         };
         lines.push(format!("code {code}: {line}"));
@@ -198,18 +201,20 @@ mod tests {
             upload(&[TOO_MANY_VALUES], &none)[0].contains("This upload sent 0 text variables, and")
         );
         assert!(
-            secret(&[BUSY], "the Worker w", "deploy", "hermet secret put")
+            secret(&[BUSY], "the Worker w", ROOM_ON_WORKER, "hermet secret put")
                 .iter()
                 .any(|l| l.ends_with("Run hermet secret put again once that has finished"))
         );
         assert!(
-            secret(&[VALUE_TOO_LARGE], "the Worker w", "deploy", "x")[0]
+            secret(&[VALUE_TOO_LARGE], "the Worker w", ROOM_ON_WORKER, "x")[0]
                 .starts_with("code 10054: the value is larger")
-                && secret(&[VALUE_TOO_LARGE], "the Worker w", "deploy", "x")[0]
+                && secret(&[VALUE_TOO_LARGE], "the Worker w", ROOM_ON_WORKER, "x")[0]
                     .contains("secret manager")
         );
-        assert!(secret(&[TOO_MANY_VALUES], "the Worker w", "deploy", "x")[0]
-            .contains("the Worker w has as many variables and secrets"));
+        assert!(
+            secret(&[TOO_MANY_VALUES], "the Worker w", ROOM_ON_WORKER, "x")[0]
+                .contains("the Worker w has as many variables and secrets")
+        );
     }
 
     #[test]

@@ -702,6 +702,12 @@ fn made(worker: &str) -> String {
     )
 }
 
+/// The command that makes or updates this Preview.
+fn preview_command(name: &str, dir: &Path) -> String {
+    let name = format!(" --name {}", d1::shell_word(&display_text(name)));
+    format!("hermet preview{}", d1::target_options(&name, None, dir))
+}
+
 /// The command that sets a secret for one Preview (`name`), or for those made from now on.
 fn put_command(key: &str, name: Option<&str>, dir: &Path) -> String {
     let name = name
@@ -779,10 +785,7 @@ pub(crate) fn put_secret(
                     d1::target_options("", None, dir)
                 );
                 // Not the command without a name: it would give the secret to every Preview made later
-                println!(
-                    "  to make it: hermet preview{}",
-                    d1::target_options(&format!(" --name {}", d1::shell_word(&shown)), None, dir)
-                );
+                println!("  to make it: {}", preview_command(name, dir));
                 return Ok(ExitCode::from(1));
             };
             match preview.deployed {
@@ -790,12 +793,8 @@ pub(crate) fn put_secret(
                 Deployed::Never => {
                     println!("Failed: {of} has no deployment yet, and a secret is set on one. {NOTHING_SET}");
                     println!(
-                        "  deploy it, then run secret put again: hermet preview{}",
-                        d1::target_options(
-                            &format!(" --name {}", d1::shell_word(&shown)),
-                            None,
-                            dir
-                        )
+                        "  deploy it, then run secret put again: {}",
+                        preview_command(name, dir)
                     );
                     return Ok(ExitCode::from(1));
                 }
@@ -845,7 +844,12 @@ pub(crate) fn put_secret(
     if !reply.ok() {
         println!("Failed: setting the secret ({})", reply.describe_codes());
         println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
-        for line in codes::secret(&reply.codes(), &of, "run hermet preview", &again) {
+        // `hermet preview` changes that Preview, and nothing of the Previews Base
+        let room = match name {
+            Some(name) => format!("Take out a variable in {} and run {}, or delete a secret this Preview no longer uses", hermet_build::CONFIG_RS, preview_command(name, dir)),
+            None => "Delete a variable or secret that new Previews no longer need from the Previews Base (in the Cloudflare dashboard, in the Worker's settings)".to_string(),
+        };
+        for line in codes::secret(&reply.codes(), &of, &room, &again) {
             println!("  {line}");
         }
         return Ok(ExitCode::from(1));

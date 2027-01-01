@@ -736,19 +736,36 @@ fn a_secret_of_previews_is_set_where_it_is_said() {
 
     // 5. A refusal: the codes, and the same command again with its options
     account.lock().unwrap().refuse = true;
-    for (args, of, again) in [
-        (&named[..], "the Preview fix/Login", " --name fix/Login"),
-        (&named[..2], "the Previews Base", ""),
+    let on_preview = format!(
+        "Take out a variable in cloudflare.rs and run hermet preview --name fix/Login{here}, or"
+    );
+    // `hermet preview` changes nothing of the Previews Base, so it is not what makes room there
+    let on_base = "from the Previews Base (in the Cloudflare dashboard";
+    for (args, of, room, other, again) in [
+        (
+            &named[..],
+            "the Preview fix/Login",
+            &on_preview[..],
+            on_base,
+            " --name fix/Login",
+        ),
+        (
+            &named[..2],
+            "the Previews Base",
+            on_base,
+            "hermet preview",
+            "",
+        ),
     ] {
         let (ok, out, _) = put(args);
-        assert!(
-            !ok && out.contains(&format!(
-                "code 10055: {of} of the Worker hermet-login has as many"
-            )) && out.contains(&format!(
-                "then run hermet secret put TOKEN --preview{again}{here} again"
-            )),
-            "{out}"
-        );
+        for said in [
+            &format!("code 10055: {of} of the Worker hermet-login has as many"),
+            room,
+            &format!("then run hermet secret put TOKEN --preview{again}{here} again"),
+        ] {
+            assert!(!ok && out.contains(said), "{said}: {out}");
+        }
+        assert!(!out.contains(other), "{out}");
     }
     let _ = fs::remove_dir_all(&dir);
 }
