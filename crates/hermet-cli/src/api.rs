@@ -32,6 +32,11 @@ pub(crate) enum Body<'a> {
         metadata: &'a str,
         modules: &'a [(String, &'a [u8], &'static str)],
     },
+    /// As `Form`, with each module as a file of the one part `files` (how the API of Worker Previews takes them)
+    Files {
+        metadata: &'a str,
+        modules: &'a [(String, &'a [u8], &'static str)],
+    },
     /// A batch of public files (multipart): per part (hash, content as base64, type). The part name and file name are the hash
     Assets(&'a [(String, String, String)]),
     /// Raw bytes and their type
@@ -509,12 +514,13 @@ fn send(
             .ok_or_else(|| format!("malformed header: {h}"))?;
         request = request.header(name.trim(), value.trim());
     }
+    let named = matches!(body, Body::Form { .. });
     request = match body {
         Body::None => request,
         Body::Json(json) => request
             .header("Content-Type", "application/json")
             .body(json.to_string()),
-        Body::Form { metadata, modules } => {
+        Body::Form { metadata, modules } | Body::Files { metadata, modules } => {
             let part = |p: multipart::Part, mime: &str| {
                 p.mime_str(mime)
                     .map_err(|e| format!("invalid content type ({mime}): {e}"))
@@ -529,7 +535,11 @@ fn send(
             // The contents are the caller's, read once (the bytes that were checked are the bytes sent); nothing is read here
             for (name, bytes, mime) in modules {
                 form = form.part(
-                    name.clone(),
+                    if named {
+                        name.clone()
+                    } else {
+                        "files".to_string()
+                    },
                     part(
                         multipart::Part::bytes(bytes.to_vec()).file_name(name.clone()),
                         mime,

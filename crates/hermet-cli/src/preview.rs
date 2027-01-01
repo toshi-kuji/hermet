@@ -1,0 +1,1122 @@
+//! `hermet preview`: builds the site and puts it at an address of its own on Cloudflare (a Worker Preview), without a
+//! change to what production serves (Issue #87).
+//!
+//! - **Nothing here changes production.** The writes are the public files (which wait for the deployment that names them),
+//!   the Preview and its deployment. A Worker that does not exist is made without a version, with the addresses a first
+//!   `hermet deploy` would give it. The addresses of a Worker that exists are read and never set.
+//! - **Everything is read and compared before the first write**: whether the Worker has an address for Previews, what
+//!   production connects to now ([`production::shared`]), and what the Preview has from before.
+//! - The Preview's configuration is made from `default` (`hermet_config::evaluate_preview`), and the build is that of
+//!   `default`. No build record is written, and the one in place is removed first, so `hermet deploy --no-build` cannot
+//!   send this build to production.
+//! - Cloudflare adds `X-Robots-Tag: noindex` on `workers.dev` and not on a custom domain, so it is added here to
+//!   everything: to the public files by a rule of `_headers`, and to the Worker's responses by a module that stands before
+//!   the built one ([`MAIN`]). Both are made when they are sent. Production's build has nothing of it.
+//!
+//! What the API does was tried on 2027-01-01: a deployment keeps the bindings of the one before (the first one has those
+//! of the Worker's Previews Base) where it does not send them. Secrets stay by that. Any other binding that
+//! `cloudflare.rs` does not name is removed, as it could be production's storage.
+
+use std::{path::Path, process::ExitCode};
+
+use hermet_build::{
+    credentials,
+    diag::json_string,
+    target::{Addresses, Resolved},
+    PUBLIC_DIR,
+};
+use hermet_syntax::display_text;
+
+use crate::{
+    access,
+    api::{Api, Authentication, Body, Reply},
+    assets, codes,
+    deploy::{self, Checked, Options},
+    json::Json,
+    production, record, workerd, Args,
+};
+
+/// The main module of a Preview's upload: the built Worker, with `X-Robots-Tag: noindex` on its responses. A response with
+/// a WebSocket is passed on as it is.
+const MAIN: (&str, &str) = ("hermet-preview.js", include_str!("preview.js"));
+
+/// How every failure after the build ends.
+const UNCHANGED: &str = "Production was not changed";
+
+pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
+    match args.first().map(String::as_str) {
+        Some("list") => list(&args[1..]),
+        Some("delete") => delete(&args[1..]),
+        _ => create(args),
+    }
+}
+
+/// `--name`, and the options of every command that calls the API. There is no mode: Previews are made from `default`.
+fn options<'a>(
+    args: &'a [String],
+    rest: &'a mut Vec<String>,
+    command: &str,
+) -> Result<(Option<&'a str>, Options<'a>), String> {
+    let mut name = None;
+    let mut args = Args::new(args);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--name" => name = Some(args.value(arg)?),
+            "--mode" | "--env" => {
+                return Err(format!(
+                "{command}: {arg} is not an option here (Previews are made from the mode default)"
+            ))
+            }
+            other => rest.push(other.to_string()),
+        }
+    }
+    if name.is_some_and(|name| name.trim().is_empty()) {
+        return Err(format!("{command}: --name is empty"));
+    }
+    let options = deploy::options(rest, command, true)?;
+    if let Some(extra) = options.rest.first() {
+        return Err(format!("{command}: unexpected argument: {extra}"));
+    }
+    Ok((name, options))
+}
+
+/// The branch the site folder is on. A CI checks out a commit without a branch for a pull request, and says the branch in
+/// its environment (GitHub Actions, Workers Builds).
+fn branch(dir: &Path) -> Option<String> {
+    let current = credentials::command("git")
+        .args(["branch", "--show-current"])
+        .current_dir(dir)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    current
+        .into_iter()
+        .chain(
+            ["GITHUB_HEAD_REF", "WORKERS_CI_BRANCH"].map(|n| std::env::var(n).unwrap_or_default()),
+        )
+        .map(|name| name.trim().to_string())
+        .find(|name| !name.is_empty())
+}
+
+/// The Worker as the API has it (`GET /workers/workers/<name>`).
+struct Worker {
+    /// Its preview URLs are on, which Previews on `workers.dev` need
+    workers_dev: bool,
+    /// Production was deployed at least once
+    deployed: bool,
+    /// The bindings of its Previews Base: a new Preview starts with them
+    base: Vec<(String, Json)>,
+}
+
+/// `None`: the account has no Worker of this name.
+fn worker(api: &Api, name: &str) -> Result<Option<Worker>, String> {
+    let reply = api.call("GET", &format!("/workers/workers/{name}"), &[], Body::None)?;
+    if reply.codes().contains(&access::NO_SUCH_WORKER) {
+        return Ok(None);
+    }
+    let result = ok(&reply)?;
+    let Some(Json::Bool(workers_dev)) = result
+        .get("subdomain")
+        .and_then(|s| s.get("previews_enabled"))
+    else {
+        return Err(unexpected("the Worker's preview URLs"));
+    };
+    Ok(Some(Worker {
+        workers_dev: *workers_dev,
+        deployed: result.get("deployed_on").and_then(Json::str).is_some(),
+        base: result
+            .get("previews_base_config")
+            .map(bindings)
+            .unwrap_or_default(),
+    }))
+}
+
+/// Whether the Worker has a custom domain that is for Previews too.
+fn has_preview_domain(api: &Api, name: &str) -> Result<bool, String> {
+    let path = format!("/workers/domains?service={name}");
+    let reply = api.call("GET", &path, &[], Body::None)?;
+    Ok(ok(&reply)?
+        .list()
+        .iter()
+        .any(|domain| domain.get("previews_enabled") == Some(&Json::Bool(true))))
+}
+
+/// `env` of the Previews Base or of a deployment, by name.
+fn bindings(of: &Json) -> Vec<(String, Json)> {
+    match of.get("env") {
+        Some(Json::Obj(env)) => env.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn is_secret(binding: &Json) -> bool {
+    let kind = binding.get("type").and_then(Json::str);
+    kind.is_some_and(|kind| kind.starts_with("secret"))
+}
+
+/// One Preview of the Worker, as the list has it.
+struct Preview {
+    id: String,
+    name: String,
+    urls: Vec<String>,
+    deployed_on: Option<String>,
+}
+
+impl Preview {
+    fn of(json: &Json) -> Option<Preview> {
+        let text = |key| json.get(key).and_then(Json::str).map(str::to_string);
+        Some(Preview {
+            // It goes into an address
+            id: text("id").filter(|id| {
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })?,
+            name: text("name")?,
+            urls: urls(json),
+            deployed_on: text("deployed_on"),
+        })
+    }
+}
+
+fn urls(of: &Json) -> Vec<String> {
+    of.get("urls")
+        .map(Json::list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|url| url.str().map(str::to_string))
+        .collect()
+}
+
+/// The Worker's Previews. A Preview is looked for in this list by its whole name: the API also takes the text of an
+/// address in the place of a name, and `feature-a` can be the address of a Preview named `feature/A`.
+fn previews(api: &Api, worker: &str) -> Result<Vec<Preview>, String> {
+    const PER_PAGE: usize = 100;
+    let mut all = Vec::new();
+    for page in 1.. {
+        let path = format!("/workers/workers/{worker}/previews?page={page}&per_page={PER_PAGE}");
+        let reply = api.call("GET", &path, &[], Body::None)?;
+        if reply.codes().contains(&access::NO_SUCH_WORKER) {
+            break;
+        }
+        let items = ok(&reply)?.list();
+        for item in items {
+            all.push(Preview::of(item).ok_or_else(|| unexpected("a Preview"))?);
+        }
+        if items.len() < PER_PAGE {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+fn ok(reply: &Reply) -> Result<&Json, String> {
+    if !reply.ok() {
+        return Err(access::described(reply, access::WORKERS_EDIT));
+    }
+    reply
+        .result()
+        .ok_or_else(|| unexpected("the Worker's Previews"))
+}
+
+fn unexpected(what: &str) -> String {
+    format!("Cloudflare's answer about {what} was not in the expected form")
+}
+
+fn failed(step: &str, why: &str, end: &str) -> Result<ExitCode, String> {
+    println!("Failed: {step} ({why}). {end}");
+    Ok(ExitCode::from(1))
+}
+
+/// What is known of the Worker and the Preview before anything is written.
+struct Plan {
+    worker: Option<Worker>,
+    preview: Option<Preview>,
+    /// The bindings the next deployment starts with
+    before: Vec<(String, Json)>,
+    /// The names of production's secrets, without its session keys. `None`: they could not be read
+    production_secrets: Option<Vec<String>>,
+}
+
+/// Reads and compares. `Err` is the step that stopped, why, and lines that say what to do.
+fn plan(
+    api: &Api,
+    me: &Resolved,
+    production: &Resolved,
+    worker_name: &str,
+    preview_name: &str,
+) -> Result<Plan, (&'static str, String, Vec<String>)> {
+    let stop = |step| move |why: String| (step, why, Vec::new());
+    let found = worker(api, worker_name).map_err(stop("the Worker"))?;
+    let open = match &found {
+        Some(worker) if worker.workers_dev => true,
+        Some(_) => has_preview_domain(api, worker_name).map_err(stop("the Worker's domains"))?,
+        None => production.addresses(None).preview_urls,
+    };
+    if !open {
+        let config = hermet_build::CONFIG_RS;
+        let deployed = found.as_ref().is_some_and(|worker| worker.deployed);
+        let mut lines = vec![format!(
+            "a domain of their own: .preview_domain(\"preview.example.com\") on the Worker in {config}, then hermet deploy{}",
+            if deployed { "" } else { " (Cloudflare takes the domain once production has been deployed)" }
+        )];
+        lines.push(format!(
+            "on workers.dev: .preview_urls(true){}. It also opens the preview URLs of production's own versions, which run with production's storage",
+            if found.is_some() { ", then hermet deploy" } else { "" }
+        ));
+        return Err((
+            "no address for Previews",
+            format!("the Worker {worker_name} has no domain for Previews, and its preview URLs on workers.dev are off"),
+            lines,
+        ));
+    }
+    let shared = production::shared(api, worker_name, &me.sent_bindings())
+        .map_err(|why| ("comparison with production", format!("what the Worker {worker_name} connects to now could not be read, so whether a Preview would share it is not known: {why}"), Vec::new()))?;
+    if !shared.is_empty() {
+        return Err((
+            "comparison with production",
+            "a Preview would read and write what production uses. Give Previews storage of their own".to_string(),
+            shared,
+        ));
+    }
+    let Some(worker) = found else {
+        return Ok(Plan {
+            worker: None,
+            preview: None,
+            before: Vec::new(),
+            production_secrets: Some(Vec::new()),
+        });
+    };
+    let preview = previews(api, worker_name)
+        .map_err(stop("the Worker's Previews"))?
+        .into_iter()
+        .find(|preview| preview.name == preview_name);
+    let before = match &preview {
+        Some(Preview {
+            id,
+            deployed_on: Some(_),
+            ..
+        }) => {
+            let path = format!("/workers/workers/{worker_name}/previews/{id}/deployments/latest");
+            let reply = api
+                .call("GET", &path, &[], Body::None)
+                .map_err(stop("the Preview's last deployment"))?;
+            let latest = ok(&reply).map_err(stop("the Preview's last deployment"))?;
+            // Without it, whether the Preview has its session key and what to remove is not known
+            if !matches!(latest.get("env"), Some(Json::Obj(_))) {
+                return Err(stop("the Preview's last deployment")(unexpected(
+                    "its bindings",
+                )));
+            }
+            bindings(latest)
+        }
+        _ => worker.base.clone(),
+    };
+    let production_secrets = if worker.deployed {
+        api.call(
+            "GET",
+            &format!("/workers/scripts/{worker_name}/secrets"),
+            &[],
+            Body::None,
+        )
+        .ok()
+        .filter(Reply::ok)
+        .and_then(|r| r.result().and_then(deploy::secret_names))
+    } else {
+        Some(Vec::new())
+    };
+    Ok(Plan {
+        worker: Some(worker),
+        preview,
+        before,
+        production_secrets: production_secrets.map(|names| {
+            names
+                .into_iter()
+                .filter(|name| hermet_syntax::session_key_number(name).is_none())
+                .collect()
+        }),
+    })
+}
+
+fn create(args: &[String]) -> Result<ExitCode, String> {
+    const NOTHING_WRITTEN: &str = "Nothing was written to Cloudflare";
+    let mut rest = Vec::new();
+    let (name, options) = options(args, &mut rest, "preview")?;
+    let dir = options.dir;
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => branch(&dir).ok_or("preview: the Git branch, which a Preview is named after, is not known here. Name it: hermet preview --name <name>")?,
+    };
+    let shown = display_text(&name);
+    let auth = Authentication::prepare(&dir, options.input)?;
+    let Some(Checked {
+        me,
+        production: Some(production),
+        worker_build,
+        mode,
+        words,
+    }) = deploy::guard_preview(&dir, true, deploy::NO_API)?
+    else {
+        return Ok(ExitCode::from(1));
+    };
+    let worker_name = deploy::worker_name(&me)?;
+    println!("Preview: {shown}, of the Worker {worker_name}");
+
+    let built = deploy::prepare_and_connect(auth, &me, &words, || {
+        // From here on, what is in the site folder is a Preview's build. Without a record, no deploy sends it
+        record::remove(&dir)?;
+        if !deploy::run_build(
+            &dir,
+            &me,
+            worker_build.as_deref(),
+            &mode,
+            false,
+            NOTHING_WRITTEN,
+        )? {
+            return Ok(None);
+        }
+        let Some(built) = deploy::artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
+            return Ok(None);
+        };
+        let workerd = workerd::Checked::default();
+        let answers = deploy::manifest_checked(&dir, &me, &built, &workerd, NOTHING_WRITTEN)?;
+        Ok(answers.map(|(sessions, paths)| (built, sessions, paths)))
+    })?;
+    let Some((api, (built, sessions, paths))) = built else {
+        return Ok(ExitCode::from(1));
+    };
+
+    let plan = match plan(&api, &me, &production, &worker_name, &name) {
+        Ok(plan) => plan,
+        Err((step, why, lines)) => {
+            println!("Failed: {step} ({why}). {NOTHING_WRITTEN}");
+            for line in lines {
+                println!("  - {line}");
+            }
+            return Ok(ExitCode::from(1));
+        }
+    };
+    let session_key = |name: &str| hermet_syntax::session_key_number(name).is_some();
+    // The Previews Base can hold a key, but each Preview has one of its own: made for the first deployment with sessions
+    let updates = plan
+        .preview
+        .as_ref()
+        .is_some_and(|preview| preview.deployed_on.is_some());
+    let has_key = updates && plan.before.iter().any(|(name, _)| session_key(name));
+    let key_name = hermet_syntax::session_key_name(1);
+    let key = match sessions && !has_key {
+        true => Some(deploy::new_session_key()?),
+        false => None,
+    };
+    let secrets: Vec<(&str, &str)> = key
+        .iter()
+        .map(|key| (key_name.as_str(), key.as_str()))
+        .collect();
+    let own = me.sent_bindings();
+    let is_own = |name: &str| own.iter().any(|(own, _)| own == name);
+    let removed: Vec<String> = plan
+        .before
+        .iter()
+        .filter(|(name, binding)| {
+            let other_key = key.is_some() && session_key(name) && *name != key_name;
+            !is_own(name) && (!is_secret(binding) || other_key)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    // An update has to name each secret it keeps: Cloudflare drops the others, unless the Preview was made while the
+    // Worker had a Previews Base. They come from the Preview's last deployment, never from production
+    let kept: Vec<String> = plan
+        .before
+        .iter()
+        .filter(|(name, binding)| {
+            updates && !is_own(name) && is_secret(binding) && !removed.contains(name)
+        })
+        .map(|(name, _)| name.clone())
+        .filter(|name| key.is_none() || *name != key_name)
+        .collect();
+
+    // From here on, things are written
+    if plan.worker.is_none() {
+        let Addresses {
+            workers_dev,
+            preview_urls,
+        } = production.addresses(None);
+        let body = format!(
+            "{{\"name\":{},\"subdomain\":{{\"enabled\":{workers_dev},\"previews_enabled\":{preview_urls}}}}}",
+            json_string(&worker_name)
+        );
+        if let Err(why) = api
+            .call("POST", "/workers/workers", &[], Body::Json(&body))
+            .and_then(|reply| ok(&reply).map(|_| ()))
+        {
+            return failed("the new Worker", &why, NOTHING_WRITTEN);
+        }
+        println!("Worker {worker_name}: made, without a version. Production is first published by hermet deploy");
+    }
+    let mut files: Vec<(String, Vec<u8>, &'static str)> = built
+        .modules
+        .iter()
+        .map(|(name, module)| (name.clone(), module.bytes.clone(), module.mime))
+        .collect();
+    files.push((
+        MAIN.0.to_string(),
+        MAIN.1
+            .replace("MAIN_MODULE", &built.main_module)
+            .into_bytes(),
+        "application/javascript+module",
+    ));
+    let mut every_file = true;
+    let jwt = match &built.public {
+        None => None,
+        Some((entries, headers, redirects)) => {
+            let uploaded = match assets::upload(&api, &worker_name, &dir.join(PUBLIC_DIR), entries)
+            {
+                Ok(uploaded) => uploaded,
+                Err(why) => return failed("public file upload", &why, UNCHANGED),
+            };
+            println!(
+                "Uploaded public files: sent {} ({} were already on Cloudflare)",
+                uploaded.sent,
+                entries.len() - uploaded.sent.min(entries.len())
+            );
+            let (text, all) =
+                hermet_syntax::prerender::noindex_headers(headers.as_deref().unwrap_or_default());
+            every_file = all;
+            files.push(("_headers".to_string(), text.into_bytes(), "text/plain"));
+            if let Some(text) = redirects {
+                files.push((
+                    "_redirects".to_string(),
+                    text.clone().into_bytes(),
+                    "text/plain",
+                ));
+            }
+            Some(uploaded.jwt)
+        }
+    };
+    let base = format!("/workers/workers/{worker_name}/previews");
+    let observability = me.observability_json();
+    let preview = match plan.preview {
+        Some(preview) => {
+            // A setting of the Preview, not of a deployment
+            if let Some(json) = &observability {
+                let body = format!("{{\"observability\":{json}}}");
+                let path = format!("{base}/{}", preview.id);
+                if let Err(why) = api
+                    .call("PATCH", &path, &[], Body::Json(&body))
+                    .and_then(|reply| ok(&reply).map(|_| ()))
+                {
+                    return failed("the Preview's observability", &why, UNCHANGED);
+                }
+            }
+            preview
+        }
+        None => {
+            let observability = observability
+                .map(|json| format!(",\"observability\":{json}"))
+                .unwrap_or_default();
+            let body = format!("{{\"name\":{}{observability}}}", json_string(&name));
+            let made = api
+                .call("POST", &base, &[], Body::Json(&body))
+                .and_then(|reply| {
+                    Preview::of(ok(&reply)?).ok_or_else(|| unexpected("the new Preview"))
+                });
+            match made {
+                Ok(preview) => preview,
+                Err(why) => return failed("the new Preview", &why, UNCHANGED),
+            }
+        }
+    };
+    let modules: Vec<(String, &[u8], &'static str)> = files
+        .iter()
+        .map(|(name, bytes, mime)| (name.clone(), bytes.as_slice(), *mime))
+        .collect();
+    let send = |removed: &[String]| {
+        let metadata = me.preview_metadata(MAIN.0, jwt.as_deref(), &secrets, &kept, removed);
+        api.call(
+            "POST",
+            &format!("{base}/{}/deployments", preview.id),
+            &[],
+            Body::Files {
+                metadata: &metadata,
+                modules: &modules,
+            },
+        )
+    };
+    let deployed = match send(&removed) {
+        // A Preview that was made without a Previews Base refuses to be told what to remove: there, what is not sent is
+        // gone by itself. The API does not say which kind a Preview is
+        Ok(reply) if !removed.is_empty() && reply.codes().contains(&codes::INVALID) => send(&[]),
+        other => other,
+    };
+    let reply = match deployed {
+        Ok(reply) if reply.ok() => reply,
+        other => {
+            let (why, explained) = match &other {
+                Ok(reply) => {
+                    let sent = codes::Upload {
+                        worker: &worker_name,
+                        modules: files
+                            .iter()
+                            .map(|(name, bytes, _)| (name.as_str(), bytes.len()))
+                            .collect(),
+                        vars: me.var_sizes(),
+                        secrets: secrets.len(),
+                    };
+                    (
+                        reply.describe_upload(key.is_some()),
+                        codes::upload(&reply.codes(), &sent),
+                    )
+                }
+                Err(why) => (why.clone(), Vec::new()),
+            };
+            println!("Failed: the Preview's deployment ({why}). {UNCHANGED}");
+            for line in explained {
+                println!("  {line}");
+            }
+            if !updates {
+                println!("  the Preview {shown} exists without a deployment. The same command uses it again");
+            }
+            return Ok(ExitCode::from(1));
+        }
+    };
+    let deployment = reply.result().cloned().unwrap_or(Json::Null);
+    let left: Vec<String> = bindings(&deployment)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| removed.contains(name))
+        .collect();
+
+    println!(
+        "{} the Preview {shown}",
+        if updates { "Updated" } else { "Created" }
+    );
+    if !left.is_empty() {
+        println!(
+            "  Cloudflare kept bindings that {} does not name: {}. To take them off, delete the Preview and make it again",
+            hermet_build::CONFIG_RS,
+            left.join(", ")
+        );
+    }
+    if key.is_some() {
+        println!(
+            "  session key: made for this Preview. Updates keep it, and production's is not used"
+        );
+    }
+    for (what, urls) in [
+        ("the latest deployment", preview.urls),
+        ("this deployment", urls(&deployment)),
+    ] {
+        for url in urls {
+            println!("  {what}: {}", address(&url, &me.base_path));
+        }
+    }
+    let has = |name: &String| {
+        is_own(name)
+            || plan
+                .before
+                .iter()
+                .any(|(before, binding)| before == name && is_secret(binding))
+    };
+    match &plan.production_secrets {
+        None => println!("  secrets: the names of production's could not be read, so whether this Preview lacks one is not known"),
+        Some(names) => {
+            let missing: Vec<&str> = names.iter().filter(|n| !has(n)).map(String::as_str).collect();
+            if !missing.is_empty() {
+                println!("  secrets that production has and this Preview does not: {}", missing.join(", "));
+            }
+        }
+    }
+    if paths.is_some_and(|paths| paths.access) {
+        println!("  cloudflare_access: what has it answers 403 here, unless the same Access application protects this Preview's host");
+    }
+    let idle: Vec<&str> = [
+        (!production.crons()?.is_empty(), "cron triggers"),
+        (!production.queue_consumers().is_empty(), "queue consumers"),
+    ]
+    .into_iter()
+    .filter_map(|(declared, what)| declared.then_some(what))
+    .collect();
+    if !idle.is_empty() {
+        println!("  {} do not run in a Preview", idle.join(" and "));
+    }
+    if !every_file {
+        println!("  noindex: _headers has no room for one more rule, so public files that no rule of it is for do not have X-Robots-Tag: noindex on a custom domain");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Where the site is at an address of Cloudflare's answer: under its base path.
+fn address(url: &str, base_path: &str) -> String {
+    match base_path {
+        "" => url.to_string(),
+        base => format!("{}{base}/", url.trim_end_matches('/')),
+    }
+}
+
+/// A connection to the account, the Worker's name and the site's base path, for a command that builds nothing.
+fn connected(options: Options) -> Result<Option<(Api, String, String)>, String> {
+    let auth = Authentication::prepare(&options.dir, options.input)?;
+    let Some(Checked { me, words, .. }) =
+        deploy::guard(&options.dir, Some("default"), false, false, deploy::NO_API)?
+    else {
+        return Ok(None);
+    };
+    let name = deploy::worker_name(&me)?;
+    Ok(deploy::connect(auth.acquire(me.account_id())?, &me, &words)
+        .map(|api| (api, name, me.base_path.clone())))
+}
+
+fn list(args: &[String]) -> Result<ExitCode, String> {
+    let mut rest = Vec::new();
+    let (name, options) = options(args, &mut rest, "preview list")?;
+    if name.is_some() {
+        return Err("preview list: unknown argument: --name".to_string());
+    }
+    let Some((api, worker, base_path)) = connected(options)? else {
+        return Ok(ExitCode::from(1));
+    };
+    let previews = match previews(&api, &worker) {
+        Ok(previews) => previews,
+        Err(why) => return failed("the list of Previews", &why, "Nothing was changed"),
+    };
+    println!("Previews of the Worker {worker}: {}", previews.len());
+    for preview in previews {
+        println!(
+            "  {} ({})",
+            display_text(&preview.name),
+            match &preview.deployed_on {
+                Some(at) => format!("deployed {at}"),
+                None => "no deployment".to_string(),
+            }
+        );
+        for url in preview.urls {
+            println!("    {}", address(&url, &base_path));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn delete(args: &[String]) -> Result<ExitCode, String> {
+    let mut rest = Vec::new();
+    let (name, options) = options(args, &mut rest, "preview delete")?;
+    // Not taken from the branch: what is deleted is said
+    let name = name
+        .ok_or("preview delete: --name <name> is missing (hermet preview list shows the names)")?;
+    let shown = display_text(name);
+    let Some((api, worker, _)) = connected(options)? else {
+        return Ok(ExitCode::from(1));
+    };
+    const NOTHING: &str = "Nothing was deleted";
+    let found = match previews(&api, &worker) {
+        Ok(previews) => previews.into_iter().find(|preview| preview.name == name),
+        Err(why) => return failed("the list of Previews", &why, NOTHING),
+    };
+    let Some(preview) = found else {
+        println!("Failed: the Worker {worker} has no Preview named {shown}. {NOTHING}");
+        println!("  the names: hermet preview list");
+        return Ok(ExitCode::from(1));
+    };
+    let path = format!("/workers/workers/{worker}/previews/{}", preview.id);
+    let reply = api.call("DELETE", &path, &[], Body::None)?;
+    if !reply.ok() {
+        let why = access::described(&reply, access::WORKERS_EDIT);
+        return failed("deleting the Preview", &why, NOTHING);
+    }
+    println!("Deleted the Preview {shown} of the Worker {worker}. The databases, buckets and other storage it was given in cloudflare.rs are still there");
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::deploy::tests::MockServer;
+
+    /// A configuration of the mode default: what follows the compatibility date in Wrangler's settings.
+    fn config(settings: &str) -> Resolved {
+        let text = format!(
+            r#"{{"mode":"default","wrangler":{{"name":"shop","main":"build/index.js","compatibility_date":"2026-11-13"{settings}}}}}"#
+        );
+        Resolved::from_config_json(&text, true).unwrap()
+    }
+
+    fn good(result: &str) -> (u16, String) {
+        (
+            200,
+            format!("{{\"success\":true,\"errors\":[],\"result\":{result}}}"),
+        )
+    }
+
+    fn bad(code: u32) -> (u16, String) {
+        (
+            404,
+            format!("{{\"success\":false,\"errors\":[{{\"code\":{code},\"message\":\"x\"}}],\"result\":null}}"),
+        )
+    }
+
+    type Answers<'a> = &'a [(&'a str, (u16, String))];
+
+    /// Runs [`plan`] for the Preview `fix/A`. `answers`: by the address after the account, for its first match. Anything else
+    /// is an error, and so is a request that is not a read. Also returns what was asked.
+    #[allow(clippy::type_complexity)]
+    fn planned(
+        me: &Resolved,
+        production: &Resolved,
+        answers: Answers,
+    ) -> (
+        Result<Plan, (&'static str, String, Vec<String>)>,
+        Vec<String>,
+    ) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let answers: Vec<(String, (u16, String))> = answers
+            .iter()
+            .map(|(path, answer)| (path.to_string(), answer.clone()))
+            .collect();
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET", "nothing is written before the comparison");
+            let path = path.trim_start_matches("/accounts/acc").to_string();
+            log.lock().unwrap().push(path.clone());
+            answers
+                .iter()
+                .find(|(of, _)| *of == path)
+                .map(|(_, answer)| answer.clone())
+                .unwrap_or_else(|| bad(7003))
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let result = plan(&api, me, production, "shop", "fix/A");
+        let asked = asked.lock().unwrap().clone();
+        (result, asked)
+    }
+
+    const WORKER: &str = "/workers/workers/shop";
+    const DOMAINS: &str = "/workers/domains?service=shop";
+    const PREVIEWS: &str = "/workers/workers/shop/previews?page=1&per_page=100";
+    const DEPLOYMENTS: &str = "/workers/scripts/shop/deployments";
+    const V1: &str = "/workers/scripts/shop/versions/a1";
+    const V2: &str = "/workers/scripts/shop/versions/b2";
+    const SECRETS: &str = "/workers/scripts/shop/secrets";
+    const QUEUES: &str = "/queues?page=1&per_page=100";
+
+    fn on(previews_enabled: bool) -> (u16, String) {
+        good(&format!(
+            r#"{{"subdomain":{{"enabled":false,"previews_enabled":{previews_enabled}}},"deployed_on":"2027-01-01T00:00:00Z","previews_base_config":null}}"#
+        ))
+    }
+
+    /// The address: where there is none, what to write, and nothing else is read.
+    #[test]
+    fn a_preview_needs_an_address() {
+        let site = config("");
+        let domain = |previews: bool| {
+            good(&format!(
+                r#"[{{"hostname":"example.com","enabled":true,"previews_enabled":{previews}}}]"#
+            ))
+        };
+        for answers in [
+            &[(WORKER, on(false)), (DOMAINS, domain(false))][..],
+            &[(WORKER, on(false)), (DOMAINS, good("[]"))],
+        ] {
+            let (result, asked) = planned(&site, &site, answers);
+            let (step, _, lines) = result.err().unwrap();
+            assert_eq!(step, "no address for Previews");
+            assert!(
+                lines[0].contains(".preview_domain(") && lines[1].contains(".preview_urls(true)")
+            );
+            assert_eq!(asked, [WORKER, DOMAINS]);
+        }
+        let secrets = (SECRETS, good("[]"));
+        for (answers, addresses) in [
+            (
+                &[
+                    (WORKER, on(false)),
+                    (DOMAINS, domain(true)),
+                    (PREVIEWS, good("[]")),
+                    secrets.clone(),
+                ][..],
+                &[WORKER, DOMAINS, PREVIEWS, SECRETS][..],
+            ),
+            (
+                &[(WORKER, on(true)), (PREVIEWS, good("[]")), secrets],
+                &[WORKER, PREVIEWS, SECRETS],
+            ),
+        ] {
+            let (result, asked) = planned(&site, &site, answers);
+            assert!(result.is_ok());
+            // A site without storage: nothing about storage is asked
+            assert_eq!(asked, addresses);
+        }
+        // What is not known is not "no address"
+        for answers in [
+            &[(WORKER, bad(10000))][..],
+            &[(WORKER, good("{}"))],
+            &[(WORKER, on(false)), (DOMAINS, bad(10000))],
+        ] {
+            let (result, _) = planned(&site, &site, answers);
+            let (step, ..) = result.err().unwrap();
+            assert!(step.starts_with("the Worker"), "{step}");
+        }
+
+        // Before the first deploy: what a deploy would give the Worker decides
+        let none = [(WORKER, bad(10007))];
+        assert!(planned(&site, &site, &none).0.unwrap().worker.is_none());
+        let domains = config(r#","routes":[{"pattern":"example.com","custom_domain":true}]"#);
+        let (_, _, lines) = planned(&site, &domains, &none).0.err().unwrap();
+        assert!(lines[0].contains("once production has been deployed"));
+    }
+
+    /// Each kind of storage against what production has: in any deployed version, under any name.
+    #[test]
+    fn nothing_is_shared_with_production() {
+        const D1: &str = "aaaaaaaa-2222-3333-4444-555555555555";
+        const KV: &str = "abcdef0123456789abcdef0123456789";
+        let deployments = good(
+            r#"{"deployments":[{"versions":[{"version_id":"a1"},{"version_id":"b2"}]},{"versions":[{"version_id":"c3"}]}]}"#,
+        );
+        let version = |bindings: &str| {
+            good(&format!(
+                r#"{{"resources":{{"bindings":[{{"type":"ai","name":"AI"}}{bindings}]}}}}"#
+            ))
+        };
+        let site = config("");
+        let d1 = format!(r#","d1_databases":[{{"binding":"MY","database_id":"{D1}"}}]"#);
+        let kv = format!(r#","kv_namespaces":[{{"binding":"MY","id":"{KV}"}}]"#);
+        let r2 = r#","r2_buckets":[{"binding":"MY","bucket_name":"files"}]"#;
+        let eu = r#","r2_buckets":[{"binding":"MY","bucket_name":"files","jurisdiction":"eu"}]"#;
+        let limit =
+            r#","ratelimits":[{"name":"MY","namespace_id":"7","simple":{"limit":1,"period":60}}]"#;
+        let queue = r#","queues":{"producers":[{"binding":"MY","queue":"jobs"}]}"#;
+        let d1_live = format!(
+            r#",{{"type":"d1","name":"OLD","id":"{}"}}"#,
+            D1.to_uppercase()
+        );
+        let kv_live = format!(r#",{{"type":"kv_namespace","name":"OLD","namespace_id":"{KV}"}}"#);
+        let run = |mine: &str, live: &str, queues: &str| {
+            let answers = [
+                (WORKER, on(true)),
+                (DEPLOYMENTS, deployments.clone()),
+                (V1, version("")),
+                (V2, version(live)),
+                (QUEUES, good(queues)),
+                (PREVIEWS, good("[]")),
+                (SECRETS, good("[]")),
+            ];
+            planned(&config(mine), &site, &answers)
+        };
+        let r2_live = r#",{"type":"r2_bucket","name":"OLD","bucket_name":"files"}"#;
+        let eu_live =
+            r#",{"type":"r2_bucket","name":"OLD","bucket_name":"files","jurisdiction":"eu"}"#;
+        for (mine, live) in [
+            (d1.as_str(), d1_live.as_str()),
+            (&kv, &kv_live),
+            (r2, r2_live),
+            (
+                r2,
+                r#",{"type":"r2_bucket","name":"OLD","bucket_name":"files","jurisdiction":"default"}"#,
+            ),
+            (eu, eu_live),
+            (
+                limit,
+                r#",{"type":"ratelimit","name":"OLD","namespace_id":"7","simple":{"limit":9,"period":10}}"#,
+            ),
+            (
+                queue,
+                r#",{"type":"queue","name":"OLD","queue_name":"jobs"}"#,
+            ),
+        ] {
+            let (result, asked) = run(mine, live, "[]");
+            let (step, _, lines) = result.err().unwrap();
+            assert_eq!(step, "comparison with production");
+            assert!(
+                lines.len() == 1
+                    && lines[0].starts_with("MY in Site::preview is the ")
+                    && lines[0].ends_with("the deployed Worker shop binds to OLD"),
+                "{lines:?}"
+            );
+            assert!(!asked.iter().any(|path| path == PREVIEWS));
+            // The queues of the account are read for a queue alone
+            assert_eq!(asked.iter().any(|path| path == QUEUES), mine == queue);
+        }
+        // Another one of the kind, the same text in another kind, and a bucket of another jurisdiction
+        for (mine, live) in [
+            (
+                d1.as_str(),
+                r#",{"type":"d1","name":"MY","id":"bbbbbbbb-2222-3333-4444-555555555555"}"#,
+            ),
+            (
+                limit,
+                r#",{"type":"kv_namespace","name":"MY","namespace_id":"7"}"#,
+            ),
+            (r2, eu_live),
+            (eu, r2_live),
+        ] {
+            assert!(run(mine, live, "[]").0.is_ok(), "{mine} {live}");
+        }
+        // What production receives from, and where its failed messages go. Another Worker's queues are not production's
+        let consumer = |queue: &str, worker: &str, dead: &str| {
+            format!(
+                r#"[{{"queue_id":"q","queue_name":"{queue}","consumers":[{{"consumer_id":"c","type":"worker","script":"{worker}"{dead}}}]}}]"#
+            )
+        };
+        let dead = r#","dead_letter_queue":"jobs""#;
+        for (queues, said) in [
+            (consumer("jobs", "shop", ""), Some("receives from")),
+            (
+                consumer("mail", "shop", dead),
+                Some("the dead letter queue of mail"),
+            ),
+            (consumer("jobs", "other", ""), None),
+            (consumer("mail", "other", dead), None),
+            (consumer("mail", "shop", ""), None),
+        ] {
+            match (run(queue, "", &queues).0, said) {
+                (Ok(_), None) => {}
+                (Err((_, _, lines)), Some(said)) => assert!(lines[0].contains(said), "{lines:?}"),
+                (result, _) => panic!("{queues}: {}", result.is_ok()),
+            }
+        }
+        // Not known is not "no"
+        for (mine, live) in [
+            (d1.as_str(), r#",{"type":"d1","name":"OLD"}"#),
+            (
+                &kv,
+                r#",{"type":"kv_namespace","name":"OLD","namespace_id":""}"#,
+            ),
+            (r2, r#",{"type":"r2_bucket","name":"OLD"}"#),
+            (limit, r#",{"type":"ratelimit","name":"OLD","simple":{}}"#),
+            (queue, r#",{"type":"queue","name":"OLD"}"#),
+        ] {
+            let (_, why, lines) = run(mine, live, "[]").0.err().unwrap();
+            assert!(why.contains("is not known") && lines.is_empty(), "{why}");
+        }
+        for answers in [
+            &[(WORKER, on(true))][..],
+            &[
+                (WORKER, on(true)),
+                (DEPLOYMENTS, deployments.clone()),
+                (V1, version("")),
+            ],
+            &[
+                (WORKER, on(true)),
+                (DEPLOYMENTS, deployments.clone()),
+                (V1, version("")),
+                (V2, version("")),
+            ],
+        ] {
+            let (_, why, _) = planned(&config(queue), &site, answers).0.err().unwrap();
+            assert!(why.contains("is not known"), "{why}");
+        }
+    }
+
+    /// The Preview is found by its whole name, on any page, and its last deployment says what it has.
+    #[test]
+    fn the_preview_of_a_name_is_that_one() {
+        let site = config("");
+        let base = r#"{"subdomain":{"previews_enabled":true},"deployed_on":null,"previews_base_config":{"env":{"OLD":{"type":"kv_namespace"},"TOKEN":{"type":"secret_text"}}}}"#;
+        let one = |id: &str, name: &str, slug: &str, deployed: &str| {
+            format!(
+                r#"{{"id":"{id}","name":"{name}","slug":"{slug}","urls":["https://{slug}-shop.x.workers.dev"],"deployed_on":{deployed}}}"#
+            )
+        };
+        let page = |items: &[String]| good(&format!("[{}]", items.join(",")));
+        let filler: Vec<String> = (0..100)
+            .map(|i| one(&format!("f{i}"), &format!("f{i}"), "f", "null"))
+            .collect();
+        let second = "/workers/workers/shop/previews?page=2&per_page=100";
+        let latest = "/workers/workers/shop/previews/p2/deployments/latest";
+        let deployed = one("p2", "fix/A", "fix-a-x1", "\"2027-01-01T00:00:00Z\"");
+        let names = |plan: &Plan| -> Vec<String> {
+            plan.before.iter().map(|(name, _)| name.clone()).collect()
+        };
+        // `fix-a` is another Preview, whose address looks like this name
+        let other = one("p1", "fix-a", "fix-a", "\"2027-01-01T00:00:00Z\"");
+        let (result, _) = planned(
+            &site,
+            &site,
+            &[(WORKER, good(base)), (PREVIEWS, page(&[other.clone()]))],
+        );
+        let plan = result.ok().unwrap();
+        assert!(plan.preview.is_none());
+        assert_eq!(names(&plan), ["OLD", "TOKEN"]);
+        // Production was never deployed, so it has no secrets
+        assert_eq!(plan.production_secrets, Some(Vec::new()));
+
+        let (result, asked) = planned(
+            &site,
+            &site,
+            &[
+                (WORKER, good(base)),
+                (PREVIEWS, page(&filler)),
+                (second, page(&[other, deployed.clone()])),
+                (
+                    latest,
+                    good(r#"{"env":{"HERMET_SESSION_KEY_1":{"type":"secret_text"}}}"#),
+                ),
+            ],
+        );
+        let plan = result.ok().unwrap();
+        assert_eq!(plan.preview.as_ref().unwrap().id, "p2");
+        assert_eq!(names(&plan), ["HERMET_SESSION_KEY_1"]);
+        assert_eq!(asked, [WORKER, PREVIEWS, second, latest]);
+
+        // Without its bindings a new session key could take the place of the one it has
+        for answer in [bad(10025), good("{}")] {
+            let (result, _) = planned(
+                &site,
+                &site,
+                &[
+                    (WORKER, good(base)),
+                    (PREVIEWS, page(&[deployed.clone()])),
+                    (latest, answer),
+                ],
+            );
+            assert_eq!(result.err().unwrap().0, "the Preview's last deployment");
+        }
+        // Made before, and its deployment failed: it starts with the Previews Base, as a new one
+        let (result, _) = planned(
+            &site,
+            &site,
+            &[
+                (WORKER, good(base)),
+                (PREVIEWS, page(&[one("p2", "fix/A", "fix-a", "null")])),
+            ],
+        );
+        let plan = result.ok().unwrap();
+        assert!(plan.preview.is_some());
+        assert_eq!(names(&plan), ["OLD", "TOKEN"]);
+    }
+
+    /// The secrets production has are names, without its session keys. Not being able to read them stops nothing.
+    #[test]
+    fn production_secrets_are_read_for_their_names() {
+        let site = config("");
+        for (answer, names) in [
+            (
+                good(r#"[{"name":"STRIPE_KEY"},{"name":"HERMET_SESSION_KEY_2"}]"#),
+                Some(vec!["STRIPE_KEY".to_string()]),
+            ),
+            (bad(10000), None),
+        ] {
+            let answers = [
+                (WORKER, on(true)),
+                (PREVIEWS, good("[]")),
+                (SECRETS, answer),
+            ];
+            let plan = planned(&site, &site, &answers).0.ok().unwrap();
+            assert_eq!(plan.production_secrets, names);
+        }
+    }
+
+    #[test]
+    fn an_address_has_the_base_path() {
+        assert_eq!(
+            address("https://a.example.com", ""),
+            "https://a.example.com"
+        );
+        assert_eq!(
+            address("https://a.example.com", "/blog"),
+            "https://a.example.com/blog/"
+        );
+    }
+}

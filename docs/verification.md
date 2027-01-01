@@ -299,6 +299,22 @@ On 2026-12-05, `tests/offline.mjs` of `examples/offline` ran in Chromium (Chrome
 
 Not checked: in Safari itself, anything but the first installation and opening pages offline (a failed installation, a new version, another scope and the removal are checked in Playwright's WebKit only); Safari's Private Browsing; a proxied domain with Web Analytics on (the version header, and the installation); whether any Cloudflare feature changes a file other than HTML on its way out, which would keep a version from being installed; a render package of its own in a browser (the build's part is covered by `service_worker::tests` in hermet-build).
 
+## Worker Previews (`hermet preview`)
+
+**On Cloudflare** (2027-01-01; throwaway Workers on `workers.dev`, and one domain for Previews; Chromium). The sites were the blog template of `hermet new`, and the knowledge-base sample with an R2 bucket, a queue, a Durable Object and another Rate Limiting namespace added.
+
+- **A static site**: on a new branch of a site that was deployed, `hermet preview` without options or settings made the Preview, named after the branch. It asked Cloudflare nothing about storage.
+- **Production**: its deployments, versions, bindings, settings, secrets' names, schedules, domains and `workers.dev` settings, and the status, headers and contents of its pages, were the same before and after a Preview was made, used, updated and deleted.
+- **Storage**: what was written through a Preview to D1, KV, R2, a queue and a Durable Object was not in production's, and the other way round. Two Previews had Durable Object storage of their own. With the limit of a Preview used up (5 of 80 calls passed), production's calls passed. An article changed in the Previews' database was shown by the Preview and not by production, so the cache of pages is not shared either.
+- **Sessions**: a login went on after an update. The cookie of a Preview was not accepted by production or by another Preview that used the same KV namespace, and production's was accepted by no Preview.
+- **Pages**: CSS in the page and as a file, an image, a Client Island that calls an API, and the login form, at the root of the host and under `/blog`. No error in the console.
+- **`noindex` and canonical URLs**: on `workers.dev` and on the domain for Previews, `X-Robots-Tag: noindex` was on rendered pages, generated pages, an API's answer, a 404, CSS, JavaScript and an image, and the canonical URLs and the sitemap named production's address. The domain answered some minutes after the deploy that added it, once its certificate was there.
+- **Before the first deploy** of a Worker with a Durable Object: the Preview was made, and the deploy after it made production.
+
+What Cloudflare's answers showed about an update: a secret that is not sent is gone, unless the Preview was made while the Worker had a Previews Base. `{"type":"inherit"}` keeps it, and refuses a name that only production has. `null`, which takes a binding off, is refused for a Preview made without a Previews Base.
+
+Not checked: Firefox and Safari; the email a Preview sends; Workers AI and Images in a Preview; `cloudflare_access` with an application that covers a Preview's host.
+
 ## When things took their current form
 
 The list of "since when" items left out of the README.

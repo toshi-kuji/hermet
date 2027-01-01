@@ -3,25 +3,192 @@
 //! `cloudflare.rs` alone does not say it: a branch can have changed production's own part of the file. So the versions that
 //! are deployed are read, all of them when a gradual deployment splits the traffic.
 
+use hermet_syntax::display_text;
+
 use crate::{
     access,
     api::{Api, Body, Reply},
-    d1,
+    d1, deploy,
     json::Json,
 };
 
-/// A D1 database that a deployed version has: the name of its binding, and its ID.
+/// A kind of storage that two Workers can share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    D1,
+    Kv,
+    R2,
+    Queue,
+    RateLimit,
+}
+
+impl Kind {
+    /// The kind of a binding, by the `type` Cloudflare gives it.
+    fn of(binding: &str) -> Option<Kind> {
+        match binding {
+            "d1" => Some(Kind::D1),
+            "kv_namespace" => Some(Kind::Kv),
+            "r2_bucket" => Some(Kind::R2),
+            "queue" => Some(Kind::Queue),
+            "ratelimit" => Some(Kind::RateLimit),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Kind::D1 => "the D1 database",
+            Kind::Kv => "the KV namespace",
+            Kind::R2 => "the R2 bucket",
+            Kind::Queue => "the queue",
+            Kind::RateLimit => "the Rate Limiting namespace",
+        }
+    }
+}
+
+/// What a binding connects to: the kind, the name of the binding, and what tells two of the kind apart (an ID, or the name
+/// of a bucket or a queue).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Database {
+pub(crate) struct Connection {
+    pub(crate) kind: Kind,
     pub(crate) binding: String,
     pub(crate) id: String,
 }
 
-/// The D1 databases of every version that serves production now. An empty list when the Worker does not exist or was never deployed,
-/// as Cloudflare says it. `Err`, and why, when any of it could not be read: it is not taken for "none".
-pub(crate) fn databases(api: &Api, name: &str) -> Result<Vec<Database>, String> {
-    let mut found: Vec<Database> = Vec::new();
-    for version in versions(api, name)? {
+impl Connection {
+    /// `field`: the fields of the binding as Cloudflare names them. `None` when what tells it apart is not there or not in
+    /// the expected form: compared with one that is, it would differ and say nothing.
+    fn of<'a>(
+        kind: Kind,
+        binding: &str,
+        field: impl Fn(&str) -> Option<&'a str>,
+    ) -> Option<Connection> {
+        let id = match kind {
+            Kind::D1 => field("id")
+                .or(field("database_id"))
+                .filter(|id| d1::d1_id_ok(id))?
+                .to_ascii_lowercase(),
+            Kind::Kv => field("namespace_id")
+                .filter(|id| crate::api::account_id_ok(id))?
+                .to_ascii_lowercase(),
+            // Buckets of one name in two jurisdictions are two buckets
+            Kind::R2 => {
+                let name = field("bucket_name")?;
+                match field("jurisdiction") {
+                    None | Some("default") => name.to_string(),
+                    Some(jurisdiction) => format!("{name} ({jurisdiction})"),
+                }
+            }
+            Kind::Queue => field("queue_name")?.to_string(),
+            Kind::RateLimit => field("namespace_id")?.to_string(),
+        };
+        (!id.is_empty()).then(|| Connection {
+            kind,
+            binding: binding.to_string(),
+            id,
+        })
+    }
+}
+
+/// Which of `mine` (what the Previews connect to: the bindings of their upload) production uses, in words. What is read
+/// depends on the kinds in `mine`; without one that can be shared, no API is called. `Err`, and why, when it could not
+/// be read.
+pub(crate) fn shared(
+    api: &Api,
+    name: &str,
+    mine: &[(String, Json)],
+) -> Result<Vec<String>, String> {
+    let mut previews = Vec::new();
+    for (binding, fields) in mine {
+        let text = |key: &str| fields.get(key).and_then(Json::str);
+        let Some(kind) = text("type").and_then(Kind::of) else {
+            continue;
+        };
+        previews.push(Connection::of(kind, binding, text).ok_or_else(|| {
+            format!(
+                "what {binding} in Site::preview connects to is not in the form it is compared in"
+            )
+        })?);
+    }
+    if previews.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kinds: Vec<Kind> = previews.iter().map(|c| c.kind).collect();
+    let versions = versions(api, name)?;
+    if versions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let production = connections_of(api, name, &versions, &kinds)?;
+    let queues = if kinds.contains(&Kind::Queue) {
+        deploy::list_queues(api)?
+    } else {
+        Vec::new()
+    };
+    let mut found = Vec::new();
+    for c in &previews {
+        let about = format!(
+            "{} in Site::preview is {} {}",
+            c.binding,
+            c.kind.words(),
+            display_text(&c.id)
+        );
+        if let Some(other) = production
+            .iter()
+            .find(|other| other.kind == c.kind && other.id == c.id)
+        {
+            found.push(format!(
+                "{about}, which the deployed Worker {name} binds to {}",
+                display_text(&other.binding)
+            ));
+            continue;
+        }
+        if c.kind != Kind::Queue {
+            continue;
+        }
+        // A message to one of these would be handled by production, or wait among the ones it could not handle
+        let of_production = |queue: &deploy::QueueAt, test: &dyn Fn(Option<&str>) -> bool| {
+            queue.2.iter().any(|(_, worker, dead_letters)| {
+                worker.as_deref() == Some(name) && test(dead_letters.as_deref())
+            })
+        };
+        if queues
+            .iter()
+            .any(|queue| queue.0 == c.id && of_production(queue, &|_| true))
+        {
+            found.push(format!(
+                "{about}, which the deployed Worker {name} receives from"
+            ));
+        } else if let Some(queue) = queues
+            .iter()
+            .find(|queue| of_production(queue, &|dead| dead == Some(c.id.as_str())))
+        {
+            found.push(format!(
+                "{about}, which is the dead letter queue of {} for the deployed Worker {name}",
+                display_text(&queue.0)
+            ));
+        }
+    }
+    Ok(found)
+}
+
+/// What every version that serves production now connects to, of these kinds. An empty list when the Worker does not exist or was
+/// never deployed, as Cloudflare says it. `Err`, and why, when any of it could not be read: it is not taken for "none".
+pub(crate) fn connections(
+    api: &Api,
+    name: &str,
+    kinds: &[Kind],
+) -> Result<Vec<Connection>, String> {
+    connections_of(api, name, &versions(api, name)?, kinds)
+}
+
+fn connections_of(
+    api: &Api,
+    name: &str,
+    versions: &[String],
+    kinds: &[Kind],
+) -> Result<Vec<Connection>, String> {
+    let mut found: Vec<Connection> = Vec::new();
+    for version in versions {
         let reply = read(api, &format!("/workers/scripts/{name}/versions/{version}"))?;
         let bindings = reply
             .and_then(|r| {
@@ -33,28 +200,16 @@ pub(crate) fn databases(api: &Api, name: &str) -> Result<Vec<Database>, String> 
             })
             .ok_or_else(|| unexpected(&format!("the bindings of the version {version}")))?;
         for binding in &bindings {
-            let text = |key| binding.get(key).and_then(Json::str);
+            let text = |key: &str| binding.get(key).and_then(Json::str);
             let kind = text("type").ok_or_else(|| unexpected(&format!("the version {version}")))?;
-            if kind != "d1" {
+            let Some(kind) = Kind::of(kind).filter(|kind| kinds.contains(kind)) else {
                 continue;
-            }
-            let (Some(name), Some(id)) = (text("name"), text("id").or(text("database_id"))) else {
-                return Err(unexpected(&format!(
-                    "a D1 database of the version {version}"
-                )));
             };
-            // Compared with an ID in this form. Anything else would differ from it, and say nothing
-            if !d1::d1_id_ok(id) {
-                return Err(unexpected(&format!(
-                    "the ID of a D1 database of the version {version}"
-                )));
-            }
-            let database = Database {
-                binding: name.to_string(),
-                id: id.to_string(),
-            };
-            if !found.contains(&database) {
-                found.push(database);
+            let connection = text("name")
+                .and_then(|name| Connection::of(kind, name, text))
+                .ok_or_else(|| unexpected(&format!("{} of the version {version}", kind.words())))?;
+            if !found.contains(&connection) {
+                found.push(connection);
             }
         }
     }

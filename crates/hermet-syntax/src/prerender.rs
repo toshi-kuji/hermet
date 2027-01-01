@@ -1903,6 +1903,35 @@ pub fn format_rule(url: &str, headers: &[(String, String)]) -> String {
     s
 }
 
+/// `_headers` (its text, empty for none) with `X-Robots-Tag: noindex` for every public file, for a Worker Preview, and
+/// whether every file has it. It goes into a rule for `/*` before the other rules, so that it stands first when a header
+/// of the site's own is joined to it. Of two rules for one URL the later one is used, so a site's own `/*` gets the line
+/// in place of a rule beside it. Without room for one more rule, each rule gets the line, and a file that no rule is for
+/// has none.
+pub fn noindex_headers(text: &str) -> (String, bool) {
+    const NOINDEX: &str = "  X-Robots-Tag: noindex";
+    let blocks: Vec<HeaderBlock> = header_blocks(text)
+        .into_iter()
+        .filter(|b| b.key.is_some())
+        .collect();
+    let all = blocks.iter().rev().find(|b| b.key.as_deref() == Some("/*"));
+    let after: Vec<usize> = match all {
+        Some(all) => vec![all.lines.start],
+        None if blocks.len() < HEADERS_MAX_RULES => {
+            return (format!("/*\n{NOINDEX}\n\n{text}"), true);
+        }
+        None => blocks.iter().map(|b| b.lines.start).collect(),
+    };
+    let mut lines = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        lines.push(line);
+        if after.contains(&i) {
+            lines.push(NOINDEX);
+        }
+    }
+    (lines.join("\n") + "\n", all.is_some())
+}
+
 /// Overall limits on `_headers` (2,000 characters per line, 100 rules).
 pub fn headers_problems(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -2578,6 +2607,46 @@ fn decode_refs_alloc(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Preview's public files: noindex for all of them, with the site's own rules kept.
+    #[test]
+    fn a_preview_keeps_the_rules_and_adds_noindex() {
+        let set = |text: &str| -> Vec<(String, String)> {
+            header_blocks(text)
+                .iter()
+                .filter(|b| b.key.is_some())
+                .map(|b| {
+                    let robots = b.set.iter().find(|(k, _)| k == "x-robots-tag");
+                    (
+                        b.url.clone(),
+                        robots.map(|(_, v)| v.clone()).unwrap_or_default(),
+                    )
+                })
+                .collect()
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(noindex_headers("").0, "/*\n  X-Robots-Tag: noindex\n\n");
+        let (text, all) = noindex_headers("/a\n  X-Robots-Tag: googlebot: nofollow\n");
+        assert!(all);
+        assert_eq!(
+            set(&text),
+            [pair("/*", "noindex"), pair("/a", "googlebot: nofollow")]
+        );
+        // The last of two rules for one URL is the one that is used
+        let (text, all) = noindex_headers("/*\r\n  A: 1\r\n/a\r\n  B: 2\r\n/*\r\n  C: 3");
+        assert!(all);
+        assert_eq!(
+            set(&text),
+            [pair("/*", ""), pair("/a", ""), pair("/*", "noindex")]
+        );
+        let rules = |n: usize| -> String { (0..n).map(|i| format!("/{i}\n  A: 1\n")).collect() };
+        let (text, all) = noindex_headers(&rules(99));
+        assert!(all && headers_problems(&text).is_empty());
+        assert_eq!(set(&text).len(), 100);
+        let (text, all) = noindex_headers(&rules(100));
+        assert!(!all && headers_problems(&text).is_empty());
+        assert!(set(&text).iter().all(|(_, v)| v == "noindex"));
+    }
 
     /// The SVG rule (2026-11-23): /*.svg matches .svg at any depth and no other kind
     #[test]

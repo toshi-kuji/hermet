@@ -1739,7 +1739,7 @@ fn shell_word(path: &str) -> String {
 /// production's part of `cloudflare.rs` was made when the configuration was evaluated.
 fn not_in_production(api: &Api, checked: &Checked, binding: &str, db: &str) -> Result<(), String> {
     let name = deploy::worker_name(&checked.me)?;
-    let used = production::databases(api, &name).map_err(|why| format!("whether production uses this database is not known, as what the Worker {name} connects to could not be read ({why})"))?;
+    let used = production::connections(api, &name, &[production::Kind::D1]).map_err(|why| format!("whether production uses this database is not known, as what the Worker {name} connects to could not be read ({why})"))?;
     match used.iter().find(|d| d.id.eq_ignore_ascii_case(db)) {
         None => Ok(()),
         Some(production) => Err(format!(
@@ -2070,7 +2070,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     let auth = Authentication::prepare(&dir, input)?;
     let checked = if preview {
-        deploy::guard_preview(&dir, deploy::NO_API)?
+        deploy::guard_preview(&dir, false, deploy::NO_API)?
     } else {
         deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)?
     };
