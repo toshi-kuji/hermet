@@ -104,6 +104,8 @@ pub enum FileKind {
     Png,
     Jpeg,
     Webp,
+    Avif,
+    Gif,
     Pdf,
     Csv,
     Json,
@@ -115,13 +117,15 @@ pub enum FileKind {
     OctetStream,
 }
 
-const FILE_KINDS: [FileKind; 13] = [
+const FILE_KINDS: [FileKind; 15] = [
     FileKind::Mpeg,
     FileKind::Ogg,
     FileKind::Wav,
     FileKind::Png,
     FileKind::Jpeg,
     FileKind::Webp,
+    FileKind::Avif,
+    FileKind::Gif,
     FileKind::Pdf,
     FileKind::Csv,
     FileKind::Json,
@@ -135,7 +139,8 @@ const FILE_KINDS: [FileKind; 13] = [
 /// When the file at a URL is replaced, purge only affects the Shared Renderer cache; what already reached the browser is used for up to this long.
 pub const PUBLIC_FILE_BROWSER_MAX_AGE: u64 = 3600;
 
-/// Derives the browser Cache-Control from the Shared Renderer's Cache-Control (`public, max-age=N`). `no-cache` if N cannot be read.
+/// Derives the browser Cache-Control from the Shared Renderer's Cache-Control (`public, max-age=N`). `no-store` stays
+/// `no-store` (the original an image route sends in place of an image). `no-cache` if N cannot be read.
 ///
 /// `age_secs` is the number of seconds since the Shared Renderer produced the response (time it sat in the cache). The browser gets the shorter of
 /// the **remaining time** of the Shared Renderer cache and 1 hour, so the browser never keeps an old version past the Shared Renderer's expiry
@@ -144,6 +149,12 @@ pub fn public_file_browser_cache(
     shared_renderer_cache_control: Option<&str>,
     age_secs: u64,
 ) -> String {
+    if shared_renderer_cache_control.is_some_and(|cc| {
+        cc.split(',')
+            .any(|d| d.trim().eq_ignore_ascii_case("no-store"))
+    }) {
+        return "no-store".to_string();
+    }
     let n = shared_renderer_cache_control.and_then(|cc| {
         cc.split(',')
             .map(str::trim)
@@ -200,6 +211,8 @@ impl FileKind {
             FileKind::Png => "image/png",
             FileKind::Jpeg => "image/jpeg",
             FileKind::Webp => "image/webp",
+            FileKind::Avif => "image/avif",
+            FileKind::Gif => "image/gif",
             FileKind::Pdf => "application/pdf",
             FileKind::Csv => "text/csv; charset=utf-8",
             FileKind::Json => "application/json",
@@ -223,6 +236,8 @@ impl FileKind {
                 | FileKind::Png
                 | FileKind::Jpeg
                 | FileKind::Webp
+                | FileKind::Avif
+                | FileKind::Gif
         )
     }
 }
@@ -490,6 +505,11 @@ mod tests {
             "public, max-age=300"
         );
         assert_eq!(public_file_browser_cache(Some("no-cache"), 0), "no-cache");
+        assert_eq!(public_file_browser_cache(Some("no-store"), 0), "no-store");
+        assert_eq!(
+            public_file_browser_cache(Some("private, no-store"), 0),
+            "no-store"
+        );
         assert_eq!(public_file_browser_cache(None, 0), "no-cache");
         assert_eq!(
             public_file_browser_cache(Some("public, max-age=0"), 0),

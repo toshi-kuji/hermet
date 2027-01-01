@@ -422,6 +422,18 @@ jobs:
         run: |
           hermet build
           sh ../../scripts/with-hermet-dev.sh 8816 / default node tests/local.mjs 8816
+      # Images at several widths (examples/images), against hermet dev: the URLs, the formats, what is refused, and what an
+      # image that cannot be made answers, at / and at a base path. Nothing is resized, and nothing reaches Cloudflare
+      - name: Images - hermet build, and the image routes in a running Worker (tests/local.mjs)
+        working-directory: examples/images
+        run: |
+          export HERMET_TEST_IMAGES="$(mktemp -d)"
+          hermet build
+          hermet-check-public
+          sh ../../scripts/with-hermet-dev.sh 8817 / default node tests/local.mjs 8817
+          export IMAGES_BASE_PATH=/blog
+          hermet build
+          sh ../../scripts/with-hermet-dev.sh 8817 /blog/ default node tests/local.mjs 8817 /blog
       # A Durable Object that counts (examples/counter): the build (which compares the declared class with what the
       # built Worker exports), and the flow against hermet dev, which runs the class in the same local Worker: a form
       # that adds one, 20 forms at once that are all counted, and the number read by a Server Island (tests/local.mjs);

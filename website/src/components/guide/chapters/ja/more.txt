@@ -43,6 +43,9 @@ APIs for programs outside the browser. Read it when another server, a command li
 A form with a file. Read it when a visitor should send a picture or a document: the file goes to R2 as it arrives, its kind is told by its first bytes, and a form that is refused leaves nothing in the bucket.
 ファイルを送れるフォームです。訪問者に画像や文書を送ってもらうときに読んでください。ファイルは受信しながらR2に保存され、種類は先頭のバイトで判定します。拒否されたフォームのファイルは、バケットに残りません。
 
+Photos at several widths. Read it when your site shows large pictures: photos that visitors send (the originals stay in R2, and are not public) and a picture of the site itself, each made at the declared widths by Cloudflare Images.
+複数の幅の写真です。サイトに大きな画像を表示するときに読んでください。訪問者が送った写真（元画像はR2に置いたままで、公開しません）と、サイト自身の画像を、Cloudflare Imagesが宣言した幅で作ります。
+
 A Durable Object that counts. Read it when your site needs state in one place that many requests reach in order: the class written with workers-rs, its declaration and binding in `cloudflare.rs`, a form's handler that calls it, and a Server Island that shows its number on a cached page.
 数を数えるDurable Objectです。多くのリクエストが順番に使う状態を、1か所に置きたいときに読んでください。workers-rsで書いたクラス、`cloudflare.rs`での宣言とバインディング、それを呼び出すフォームのハンドラー、キャッシュされたページに数を表示するServer Islandがあります。
 

@@ -13,7 +13,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 - [How it works](#how-it-works): the four roles (Gate, Shared Renderer, Server Islands, Client Islands), where your data belongs, where state lives (why most sites need no client-side store)
 - [Design philosophy](#design-philosophy) and the questions we keep in mind
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler), where each part of Hermet runs (Builder, Gate, Shared Renderer, Patcher), why `hermet-patch`
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, forms with a file, sending and receiving email, queues, Workers AI, Durable Objects, WebSocket routes (rooms), webhooks, APIs for programs, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, images at several widths, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, pages, forms and APIs behind Cloudflare Access, languages of a site, forms and APIs, forms with a file, sending and receiving email, queues, Workers AI, Durable Objects, WebSocket routes (rooms), webhooks, APIs for programs, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -333,6 +333,7 @@ Three files of the minimal site differ: `src/components/mod.rs` has the type of 
 | | `bindings.rateLimit({ namespace, simple: { limit, period } })` | `bindings::rate_limit().namespace(…).simple(limit, period)` |
 | | `bindings.queue({ name })` | `bindings::queue().name(…)` |
 | | `bindings.ai()` | `bindings::ai()` |
+| | `bindings.images()` | `bindings::images()` |
 | | `bindings.durableObject({ worker, exportName })` | `bindings::durable_object().export_name(…)` |
 | | `bindings.text("…")`, `bindings.json(…)`, `bindings.assets()` | `bindings::text("…")`, `bindings::json(…)`, `bindings::assets()` |
 | What starts it | `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` | `.triggers([triggers::scheduled("0 * * * *")])` |
@@ -364,16 +365,16 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 Where it differs, and why:
 
-- **Storage, the email binding, the Workers AI binding and a Durable Object binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`, `AI: Ai`, `COUNTER: DurableObject`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
+- **Storage, the email binding, the Workers AI binding, the Images binding and a Durable Object binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`, `AI: Ai`, `IMAGES: Images`, `COUNTER: DurableObject`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
 - **A queue the site receives from has a name of the site's own** (`triggers::queue(NOTIFY)`, with `pub const NOTIFY: Consumer = Consumer::named("NOTIFY");`), where Cloudflare's trigger has the queue's name alone. The manifest registers the handler under that constant, which is the same in every mode while the queue's name may differ per mode. See [Queues](#queues-background-jobs-and-retries).
 - **Two queue settings of Cloudflare's configuration are not in `cloudflare.rs`, because neither does anything for a Hermet site.** `visibilityTimeoutMs` of `triggers.queue` is a setting of a pull consumer, which reads a queue over HTTP from outside Workers; a Hermet site's consumer is its Worker, and Wrangler does not send the setting for a Worker consumer either. `deliveryDelay` of `bindings.queue` has no effect: Wrangler 4.172.1 warns that it is deprecated, and the wait before a first delivery is a setting of the queue itself. See [Queues](#queues-background-jobs-and-retries).
 - **A queue the Worker stops receiving from is named** (`triggers::queue_detached("my-site-jobs")`). `hermet deploy` removes the Worker as a queue's consumer only where `cloudflare.rs` says so: the Worker's name on a consumer does not say who attached it. A queue the Worker receives from that the file names in neither way stops the deploy before anything is sent. See [Queues](#queues-background-jobs-and-retries).
-- **`bindings::ai()` has no `dev: { remote }`.** With Cloudflare's tools, a local call to Workers AI reaches the real model and is billed. `hermet dev` calls no model; the site supplies the answers. See [Workers AI](#workers-ai-calling-a-model).
+- **`bindings::ai()` has no `dev: { remote }`.** With Cloudflare's tools, a local call to Workers AI reaches the real model and is billed. `hermet dev` calls no model; the site supplies the answers. See [Workers AI](#workers-ai-calling-a-model). `bindings::images()` has none either: `hermet dev` resizes nothing and answers with the original. See [Images at several widths](#images-at-several-widths-app-images).
 - **`exports` holds the site's Durable Object classes and nothing else.** Cloudflare's `exports` also has the Worker's entry points; Hermet writes those itself (the Gate and the Shared Renderer, with their cache settings), so the names `default` and `SharedRenderer` are refused there. Cloudflare's `bindings.durableObject({ worker, exportName })` names another Worker. For the Worker's own classes, Cloudflare recommends `ctx.exports`. Hermet binds only the site's own classes, so `bindings::durable_object()` has no `worker` setting. Transfers between Workers are not supported. See [Durable Objects](#durable-objects-state-in-one-place).
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
 - **The build is in the same file** (`Config::build`); Cloudflare does not keep it in `cloudflare.config.ts`: a Vite project sets it in its Vite configuration, and for a project that the Cloudflare CLI (`cf`) builds with Wrangler, `cf` generates a `wrangler.config.ts`. **`Config::web_analytics`**, **`Config::public_origin`** (canonical URLs and `sitemap.xml`), **`Config::service_worker`** ([offline pages](#offline-pages-a-service-worker)), and **`Worker::websockets`** and **`Worker::revocation_record`** ([WebSocket routes](#websocket-routes-rooms)) are Hermet's own.
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage, and it does not create queues. A Durable Object class is the exception: Cloudflare creates it from the declaration, at the deploy.
-- Only the settings above exist. Cloudflare's other bindings and triggers are not in Hermet. Sending and receiving email are: see [Sending email](#sending-email) and [Receiving email](#receiving-email). Rate Limiting is: see [Limiting requests](#limiting-requests). Queues are: see [Queues](#queues-background-jobs-and-retries). Workers AI is: see [Workers AI](#workers-ai-calling-a-model). Durable Objects are: see [Durable Objects](#durable-objects-state-in-one-place).
+- Only the settings above exist. Cloudflare's other bindings and triggers are not in Hermet. Sending and receiving email are: see [Sending email](#sending-email) and [Receiving email](#receiving-email). Rate Limiting is: see [Limiting requests](#limiting-requests). Queues are: see [Queues](#queues-background-jobs-and-retries). Workers AI is: see [Workers AI](#workers-ai-calling-a-model). Resizing images is: see [Images at several widths](#images-at-several-widths-app-images). Durable Objects are: see [Durable Objects](#durable-objects-state-in-one-place).
 
 `bindings` here is the module of `hermet-config` that `cloudflare.rs` gets from `use hermet_config::*;` (`bindings::d1()` and the others). It is not the `bindings` module of the site's own library, which holds the typed constants that `hermet::bindings!()` generates from this file. A `cloudflare.rs` that declares a `bindings` module of its own writes `hermet_config::bindings::d1()`.
 
@@ -433,7 +434,7 @@ There are three ways to develop: without a local Worker (A), with `hermet dev` (
 | Wrangler (and Node.js) on the developer's machine | Not needed | Not needed | Needed |
 | What you can check locally | `hermet check` (`--deploy`, `--full`), `cargo test`, `hermet build` (static generation included), the public-directory check (`hermet check-public`), and the generated HTML (`.hermet/public`) | Everything in A, plus the Worker's responses (routes, redirects, 404s, middleware, Islands, forms), responses with `_headers` and `_redirects` applied, statically generated pages, D1, KV and R2 with local data, and the site's own caching and purging (which pages are cached, that a write purges them) on local stand-ins | Everything in A, plus the Worker's responses, responses with `_headers` applied, Service Workers, R2, and statically generated pages |
 | Where you verify the Worker's behavior | On Cloudflare, after deploying | In `hermet dev`; what Cloudflare itself does (its cache, the purge rate limit, D1, KV and R2 as services) after deploying; see [Local vs. production](#local-vs-production) | In local `wrangler dev` (Workers Cache and purge only after deploying; see [Local vs. production](#local-vs-production)) |
-| Sites it serves | Any | Sites with D1, KV, R2, queues, Workers AI (answers the site supplies), Durable Objects, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`), and an incoming email is handed over by hand (`hermet dev email`) | Any |
+| Sites it serves | Any | Sites with D1, KV, R2, queues, Workers AI (answers the site supplies), images (sent as they are, not resized), Durable Objects, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`), and an incoming email is handed over by hand (`hermet dev email`) | Any |
 
 No CI build needs Wrangler either:
 
@@ -516,16 +517,17 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - **KV**: each binding is a namespace kept the same way (a write is read back at once). `get` (one key or a list of up to 100, by type), `getWithMetadata`, `put` (expiration, TTL, metadata), `delete` and `list` (prefix, limit, cursor) answer as Wrangler's local KV does, with the same limits and refusals (a TTL below 60 seconds, a key over 512 bytes, metadata over 1024 bytes, a value over 25 MiB): `crates/hermet-cli/tests/kv/run.sh` compares 136 answers with the ones that Wrangler gave.
   - **R2**: each binding is a bucket kept the same way (values in rows of 1 MiB). It has `head`, `get` (a range, a `Range` header, `onlyIf`), `put` (HTTP and custom metadata, checksums, `onlyIf`), `delete` and `list` (prefix, delimiter, limit, cursor), written after Wrangler's local R2: `crates/hermet-cli/tests/r2/run.sh` compares 92 answers with the ones that Wrangler gave. Multipart uploads are not there (refused).
   - **The Shared Renderer's cache and purge**: kept in memory between the Gate and the Shared Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-shared-renderer-cache`), per member type where the page is, and `ctx.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Shared Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
-- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email, Rate Limiting, queue, Workers AI or Durable Object binding stops the start. The session key is not a line of this file: `hermet dev` makes a local one itself ([the session cookie and the session keys](#the-session-cookie-and-the-session-keys)), and a name that starts with `HERMET_SESSION_KEY_` stops the start too.
+- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email, Rate Limiting, queue, Workers AI, Images or Durable Object binding stops the start. The session key is not a line of this file: `hermet dev` makes a local one itself ([the session cookie and the session keys](#the-session-cookie-and-the-session-keys)), and a name that starts with `HERMET_SESSION_KEY_` stops the start too.
 - **Only requests for `localhost`, `127.0.0.1` and `[::1]` are answered.** A request for another host name gets 403, before the site or a public file is reached, and the answer names the host. `hermet dev` listens on 127.0.0.1, which limits who can connect and not the name a request is for: a page on another site whose host name is made to resolve to 127.0.0.1 would otherwise reach the local site under its own name, and the browser would treat its requests as same-origin. To open the local site under another name (a name in the hosts file, a tunnel, a proxy for a phone on the same network), allow it: `hermet dev --allow-host dev.example.test` (may be repeated; a host name only, without a port). Run by `crates/hermet-cli/tests/front/run.sh`.
 - **No one comes from Cloudflare Access** until a person is named with `--access-email <address>`: a page, a form or an API with `cloudflare_access` answers 403 ([how it works](#pages-forms-and-apis-for-people-let-in-by-cloudflare-access)).
 - Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
-- What it does not serve stops it before anything is built: public-file options beyond the folder (the assets binding, `html_handling`, `not_found_handling`).
+- What it does not serve stops it before anything is built: public-file options beyond the folder (`html_handling`, `not_found_handling`).
 - **A binding that sends email sends nothing.** Each message is written to the log and kept as a JSON file under `.hermet/dev/<mode>/mail/<BINDING>/` (from, to, subject, text, html and the rest; `"sent": false`), so a person or a test can read what the site would have sent. The log shows control characters in the subject as escapes. The saved message keeps the original subject. `--fresh` removes them with the rest of the local storage. The stand-in refuses what Cloudflare refuses whatever the account, with the same `code`: an address that is not one or a message with neither text nor html (`E_VALIDATION_ERROR`), more than 50 recipients (`E_TOO_MANY_RECIPIENTS`), a recipient or a sender outside the binding's restrictions (`E_RECIPIENT_NOT_ALLOWED`, `E_SENDER_NOT_VERIFIED`), and a message with no recipient (a `TypeError` without a code). What depends on the account passes locally: verified destination addresses, sending domains, the plan, and the limits.
 - **A Rate Limiting binding counts exactly, in memory.** With a limit of 30 a minute, 30 calls with one key pass in a minute of the clock and the 31st is refused; the counts are gone when `hermet dev` stops. Cloudflare counts approximately and lets more calls pass (see [Limiting requests](#limiting-requests)). Requests carry no `cf-connecting-ip` here, so every guest is one client for a limit counted per client.
 - **Queues are local, kept in memory.** A binding that sends is workerd's own queue binding, served by a script of the CLI, and each queue the site receives from is delivered to the site's queue handler by itself, a moment after the send. As on Cloudflare, a batch holds up to `max_batch_size` messages, each message is acknowledged or retried on its own, and a message is delivered `max_retries` + 1 times at most, then moved to the consumer's dead letter queue (dropped when it has none); a send over Cloudflare's limits (128 KB a message, 100 messages and 256 KB a batch) is refused. Nothing is waited for: a batch starts at once (`max_batch_timeout` is not waited for), a retry is delivered again at once (the consumer's `retry_delay` is printed with it, not waited for), and a delay asked for with a send is not waited for. Batches are handled one at a time, which is within any `max_concurrency`. Every delivery is printed with the queue, the consumer, the message's ID and how it ended (`done`, `retried`, moved, dropped); the reason of a retry is the line Hermet's runtime logs before it. A message for a queue the site has no consumer for (a queue another Worker receives from, a dead letter queue nobody reads here) is kept, up to 1000, and said. The messages are gone when `hermet dev` stops, and when it starts the site again after a change. A message serialized with v8 (`QueueContentType::V8`) is refused: JSON, text and bytes are delivered.
   - `hermet dev queue <CONSUMER> '<JSON>'`, from another terminal in the site folder, puts one message into the queue of that consumer and waits until it is finished: `Done` (exit status 0) when the consumer finished it, `Failed` (1) with the number of deliveries when it was moved to the dead letter queue or dropped. A name that is not a consumer of the mode, and a message that is not JSON, are refused.
 - **No model of Workers AI is called, and nothing is billed.** A call is answered from the site's `dev/ai.json`, and a call that no entry there fits fails, with the model's name in the output: see [Workers AI](#workers-ai-calling-a-model). The binding is workerd's own, so a value, a stream or an error reaches the site's code the way it does in production; only the network side is replaced (`crates/hermet-cli/tests/ai/run.sh`). A mistake in the file stops the start, or leaves the version from before in place.
+- **No image is resized.** An [image route](#images-at-several-widths-app-images) answers every width with the original, as it is, and the start-up lines say so. Which URLs are answered, the format a browser takes, the cache and the errors are the site's own flow, and work as they do in production.
 - **Durable Object classes run as they are, in the same local Worker.** They are the site's own code, so nothing stands in for them: workerd runs each class the mode declares with a storage, a binding reaches it, and an alarm a class sets fires. Each class keeps its objects under `.hermet/dev/<mode>/state`, with the other local storage: they are there at the next start, and `--fresh` empties them. A class declared as renamed or deleted is not renamed or deleted locally (that is done at Cloudflare, by `hermet deploy`): objects made locally under the old name stay on the disk, the new class starts without them, and the start-up lines say so. A class named `HermetDevAccess`, `HermetDevCron` or `HermetDevQueue` stops the start (the local Worker has entry points of those names).
 - These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV, R2, Email Service or Queues (a Durable Object class is not a stand-in: it is run by workerd, one instance per name in this one process): the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, a path prefix purge matches by plain text prefix, and a queue's waits, the order of its deliveries and a second delivery of a finished message are not there. Verify those after deploying.
 - **A change in the site folder is built and served.** While `hermet dev` runs it looks at the site folder (every 0.1 seconds, less often when looking at all of it takes longer than a hundredth of a second; no file-watching library): every file except what a build writes directly under it (`.hermet`, `build`, `target`; a folder of that name deeper down, `src/pages/build` say, is looked at), and at any depth `node_modules`, names that start with a dot other than `.dev.vars`, and the files editors leave while saving. A link to a folder is followed. `--watch <path>` adds a folder or a file outside the site folder (repeatable), for example a crate the site depends on by path; a path that is not there stops the start. When something changed, it says which files and builds as at start:
@@ -1058,7 +1060,7 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - Create templates only with `hermet::template!`. A hand-written `impl Template` fails the build.
 - `href` and `src` accept only the validated `Url` type (as do `xlink:href`, `action`, `formaction`, `poster`, `cite`, `data`, and `ping`). The whole attribute value must be a single `{field}`.
 - A `Url` is made three ways: `Url::local("/products/1")` (a path on the same site), `Url::https("https://example.com/")` (another site), and `Url::fragment("install")` (`#install`, a place on the same page: a table of contents, a "skip to the content" link, a link to a footnote). The name of a fragment is the `id` of the element as it is written there (Hermet encodes `%` and `:~:` in the link, which a browser would read as something else than the `id`); whitespace, control characters, `"` `'` `<` `>` `&` `` ` `` and the characters that change the direction of text are refused. A fragment is for links: `Page::canonical` writes nothing for it and `Purge::Page` refuses it.
-- `srcset` of `<img>` and `<source>` takes one `{field}` of type `SrcsetUrl` for the URL of each candidate, and the descriptor is text: `srcset="{small} 640w, {large} 1280w"` ([Images in several sizes](#images-in-several-sizes-srcset)).
+- `srcset` of `<img>` and `<source>` takes one `{field}` of type `SrcsetUrl` for the URL of each candidate, and the descriptor is text: `srcset="{small} 640w, {large} 1280w"` ([Images in several sizes](#images-in-several-sizes-srcset)). The list of an [image route](#images-at-several-widths-app-images) is one `{field}` of type `Srcset`, which is the whole value: `srcset="{photo_srcset}"`.
 - You cannot interpolate into `imagesrcset` (a URL list) or into a `<meta>` with `http-equiv` (literal values are fine). A `<meta>` with `name`, such as `<meta name="description" content="{desc}">`, accepts interpolation.
 - SVG animation elements (`<set>`, `<animate>`, `<animateMotion>`, `<animateTransform>`) can change attributes such as link targets, so none of their attributes accept interpolation. Animations with literal values are fine.
 - Event-handler attributes such as `onclick`, and the `style` attribute, are not allowed.
@@ -1212,11 +1214,105 @@ Header {
 <img src="{logo_1x}" srcset="{logo_1x} 1x, {logo_2x} 2x" width="141" height="40" alt="Hermet">
 ```
 
-- Hermet does not make the sizes: put a file for each in `assets/`.
+- Put a file for each size in `assets/`. To have the sizes made from one file, or from a photo a visitor sent, use [an image route](#images-at-several-widths-app-images).
 - For an image whose width follows the page, write the width of each file, and how wide the image is shown in `sizes`: `srcset="{small} 640w, {large} 1280w" sizes="100vw"`. For formats, use `<picture>` with `<source type="image/avif" srcset="{avif}">`.
 - Each candidate is one `{field}` and then an optional descriptor written as text: a pixel density (`2x`) or a width (`640w`). The template does not compile when a list mixes the two, has a descriptor twice (no descriptor is `1x`), or mixes fields with URLs written as text. A `srcset` without any field is left as it is written.
 - `SrcsetUrl::new` takes any `Url` and returns an error when it contains ASCII whitespace or a comma, which separate the candidates of a list. The URL is refused and not encoded, because a server may answer `%2C` with another file than `,`. With `?` in a page's Load, the page is answered 500 and not cached, and static generation stops. A URL of `hermet::asset_url!` has neither character.
 - A `SrcsetUrl` can also fill `src` and the other attributes that take a `Url`.
+
+### Images at several widths (`App::images`)
+
+A site has one large photo, and each browser gets it at a width that fits its screen, as AVIF or WebP where the browser takes it. [Cloudflare Images](https://developers.cloudflare.com/images/optimization/binding/) makes each image when it is first asked for, and the result is kept in Workers Cache. The originals are in an R2 bucket, or among the public files of `assets/`.
+
+```rust
+// cloudflare.rs
+pub const IMAGES: Images = Images::binding("IMAGES");
+pub const PHOTOS: R2 = R2::binding("PHOTOS");
+
+Worker::new("my-site")
+    .compatibility_date("2026-11-13")
+    .env(IMAGES, bindings::images())
+    .env(PHOTOS, bindings::r2().name("my-site-photos"))
+```
+
+```rust
+// src/images.rs: the route, written once (hermet::bindings!() gives bindings::IMAGES)
+pub const PHOTOS: ImageRoute = ImageRoute::r2("/photos", bindings::IMAGES, bindings::PHOTOS)
+    .widths(&[400, 800, 1600])
+    .cache(Cache::Ttl(86400));
+
+// Manifest
+.shared_r2(PHOTOS, "photos/")
+.images(images::PHOTOS)
+
+// A page: `key` is the R2 key the file was stored under
+PhotoView {
+    photo: images::PHOTOS.src(&key)?,              // Url: the largest width
+    photo_srcset: images::PHOTOS.srcset(&key)?,    // Srcset: every declared width
+}
+```
+
+```html
+<img src="{photo}" srcset="{photo_srcset}" sizes="(max-width: 600px) 100vw, 600px" alt="{caption}">
+```
+
+The page then has `srcset="/photos/400/photos/abc.jpg 400w, /photos/800/photos/abc.jpg 800w, …"`.
+
+- **The widths are in one place**, in ascending order, from 1 to 12000 pixels. They make the `srcset`, and only they are answered: another width is a 404, so nobody can have images made at widths you did not choose. Widths that are missing or out of order do not compile.
+- **Each image has the width that was declared**, and the height follows the proportions of the original. An original that is narrower than a declared width is enlarged to it, in the same proportions.
+- **`sizes` is yours to write**: how wide the image is shown in your layout. The browser chooses from it and from `srcset`.
+- **The format follows the browser's `Accept` header**: AVIF, then WebP, then the format for everyone else, which is JPEG for an original stored as JPEG and PNG for the others. Transparency is kept (a browser that takes JPEG alone gets 406 for an original that is not JPEG). The quality is 80. An animated original gives a still image. The image is turned the way the camera wrote. Of the rest that is in the file (EXIF), only the copyright is kept: where a photo was taken and the camera are not in the image.
+- **An original is at most 20 MB** (20,000,000 bytes) and 100 million pixels: PNG, JPEG, WebP or GIF. Give `Form::upload` a limit under that. Other formats, such as HEIC, are not promised. A very tall original can fail at a large width with a 500: WebP has at most 16,383 pixels on a side.
+- **The cache is chosen like a page's**: a time, or until the next deploy. A deploy starts with an empty cache. A browser keeps an image for an hour at most.
+
+**What is public** is different for the two places the originals can be in.
+
+| | `ImageRoute::r2(…)` | `ImageRoute::assets(…)` |
+|---|---|---|
+| An original is named by | its key, a `&str` | its URL, `hermet::asset_url!("img/harbor.jpg")` |
+| The original itself | not public | public at its own URL, like every file of `assets/` |
+| The images made from it | public, for the keys under a location declared with `App::shared_r2` | public |
+| A new version of an image | give it a new key, or purge the old one: `ctx.purge([images::PHOTOS.purge(&key)?])` | the build gives the file a new URL |
+
+- Everyone who has the URL can see the images of an R2 original. A key of `random_name()` cannot be guessed, but there is no check of who asks. Do not put a photo that only some may see under that location.
+- A key outside `App::shared_r2` is a 404, like one that is not there.
+- **For `assets/`, remove what should not be public before you put the file there**: an original from a camera is served with everything in it. The assets binding has to be declared:
+
+```rust
+// cloudflare.rs
+.env("ASSETS", bindings::assets())
+
+// src/images.rs
+pub const PICTURES: ImageRoute<Url> =
+    ImageRoute::assets("/pictures", bindings::IMAGES, bindings::ASSETS)
+        .widths(&[640, 1280])
+        .cache(Cache::Ttl(86400))
+        .fallback_to_original();
+
+// A page
+let harbor = hermet::asset_url!("img/harbor.jpg");
+picture: images::PICTURES.src(&harbor)?,
+picture_srcset: images::PICTURES.srcset(&harbor)?,
+```
+
+**When an image cannot be made**, the answer is an error, and the reason is in the log. `.fallback_to_original()` sends the original in place of two of them. Write it only on a route whose originals anyone may see: the whole file goes out, with its full size and its EXIF. Such an answer is not cached.
+
+| | Without | With `.fallback_to_original()` |
+|---|---|---|
+| The month's free quota of Cloudflare Images is used up | 503 | the original |
+| Cloudflare Images does not answer | 502 | the original |
+| There is no such original, or the width is not declared | 404 | 404 |
+| The browser takes none of the formats | 406 | 406 |
+| The file is not an image, or is broken | 500 | 500 |
+| The file is over 20 MB | 500 | 500 |
+
+- **Cost.** Cloudflare counts each combination of an original and a width once in a calendar month, whatever the format and however often it is asked for. 5,000 a month are free, and over that the Images Paid plan is $0.50 for 1,000 ([pricing](https://developers.cloudflare.com/images/pricing/), read on 2027-01-01). 1,000 photos at three widths are 3,000. Without the Paid plan nothing is billed: an image that is not in the cache is the first line of the table until the next month.
+- There is nothing to create at Cloudflare for the binding, and no setting of the zone is changed. It works on a `workers.dev` address, on a domain and under a [base path](#a-whole-site-under-a-path-base_path).
+- A page generated at build time can show these images too. A render program in a package of its own needs `images = ["self"]` in its settings, for the page's CSP ([web app manifest and icons](#web-app-manifest-and-icons)).
+- `hermet dev` does not resize: every width is the original, as it is.
+- **Not supported**: cropping, a width taken from the request, and images for members only.
+
+[`examples/images`](examples/images/README.md) has both kinds: photos that visitors send, and a picture of the site.
 
 ### Files at a fixed URL (`public/`)
 
@@ -3280,7 +3376,7 @@ pub async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<R
 - **The browser is not trusted.** `sent_name()` and `sent_type()` are what the visitor's browser said. Show the name as text, and do not make a key from it. The type is not stored: `store(key, kind)` takes a `FileKind`, which has no HTML, SVG or JavaScript. `first_bytes()` (512 bytes) tells kinds of file apart, but does not prove that the rest is sound.
 - **Every file has a new key.** `store` does not replace an object: a key that is in use is a 500, and the object stays as it was. `random_name()` gives 32 characters from 128 random bits. To replace a file, store the new one, change the row that names it, and then delete the old object.
 - **What a later step leaves.** If the handler answers `Err(…)` after `store`, Hermet deletes the object. An object can still be left without its row, when the Worker is stopped between the two or the deletion fails (that is in the log).
-- **An upload is not public.** R2 keeps it, and the site decides who gets it: a `File` of an [`Api::get`](#api-get-kinds) for a logged-in user, or one at `shared(…)`, which needs the location declared with `App::shared_r2`. Hermet sends a `File` with `nosniff` and a CSP that runs nothing.
+- **An upload is not public.** R2 keeps it, and the site decides who gets it: a `File` of an [`Api::get`](#api-get-kinds) for a logged-in user, or one at `shared(…)`, which needs the location declared with `App::shared_r2`. To show a photo at several widths, see [Images at several widths](#images-at-several-widths-app-images). Hermet sends a `File` with `nosniff` and a CSP that runs nothing.
 - `hermet dev` does the same with its local R2, the limit and a refused upload included. It has no limit of Cloudflare's for the size of a request.
 - **Not supported**: several files in one form, and a request without `Content-Length` (411; browsers send one with a form).
 
@@ -4122,7 +4218,8 @@ The build fails on mistakes like these:
 - Routes in `cloudflare.rs` (every mode): a pattern that is not a host name and a path, with a `*` anywhere but at the end; a pattern written twice, or both added and detached; a host in `shared_session_hosts` that no route has. With `--deploy`, a site with sessions and a route whose host is not in `shared_session_hosts` (`deploy.route_sessions`)
 - Queues in `cloudflare.rs` (every mode): a binding that sends or a consumer without the name of its queue; a consumer name that cannot be a Rust constant, is used twice, or is also a binding's name; two consumers on one queue; a queue that is both received from and declared as detached (`triggers::queue_detached`), or declared as detached twice; a dead letter queue that is the consumer's own queue, or dead letter queues that lead back to it through the other consumers (a ring); `max_batch_size` outside 1 to 100, `max_batch_timeout` outside 0 to 60, `max_retries` outside 0 to 100, `max_concurrency` outside 1 to 250, `retry_delay` outside 0 to 86400; a queue's setting on `triggers::scheduled(…)` or `triggers::queue_detached(…)`; modes that do not declare the same consumers (`config.bindings_differ`)
 - Sending to a queue from a page's `load`, a Server Island or `Api::get` (what they receive has no `queue`: the code does not compile)
-- A second Workers AI binding in one mode (a Worker has one at Cloudflare)
+- A second Workers AI binding or a second Images binding in one mode (a Worker has one of each at Cloudflare)
+- An image route without widths, with widths that are not in ascending order, or without a cache (the code does not compile); one on an R2 bucket without a location in `App::shared_r2` (the manifest stops)
 - Calling a model of Workers AI from a page's `load`, a Server Island or `Api::get` (what they receive has no `ai`: the code does not compile)
 - Sending a queue another type than `hermet::bindings!` says it carries, or a consumer that takes another type, and a queue whose type is not said (the code does not compile)
 - A consumer that is a closure which captures something (`App::consumer` takes a function, or a closure that captures nothing: the code does not compile)
@@ -4327,6 +4424,16 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | What is refused leaves nothing in R2: no file, a file over the limit, a refused field, a field after the file, a body that breaks off, a row that D1 refuses after the file was stored | `src/photos.rs` | `tests/local.mjs` | CI, manual and PR |
 | Refused before the body is read: a POST from another site (403), another content type (415), past the brake (429) | `src/manifest.rs` | `tests/local.mjs` | CI, manual and PR |
 
+#### `examples/images`: images at several widths
+
+[examples/images/README.md](examples/images/README.md). Not deployed. `hermet dev` does not resize: the widths and formats were checked on Cloudflare by hand (2027-01-01).
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| `App::images` with originals in R2 and in `assets/`: `src` and `srcset` with every declared width, in a page rendered on request, in a Server Island and in a page generated at build time | `src/images.rs`, `src/pages/` | `tests/local.mjs` | CI, manual and PR (`hermet dev`, at `/` and at `/blog`) |
+| What is not answered: another width, a key outside `App::shared_r2`, another spelling of a key, a format the browser does not take | `src/images.rs` | `tests/local.mjs` | CI, manual and PR |
+| What an image that cannot be made answers, with and without `.fallback_to_original()` | `src/images.rs` | `tests/local.mjs` (Cloudflare's errors are made up) | CI, manual and PR |
+
 #### `examples/counter`: a Durable Object that counts
 
 [examples/counter/README.md](examples/counter/README.md). Not deployed as a demo. Its deploy and its flow were run against Cloudflare by hand (2026-12-11); CI checks the deploy against a mock of the API, which answers as Cloudflare answered the same declarations that day.
@@ -4445,6 +4552,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | Incoming email | None arrives; `hermet dev email` hands one message over, and nothing it forwards or replies is sent | Its own way (not run with a Hermet site) | Email Routing, by the domain's routing rules |
 | Queues | A stand-in in memory: a batch starts at once, a retry is delivered again at once (`retry_delay` is not waited for), a delay is not waited for, one batch at a time; `hermet dev queue` puts a message in | Miniflare's simulator (not run with a Hermet site) | The service: a batch waits up to `max_batch_timeout`, a retry waits `retry_delay`, batches run at once up to `max_concurrency`, and a message can be delivered again after it was finished |
 | Workers AI | Answers from the site's `dev/ai.json`; no model is called | The real models: calls reach Cloudflare and are billed | The real models, billed |
+| Cloudflare Images | Not resized: every width is the original | Not run with a Hermet site | The service: the declared widths, in AVIF, WebP, JPEG or PNG |
 | Durable Objects | The site's classes, run by workerd in the local Worker; storage on the disk, kept until `--fresh`. A rename or a deletion is not carried out | The site's classes, run by Miniflare (the counter sample was run with Wrangler 4.172.1) | The service: a deploy creates, renames and deletes the classes |
 | Compression (gzip, br) | Not compressed | Streamed with gzip and br too (tested with Wrangler 4.177.0) | Streamed chunk by chunk |
 | Several `_headers` rules matching the same URL | Applied in the order written | Applied in the order written | Not necessarily in the order written (with `/x/a/` and `/x/*`, the wildcard's value came first). Do not write rules that depend on order |
@@ -5150,6 +5258,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/summaries` | A model of Workers AI that summarizes posts: a form that answers at once, a queue's consumer that calls the model, and the answers for `hermet dev` in `dev/ai.json` |
 | `examples/programs` | APIs for programs outside the browser (`ProgramApi`): a JSON API with a key per customer, a route with one token, and a small MCP server |
 | `examples/upload` | A photo wall: an HTML form with a file (`Form::upload`), stored in R2 as it arrives and shown again by the site |
+| `examples/images` | Images at several widths, made by Cloudflare Images (`App::images`): photos that visitors send, from R2, and a picture of the site, from `assets/` |
 | `examples/counter` | A Durable Object that counts: a form's handler calls the class, and a Server Island shows the number |
 | `examples/rooms` | Rooms on a WebSocket route: the visitors of a room see each other's words, a form's handler sends to a room, and a Client Island opens the connection |
 | `examples/languages` | A site in two languages: pages generated at build time in the languages each was written in, the redirect of a path without a language, a Server Island in the page's language |

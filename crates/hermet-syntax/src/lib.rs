@@ -63,6 +63,8 @@ pub enum Part {
     Url(String),
     /// The URL of one candidate of a `srcset`. Only accepts the SrcsetUrl type, which is a Url that stands as one candidate
     SrcsetUrl(String),
+    /// The whole value of a `srcset`, without a descriptor: a Srcset (every candidate with its width), or one SrcsetUrl
+    Srcset(String),
     /// The start of a path of the site written as text in an attribute that takes a URL (`href="/about"`): where the
     /// site's base path goes. Nothing is written there for a site without one
     BasePath,
@@ -2971,7 +2973,9 @@ pub fn page_language(parts: &[Part]) -> u8 {
         match part {
             Part::Lit(s) => text.push_str(s),
             Part::PageLang | Part::PageDir => text.push(MARK),
-            Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) => text.push('x'),
+            Part::Text(_) | Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::Srcset(_) => {
+                text.push('x')
+            }
             Part::Head | Part::LangField | Part::BasePath => {}
         }
     }
@@ -3034,9 +3038,12 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
                 fields.push((text.len(), f));
                 text.push(MARK);
             }
-            Part::Attr(_) | Part::Url(_) | Part::SrcsetUrl(_) | Part::PageLang | Part::PageDir => {
-                text.push('x')
-            }
+            Part::Attr(_)
+            | Part::Url(_)
+            | Part::SrcsetUrl(_)
+            | Part::Srcset(_)
+            | Part::PageLang
+            | Part::PageDir => text.push('x'),
             Part::Head | Part::BasePath => {}
             // A void element: what it writes holds no placeholder
             Part::LangField => text.push_str("<input>"),
@@ -3846,11 +3853,17 @@ fn parse_tag(
                     line: src[..value_start + at].matches('\n').count() + 1,
                     msg,
                 })?;
+                // One field and nothing else may hold the whole list. With a descriptor after it, it is one URL
+                let whole = matches!(fields[..], [(at, _, end)] if at + value[at..].trim_end().len() == end);
                 let mut from = 0;
                 for (at, field, end) in fields {
                     lit.push_str(&value[from..at]);
                     flush(lit, parts);
-                    parts.push(Part::SrcsetUrl(field.to_string()));
+                    parts.push(if whole {
+                        Part::Srcset(field.to_string())
+                    } else {
+                        Part::SrcsetUrl(field.to_string())
+                    });
                     offsets.push(value_start + at);
                     from = end;
                 }
@@ -4226,6 +4239,11 @@ pub fn csp_with_files(csp: &str, images: bool, fonts: bool) -> String {
 /// it named (`hermet::asset_url!`), one line each: the package's folder, the path in `assets/`, and the URL, separated
 /// by tabs. Code compiled only for the build machine is not in the Worker's Wasm ([`ASSETS_SECTION`]).
 pub const PRERENDER_ASSETS_ENV: &str = "HERMET_PRERENDER_ASSETS";
+
+/// The environment variable with the file in which the render program of static generation writes where the site's image
+/// routes are (`App::images`), one line for each width (`/photos/400/`, without the base path): a page generated at build
+/// time names URLs there, and no file is there.
+pub const PRERENDER_IMAGES_ENV: &str = "HERMET_PRERENDER_IMAGES";
 
 /// The version of the check that [`MANIFEST_CHECK_PATH`] and [`MANIFEST_CHECK_SECTION`] are for. Version 1 was asked of
 /// the entry point when it was named `Renderer` (Issue #318): a Worker that answers it has no `SharedRenderer` to ask.
@@ -4990,9 +5008,11 @@ mod tests {
         let named: Vec<&str> = parts
             .iter()
             .filter_map(|part| match part {
-                Part::Text(f) | Part::Attr(f) | Part::Url(f) | Part::SrcsetUrl(f) => {
-                    Some(f.as_str())
-                }
+                Part::Text(f)
+                | Part::Attr(f)
+                | Part::Url(f)
+                | Part::SrcsetUrl(f)
+                | Part::Srcset(f) => Some(f.as_str()),
                 Part::Head => Some("hermet:head"),
                 Part::BasePath => Some("(base path)"),
                 Part::PageLang => Some("hermet:lang"),
@@ -7444,7 +7464,10 @@ mod tests {
                 assert_eq!(
                     parts
                         .iter()
-                        .filter(|part| matches!(part, Part::SrcsetUrl(_)))
+                        .filter(|part| match part {
+                            Part::Srcset(_) => ok == "{a}",
+                            part => matches!(part, Part::SrcsetUrl(_)),
+                        })
                         .count(),
                     count,
                     "{template}"
@@ -7454,7 +7477,7 @@ mod tests {
                     .iter()
                     .map(|part| match part {
                         Part::Lit(s) => s.clone(),
-                        Part::SrcsetUrl(f) => format!("{{{f}}}"),
+                        Part::SrcsetUrl(f) | Part::Srcset(f) => format!("{{{f}}}"),
                         // <img src="/a.png">
                         Part::BasePath => String::new(),
                         other => panic!("{other:?}"),

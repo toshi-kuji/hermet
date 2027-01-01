@@ -50,6 +50,6 @@ Hermet is a Rust web framework for Cloudflare Workers.
   Do not edit Hermet dependency versions by hand.
 
 Read [the guide](https://hermet.build/llms-full.txt) before adding features
-such as login, uploads, email, cache purging, Queues, Workers AI, WebSockets or
-Durable Objects, or deploying. If `hermet check` fails, follow its diagnostics.
-See the [Hermet README](https://github.com/toshi-kuji/hermet) for all the rules.
+such as login, uploads, resizing images, email, Queues, Workers AI, WebSockets
+or Durable Objects, purging the cache or deploying. If `hermet check` fails,
+follow its output. Rules: [README](https://github.com/toshi-kuji/hermet).

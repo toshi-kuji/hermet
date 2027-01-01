@@ -221,6 +221,24 @@ impl Pattern {
         Pattern(segments)
     }
 
+    /// Whether a path of this route can also be `<at>/<width>/…` for one of `widths` (an image route).
+    pub(crate) fn meets_under(&self, at: &str, widths: &[u32]) -> bool {
+        let mut segments = self.0.iter();
+        for fixed in at.split('/').skip(1) {
+            match segments.next() {
+                Some(Segment::Fixed(f)) if f == fixed => {}
+                Some(Segment::Param(_)) => {}
+                _ => return false,
+            }
+        }
+        let width = match segments.next() {
+            Some(Segment::Fixed(f)) => widths.iter().any(|w| w.to_string() == *f),
+            Some(Segment::Param(_)) => true,
+            None => false,
+        };
+        width && segments.next().is_some()
+    }
+
     /// Whether it contains a `{param}`.
     pub fn has_params(&self) -> bool {
         self.0.iter().any(|s| matches!(s, Segment::Param(_)))

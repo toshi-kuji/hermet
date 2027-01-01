@@ -44,6 +44,10 @@
 <td data-label="When to read it">A form with a file. Read it when a visitor should send a picture or a document: the file goes to R2 as it arrives, its kind is told by its first bytes, and a form that is refused leaves nothing in the bucket.</td>
 </tr>
 <tr>
+<td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/images"><code>examples/images</code></a></td>
+<td data-label="When to read it">Photos at several widths. Read it when your site shows large pictures: photos that visitors send (the originals stay in R2, and are not public) and a picture of the site itself, each made at the declared widths by Cloudflare Images.</td>
+</tr>
+<tr>
 <td data-label="What to read"><a href="https://github.com/toshi-kuji/hermet/tree/main/examples/counter"><code>examples/counter</code></a></td>
 <td data-label="When to read it">A Durable Object that counts. Read it when your site needs state in one place that many requests reach in order: the class written with workers-rs, its declaration and binding in <code>cloudflare.rs</code>, a form's handler that calls it, and a Server Island that shows its number on a cached page.</td>
 </tr>

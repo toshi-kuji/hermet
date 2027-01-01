@@ -23,7 +23,7 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 25] = [
+const SUPPORTED: [&str; 26] = [
     "account_id",
     "name",
     "main",
@@ -43,6 +43,7 @@ const SUPPORTED: [&str; 25] = [
     "queues",
     "durable_objects",
     "ai",
+    "images",
     "triggers",
     "build",
     "route",
@@ -896,6 +897,20 @@ impl Resolved {
             .map(str::to_string)
     }
 
+    /// The Cloudflare Images binding's name (`bindings::images`), when the mode has one.
+    pub fn images_binding(&self) -> Option<String> {
+        lookup(&self.table, &["images", "binding"])
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    /// The name of the binding that reads the public files (`bindings::assets`), when the mode has one.
+    pub fn assets_binding(&self) -> Option<String> {
+        lookup(&self.table, &["assets", "binding"])
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
     /// The Durable Object bindings: the binding's name and the class's. The site's own (`bindings::durable_object`),
     /// then the two Hermet reaches its classes for WebSocket routes through (`Worker::websockets`), when the mode has them.
     pub fn durable_object_bindings(&self) -> Vec<(String, String)> {
@@ -1121,6 +1136,13 @@ impl Resolved {
         if let Some(name) = self.ai_binding() {
             bindings.push(format!(
                 "{{\"name\":{},\"type\":\"ai\"}}",
+                json_string(&name)
+            ));
+        }
+        // Cloudflare Images: the same shape
+        if let Some(name) = self.images_binding() {
+            bindings.push(format!(
+                "{{\"name\":{},\"type\":\"images\"}}",
                 json_string(&name)
             ));
         }
@@ -2363,6 +2385,29 @@ id = "kv-alice"
         assert!(!resolved(&with(""))
             .upload_metadata("index.js", None)
             .contains("\"ai\""));
+    }
+
+    /// The Images binding goes into the upload as `type: "images"`, and the site's code gets a typed constant for it, and one for the
+    /// binding of the public files
+    #[test]
+    fn the_images_binding_in_the_upload() {
+        let w = with("[images]\nbinding = \"IMAGES\"\n[assets]\ndirectory = \".hermet/public\"\nbinding = \"ASSETS\"");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let meta = resolved(&w).upload_metadata("index.js", None);
+        assert!(
+            meta.contains(r#"{"name":"IMAGES","type":"images"}"#),
+            "{meta}"
+        );
+        let code = crate::bindings_code(&resolved(&w));
+        for constant in [
+            "pub const r#IMAGES: ::hermet::Images = ::hermet::Images::binding(\"IMAGES\");",
+            "pub const r#ASSETS: ::hermet::Assets = ::hermet::Assets::binding(\"ASSETS\");",
+        ] {
+            assert!(code.contains(constant), "{code}");
+        }
+        assert!(!resolved(&with(""))
+            .upload_metadata("index.js", None)
+            .contains("\"images\""));
     }
 
     /// An email binding goes into the upload as `type: "send_email"`, with the restrictions that are set

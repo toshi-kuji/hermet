@@ -450,6 +450,8 @@ fn steps(
     let langs_record = staging.join("langs-record");
     // and the files of assets/ it comes across, which code compiled for the Worker may not name
     let assets_list = staging.join("assets");
+    // and where the image routes of the site are: the check of the finished pages looks for no file there
+    let image_routes = staging.join("image-routes");
     let render_env: Vec<(&str, &std::ffi::OsStr)> = mode
         .iter()
         .copied()
@@ -458,6 +460,10 @@ fn steps(
             (hermet_syntax::PAGE_STYLES_ENV, styles_list.as_os_str()),
             (hermet_syntax::langs_record::ENV, langs_record.as_os_str()),
             (hermet_syntax::PRERENDER_ASSETS_ENV, assets_list.as_os_str()),
+            (
+                hermet_syntax::PRERENDER_IMAGES_ENV,
+                image_routes.as_os_str(),
+            ),
         ])
         .chain(debug)
         .collect();
@@ -481,6 +487,7 @@ fn steps(
         rendering();
         command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
     }
+    place_image_routes(&image_routes, public).map_err(at(Step::Render))?;
     if let Some(main) = resolved.main() {
         crate::assets::publish_rendered(root, main, &assets_list, &out, base)
             .map_err(at(Step::Render))?;
@@ -1133,9 +1140,11 @@ fn reflect_inner(
     let public_file_set: HashSet<&str> = public_files.iter().map(String::as_str).collect();
     let public_dir_set: HashSet<&str> = public_dirs.iter().map(String::as_str).collect();
     let public_exists = |rel: &str| public_file_set.contains(rel) || public_dir_set.contains(rel);
+    let images = ImageRoutes::read(public);
     let exists = |path: &str| {
-        unmounted(base, path)
-            .is_some_and(|rel| indexed_file_exists(rel, &out_set, Some(&public_file_set)))
+        unmounted(base, path).is_some_and(|rel| {
+            images.serve(rel) || indexed_file_exists(rel, &out_set, Some(&public_file_set))
+        })
     };
     // Whether static generation wrote sitemap.xml as a sitemap index: then sitemap-1.xml, … in `out` are the files it names
     let index = || {
@@ -1329,6 +1338,54 @@ fn supported_public_file(rel: &str) -> bool {
         )
 }
 
+/// Where the last static generation wrote down the site's image routes (`App::images`), when it has any: a file beside
+/// the public directory, as [`crate::PUBLIC_BASE_PATH`] is. Lines as in [`hermet_syntax::PRERENDER_IMAGES_ENV`].
+const IMAGE_ROUTES: &str = "public-image-routes";
+
+/// Puts what the render program wrote beside the public directory, or takes out what an earlier build put there.
+fn place_image_routes(written: &Path, public: &Path) -> Result<(), String> {
+    let to = public.with_file_name(IMAGE_ROUTES);
+    let done = if written.exists() {
+        fs::copy(written, &to).map(|_| ())
+    } else {
+        match fs::remove_file(&to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    };
+    done.map_err(|e| format!("cannot write {}: {e}", to.display()))
+}
+
+/// The folders of [`IMAGE_ROUTES`]: the Worker answers there, and no file is there.
+struct ImageRoutes(Vec<String>);
+
+impl ImageRoutes {
+    fn read(public: &Path) -> Self {
+        // `hermet check-public` may be given a relative path, or `.`
+        let beside = public
+            .canonicalize()
+            .ok()
+            .and_then(|dir| Some(dir.parent()?.join(IMAGE_ROUTES)));
+        let lines = beside.and_then(|file| fs::read_to_string(file).ok());
+        Self(
+            lines
+                .unwrap_or_default()
+                .lines()
+                .map(|line| line.trim_start_matches('/').to_string())
+                .filter(|line| !line.is_empty())
+                .collect(),
+        )
+    }
+
+    /// Whether `rel` (without a leading `/`) is an image one of the routes serves.
+    fn serve(&self, rel: &str) -> bool {
+        self.0.iter().any(|folder| {
+            rel.strip_prefix(folder.as_str())
+                .is_some_and(|key| !key.is_empty())
+        })
+    }
+}
+
 /// Runs `check_page` on the HTML files among `files` (paths relative to `dir`) under `dir`.
 /// `validator` is built from the full text of `_headers`; `exists` says whether a file exists at a path relative to the public directory.
 fn check_pages(
@@ -1434,8 +1491,10 @@ pub fn diagnose_public(dir: &Path, base: &str) -> Vec<Diagnostic> {
         .collect();
     let validator = hermet_syntax::prerender::HeaderValidator::new(&headers);
     let file_set: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let images = ImageRoutes::read(dir);
     let exists = |path: &str| {
-        unmounted(base, path).is_some_and(|rel| indexed_file_exists(rel, &file_set, None))
+        unmounted(base, path)
+            .is_some_and(|rel| images.serve(rel) || indexed_file_exists(rel, &file_set, None))
     };
     problems.extend(check_pages(dir, &files, &validator, &exists, base).problems);
     // Whether each SVG gets the required restrictions (the SVG CSP and nosniff) (`public.svg`)
@@ -2206,6 +2265,32 @@ mod tests {
             std::os::unix::fs::symlink(d.join("assets/x.js"), e.join("y.js")).unwrap();
             assert_eq!(codes(&e), [("public.symlink", String::new())]);
         }
+    }
+
+    /// The images of an image route have no file (Issue #708): the routes the render program wrote down say so, and a width
+    /// that no route has is still a reference to nothing
+    #[test]
+    fn images_of_an_image_route_need_no_file() {
+        let (out, public, _) = setup(
+            "image-routes",
+            "<img src=\"/photos/400/a.jpg\" srcset=\"/photos/400/a.jpg 400w\">",
+        );
+        let written = public.with_file_name("written");
+        fs::write(&written, "/photos/400/\n").unwrap();
+        place_image_routes(&written, &public).unwrap();
+        reflect(&out, &public).unwrap();
+        assert_eq!(diagnose_public(&public, "").len(), 0);
+        // A width no route has
+        let (wrong, other, _) = setup("image-width", "<img src=\"/photos/500/a.jpg\">");
+        place_image_routes(&written, &other).unwrap();
+        let problems = reflect(&wrong, &other).unwrap_err();
+        assert!(
+            problems[0].message.contains("does not exist"),
+            "{problems:?}"
+        );
+        // A site that has no image route any more
+        place_image_routes(&public.join("nothing"), &public).unwrap();
+        assert!(!diagnose_public(&public, "").is_empty());
     }
 
     /// A link to an id the linked page does not have (Issue #258): a warning on the published folder, and no problem of [`diagnose_public`]

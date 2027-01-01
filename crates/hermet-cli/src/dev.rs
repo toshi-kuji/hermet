@@ -41,7 +41,7 @@
 //! once the site answers, stops the site, and ends with the command's exit status.
 //!
 //! Not in this version (the command stops and says so, before anything is built): public-file
-//! options beyond the folder (the assets binding, `html_handling`, `not_found_handling`). A `.dev.vars` name that is
+//! options beyond the folder (`html_handling`, `not_found_handling`). A `.dev.vars` name that is
 //! also a D1, KV or R2 binding stops it there too. Cron triggers are not fired on their schedule: `hermet dev cron`
 //! runs the scheduled job once, through an entrypoint of `entry.js` that only the admin door is bound to.
 
@@ -83,6 +83,7 @@ const INCOMING_EMAIL_JS: &str = include_str!("dev/incoming_email.js");
 const RATELIMIT_JS: &str = include_str!("dev/ratelimit.js");
 const QUEUE_JS: &str = include_str!("dev/queue.js");
 const AI_JS: &str = include_str!("dev/ai.js");
+const IMAGES_JS: &str = include_str!("dev/images.js");
 
 /// The compatibility date of the stand-ins (the date their answers were compared with Wrangler's at; the pinned
 /// workerd's own date is later)
@@ -251,6 +252,11 @@ pub(crate) struct Plan {
     /// The Workers AI binding: its name, the answers (the site's `dev/ai.json`, as JSON text), and the files they name, in
     /// the order of the copies under `ai/`
     pub(crate) ai: Option<(String, String, Vec<String>)>,
+    /// The Cloudflare Images binding: its name. And, for Hermet's own tests, the folder whose file `error` has the number of
+    /// the error to answer with (`HERMET_TEST_IMAGES`)
+    pub(crate) images: Option<(String, Option<String>)>,
+    /// The name of the binding that reads the public files
+    pub(crate) assets: Option<String>,
     /// The public folder as workerd is to open it, the `FILES` JSON and the `HEADERS` JSON; `None` without public files
     pub(crate) public: Option<(String, String, String)>,
     /// The base path of the site ("" at the root)
@@ -477,6 +483,28 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         services.push_str(&format!("    (name = \"ai\", worker = ({},\n      bindings = [(name = \"ANSWERS\", json = {}){files}])),\n", stand_in("ai.js"), q(answers)));
         site_bindings.push_str(&format!("    (name = {}, wrapped = (moduleName = \"cloudflare-internal:ai-api\", innerBindings = [(name = \"fetcher\", service = \"ai\")])),\n", q(name)));
     }
+    // Cloudflare Images: the binding is workerd's own, and what it sends out goes to a Worker that gives the original back
+    if let Some((name, errors)) = &plan.images {
+        let errors = errors.as_ref().map_or(String::new(), |folder| {
+            services.push_str(&format!(
+                "    (name = \"images-error\", disk = {}),\n",
+                q(folder)
+            ));
+            ",\n      bindings = [(name = \"ERROR\", service = \"images-error\")]".to_string()
+        });
+        services.push_str(&format!(
+            "    (name = \"images\", worker = ({}{errors})),\n",
+            stand_in("images.js")
+        ));
+        site_bindings.push_str(&format!("    (name = {}, wrapped = (moduleName = \"cloudflare-internal:images-api\", innerBindings = [(name = \"fetcher\", service = \"images\")])),\n", q(name)));
+    }
+    // The public files, as the Worker reads them: what answers a browser for them, without the site behind it
+    if let Some(name) = &plan.assets {
+        site_bindings.push_str(&format!(
+            "    (name = {}, service = (name = \"front\", entrypoint = \"Assets\")),\n",
+            q(name)
+        ));
+    }
     // Durable Objects: the classes are the site's own, exported by its Worker (entry.js passes every export on), so
     // the Worker itself holds their namespaces. Each class keeps its objects on the state disk under its own name
     let mut site_classes = String::new();
@@ -691,18 +719,10 @@ pub(crate) fn unsupported(
 ) -> Result<Option<String>, String> {
     // Public-file settings beyond the folder itself change which URLs the files answer; the front does not follow them
     if let Some(assets) = me.table.get("assets").and_then(|v| v.as_table()) {
-        // Named as the site writes them: the binding is an env entry, the others are options of Worker::assets
         let extra: Vec<&str> = assets
             .keys()
             .map(String::as_str)
-            .filter(|k| !matches!(*k, "directory" | "base_path"))
-            .map(|k| {
-                if k == "binding" {
-                    "the assets binding, bindings::assets()"
-                } else {
-                    k
-                }
-            })
+            .filter(|k| !matches!(*k, "directory" | "base_path" | "binding"))
             .collect();
         if !extra.is_empty() {
             return Ok(Some(format!(
@@ -711,7 +731,7 @@ pub(crate) fn unsupported(
             )));
         }
     }
-    // A local secret named like a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding would give the Worker two bindings of one name
+    // A local secret named like a D1, KV, R2, email, Rate Limiting, queue, Durable Object, Workers AI, Images or Static Assets binding would give the Worker two bindings of one name
     let storage: Vec<String> = bound(me, "d1_databases")
         .into_iter()
         .chain(bound(me, "kv_namespaces"))
@@ -725,6 +745,8 @@ pub(crate) fn unsupported(
                 .map(|(name, _)| name),
         )
         .chain(me.ai_binding())
+        .chain(me.images_binding())
+        .chain(me.assets_binding())
         .collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
         return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting, queue, Durable Object or Workers AI binding of mode {mode}; give the local value another name")));
@@ -2159,6 +2181,7 @@ fn launch(
     }
     // What a call to Workers AI is answered with. Read only where the mode has the binding; a file that cannot be used
     // leaves the version served until now in place
+    let images = me.images_binding();
     let ai = match me.ai_binding() {
         Some(binding) => Some((binding, ai::read(dir)?)),
         None => None,
@@ -2339,10 +2362,11 @@ fn launch(
         }
         None => None,
     };
-    let files: [(&str, String); 13] = [
+    let files: [(&str, String); 14] = [
         ("access.js", ACCESS_JS.to_string()),
         ("queue.js", QUEUE_JS.to_string()),
         ("ai.js", AI_JS.to_string()),
+        ("images.js", IMAGES_JS.to_string()),
         ("ratelimit.js", RATELIMIT_JS.to_string()),
         ("email.js", EMAIL_JS.to_string()),
         ("email_message.js", EMAIL_MESSAGE_JS.to_string()),
@@ -2414,6 +2438,10 @@ fn launch(
             ),
             None => (binding.clone(), "{}".to_string(), Vec::new()),
         }),
+        images: images
+            .clone()
+            .map(|binding| (binding, std::env::var("HERMET_TEST_IMAGES").ok())),
+        assets: me.assets_binding(),
         public,
         base_path: me.base_path.clone(),
         redirects: redirects_text.clone().unwrap_or_default(),
@@ -2589,6 +2617,9 @@ fn launch(
             Some(_) => println!("  Workers AI {binding}: no model is called, and {} has no answer yet, so every call fails", ai::FILE),
             None => println!("  Workers AI {binding}: no model is called, and every call fails until {} says what to answer", ai::FILE),
         }
+    }
+    if let Some(binding) = &images {
+        println!("  Images {binding}: nothing is resized; an image route sends the original as it is, at every width");
     }
     // The site's own classes. Hermet's two for WebSocket routes are said as the mode's state, below
     for (binding, class) in objects
@@ -3070,6 +3101,8 @@ mod tests {
             email: vec![("MAIL".to_string(), "{\"name\":\"MAIL\",\"destination_address\":\"owner@example.com\"}".to_string())],
             ratelimit: vec![("BRAKE".to_string(), "{\"name\":\"BRAKE\",\"namespace_id\":\"1001\",\"simple\":{\"limit\":30,\"period\":60}}".to_string())],
             ai: Some(("AI".to_string(), "{\"@cf/a\":[{\"file\":\"cat.png\"}]}".to_string(), vec!["cat.png".to_string()])),
+            images: Some(("IMAGES".to_string(), None)),
+            assets: Some("ASSETS".to_string()),
             public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
             base_path: String::new(),
             redirects: "/old /new 301\n".to_string(),
@@ -3221,6 +3254,13 @@ mod tests {
         // Workers AI: the binding is workerd's own, and its requests go to the stand-in alone, which has the answers and
         // the files they name and no way out
         assert!(text.contains("(name = \"AI\", wrapped = (moduleName = \"cloudflare-internal:ai-api\", innerBindings = [(name = \"fetcher\", service = \"ai\")]))"), "{text}");
+        assert!(text.contains("(name = \"IMAGES\", wrapped = (moduleName = \"cloudflare-internal:images-api\", innerBindings = [(name = \"fetcher\", service = \"images\")]))"), "{text}");
+        assert!(
+            text.contains(
+                "(name = \"ASSETS\", service = (name = \"front\", entrypoint = \"Assets\"))"
+            ),
+            "{text}"
+        );
         assert!(text.contains("bindings = [(name = \"ANSWERS\", json = \"{\\\"@cf/a\\\":[{\\\"file\\\":\\\"cat.png\\\"}]}\"), (name = \"FILE cat.png\", data = embed \"ai/0\")]"), "{text}");
         // hermet dev cron: the admin door alone reaches the entrypoint that runs the scheduled job, and knows the crons
         assert!(text.contains(
@@ -3272,6 +3312,8 @@ mod tests {
             email: Vec::new(),
             ratelimit: Vec::new(),
             ai: None,
+            images: None,
+            assets: None,
             public: None,
             queues: Vec::new(),
             consumers: Vec::new(),
@@ -3426,8 +3468,11 @@ mod tests {
         // Static generation is served (2026-11-29): its pages are public files
         assert_eq!(said(resolved("hermet-prerender", "", ""), &[]), None);
         // Public-file options the front does not follow
+        assert_eq!(
+            said(resolved(WORKER, "", r#""binding":"ASSETS""#), &[]),
+            None
+        );
         for option in [
-            r#""binding":"ASSETS""#,
             r#""html_handling":"none""#,
             r#""not_found_handling":"404-page""#,
         ] {

@@ -310,6 +310,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-images"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "worker",
+]
+
+[[package]]
 name = "hermet-inbox"
 version = "0.0.0"
 dependencies = [

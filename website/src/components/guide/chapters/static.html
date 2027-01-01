@@ -26,11 +26,37 @@ Header {
     logo_1x: SrcsetUrl::new(hermet::asset_url!("img/logo.png"))?,
     logo_2x: SrcsetUrl::new(hermet::asset_url!("img/logo-2x.png"))?,
 }</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">The template (HTML)</span><pre><code>&lt;img src="&#123;logo_1x}" srcset="&#123;logo_1x} 1x, &#123;logo_2x} 2x" width="141" height="40" alt="Hermet"&gt;</code></pre></x-code><ul>
-<li>Hermet does not make the sizes. Put a file for each in <code>assets/</code>.</li>
+<li>Put a file for each size in <code>assets/</code>. To have the sizes made from one file, see <a href="#images-at-several-widths">the next section</a>.</li>
 <li>Write the descriptor as text in the template: a pixel density (<code>2x</code>) or a width (<code>640w</code>, together with the <code>sizes</code> attribute). A list that mixes the two, or has one twice, is a compile error.</li>
 <li>For several formats, use <code>&lt;picture&gt;</code> with <code>&lt;source type="image/avif" srcset="&#123;avif}"&gt;</code>.</li>
 <li><code>SrcsetUrl::new</code> returns an error for a URL that contains whitespace or a comma, because these separate the images of the list. The URLs of <code>hermet::asset_url!</code> never contain them.</li>
-</ul><h3 id="files-at-a-fixed-url-public">Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code doc-diagram"><pre><code>public/
+</ul><h3 id="images-at-several-widths">Images at several widths, made for you (<code>App::images</code>)</h3><p>Give Hermet one large photo, and each browser gets it at a width that fits its screen, as AVIF or WebP where the browser takes it. Cloudflare Images makes each image when it is first asked for, and Workers Cache keeps it. The originals are in an R2 bucket (photos that visitors send), or in <code>assets/</code>.</p><x-code class="doc-code" data-file><span class="doc-file">Declare the route</span><pre><code>// cloudflare.rs
+pub const IMAGES: Images = Images::binding("IMAGES");
+// in the Worker: .env(IMAGES, bindings::images())
+
+// src/images.rs
+pub const PHOTOS: ImageRoute = ImageRoute::r2("/photos", bindings::IMAGES, bindings::PHOTOS)
+    .widths(&amp;[400, 800, 1600])
+    .cache(Cache::Ttl(86400));
+
+// The manifest
+.shared_r2(PHOTOS, "photos/")
+.images(images::PHOTOS)</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">Show the image</span><pre><code>// The view: a Url and a Srcset. `key` is the R2 key of the photo
+photo: images::PHOTOS.src(&amp;key)?,
+photo_srcset: images::PHOTOS.srcset(&amp;key)?,
+
+&lt;!-- The template --&gt;
+&lt;img src="&#123;photo}" srcset="&#123;photo_srcset}" sizes="(max-width: 600px) 100vw, 600px" alt="&#123;caption}"&gt;</code></pre></x-code><ul>
+<li>Declare the widths once. They make the <code>srcset</code>, and a request for any other width is a 404.</li>
+<li>You write <code>sizes</code>: how wide the image is shown in your layout.</li>
+<li>An original that is narrower than a declared width is enlarged to it, in the same proportions.</li>
+<li>The images made from an R2 original are public, for the keys under a location declared with <code>App::shared_r2</code>. The original itself is not, and where a photo was taken is not in the images.</li>
+<li>For an original in <code>assets/</code>, use <code>ImageRoute::assets(…)</code> and name it by <code>hermet::asset_url!("img/harbor.jpg")</code>. That original is public at its own URL. Remove what should not be public, such as where the photo was taken, before you put the file there.</li>
+<li>An original is a PNG, JPEG, WebP or GIF file of at most 20 MB. An animation becomes a still image.</li>
+<li>When an image cannot be made, the answer is an error: 503 when the free quota of Cloudflare Images is used up, 502 when it does not answer. With <code>.fallback_to_original()</code>, these two send the original file. Write it only where anyone may see the original.</li>
+<li>Cloudflare counts each combination of an original and a width once a month. 5,000 a month are free.</li>
+<li><code>hermet dev</code> does not resize: every width is the original. Deploy the site to see the widths.</li>
+</ul><p>The sample <a href="https://github.com/toshi-kuji/hermet/tree/main/examples/images"><code>examples/images</code></a> has both kinds of originals. The README has the full rules ("Images at several widths").</p><h3 id="files-at-a-fixed-url-public">Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code doc-diagram"><pre><code>public/
   favicon.ico                  → /favicon.ico
   robots.txt                   → /robots.txt
   .well-known/security.txt     → /.well-known/security.txt</code></pre></x-code><ul>

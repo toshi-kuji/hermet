@@ -412,12 +412,18 @@ async function answer(request, env) {
   if (!ready) {
     return new Response("hermet dev is starting (the local database is being set up). Try again in a moment.\n", { status: 503, headers: { "retry-after": "1", "cache-control": "no-store" } });
   }
-  redirects ??= parseRedirects(env.REDIRECTS);
   const base = env.BASE_PATH ?? "";
   if (base && url.pathname === base) return new Response(null, { status: 307, headers: { location: `${base}/${url.search}` } });
   if (base && !url.pathname.startsWith(`${base}/`)) {
     return new Response(`This site is under ${base}/ (base_path in cloudflare.rs), and ${url.pathname} is not. In production the site at the root of the host answers it.\nOpen ${url.origin}${base}/\n`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
   }
+  return publicFile(request, env, url, async () => env.SITE.fetch(await toSite(request, env)));
+}
+
+// What Static Assets answers for a URL: _redirects, then the file, and what `missing` gives for a URL with neither
+async function publicFile(request, env, url, missing) {
+  redirects ??= parseRedirects(env.REDIRECTS);
+  const base = env.BASE_PATH ?? "";
   let pathname = url.pathname;
   let proxied = false;
   const rule = redirectFor(redirects, pathname);
@@ -435,7 +441,7 @@ async function answer(request, env) {
   if (!intent) {
     // A 200 rule that names no file is a 404 here; anything else is the site's
     if (proxied) return withHeaders(env, url, new Response(null, { status: 404 }));
-    return env.SITE.fetch(await toSite(request, env));
+    return missing();
   }
   if (request.method !== "GET" && request.method !== "HEAD") return withHeaders(env, url, new Response(null, { status: 405 }));
   const destination = base + encodePath(intent.redirect ?? decoded);
@@ -452,3 +458,9 @@ async function answer(request, env) {
   if (!request.headers.has("authorization") && !request.headers.has("range")) headers.set("cache-control", "public, max-age=0, must-revalidate");
   return withHeaders(env, url, new Response(request.method === "HEAD" ? null : found.body, { headers }));
 }
+
+// The binding of the public files (bindings::assets()): the site's Worker asks by the public URL, with the base path. What
+// has no file is a 404, and does not go back to the Worker.
+export const Assets = {
+  fetch: (request, env) => publicFile(request, env, new URL(request.url), async () => new Response(null, { status: 404 })),
+};

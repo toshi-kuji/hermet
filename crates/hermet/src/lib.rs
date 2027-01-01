@@ -25,6 +25,7 @@ macro_rules! markdown {
     };
 }
 mod identity;
+mod images;
 mod prerender;
 mod program;
 mod queue;
@@ -92,7 +93,8 @@ pub use upload::{IncomingFile, SentFile, Upload};
 pub use value::{
     escape_attr, escape_text, placeholder_content, shared_placeholder_name, AttrValue, Closed,
     DocumentTemplate, EmbeddableTemplate, ExternalUrl, Islands, LocalUrl, Markup, PageMarkup,
-    PlaceholderContent, SrcsetUrl, Template, TextValue, TrustedHtml, Url,
+    PlaceholderContent, Srcset, SrcsetField, SrcsetUrl, SrcsetValue, Template, TextValue,
+    TrustedHtml, Url,
 };
 pub use webhook::{
     constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT,
@@ -132,7 +134,10 @@ pub use login::{
 mod runtime;
 pub use runtime::*;
 
-pub use binding::{Ai, BindingName, Consumer, DurableObject, Email, Kv, Queue, RateLimit, D1, R2};
+pub use binding::{
+    Ai, Assets, BindingName, Consumer, DurableObject, Email, Images, Kv, Queue, RateLimit, D1, R2,
+};
+pub use images::{ImageRoute, ImageRouteAt, OriginalName};
 pub use queue::{MessageOf, QueueSender};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
