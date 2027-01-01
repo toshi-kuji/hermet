@@ -1222,6 +1222,10 @@ pub struct Worker {
     /// does not say
     revocation_record: Option<RevocationRecord>,
     domains: Vec<String>,
+    /// The domain for Previews alone (`Worker::preview_domain`)
+    preview_domain: Option<String>,
+    /// The domains for Previews that the Worker gives up (`Worker::preview_domain_detached`)
+    preview_domains_detached: Vec<String>,
     workers_dev: Option<bool>,
     preview_urls: Option<bool>,
 }
@@ -1249,6 +1253,8 @@ impl Worker {
             websockets: None,
             revocation_record: None,
             domains: Vec::new(),
+            preview_domain: None,
+            preview_domains_detached: Vec::new(),
             workers_dev: None,
             preview_urls: None,
         }
@@ -1390,10 +1396,36 @@ impl Worker {
     ///
     /// - `hermet deploy` makes the Worker's custom domains this list: a domain in the list is attached (Cloudflare makes
     ///   its DNS record and certificate), and a domain attached before and no longer in the list is removed.
+    /// - The list is about production. A domain that serves Cloudflare's Worker Previews alone stays, whether or not
+    ///   [`Worker::preview_domain`] names it, and a domain in the list that serves Previews too keeps doing so. A domain that
+    ///   serves both and is not in the list stops the deploy: whether the Previews are to go too is not known.
     /// - An empty list (or no call) changes nothing: domains attached in the dashboard stay.
     /// - With a domain in the list, `workers.dev` is off unless [`Worker::workers_dev`] says `true`.
     pub fn domains<S: Into<String>>(mut self, domains: impl IntoIterator<Item = S>) -> Self {
         self.domains = domains.into_iter().map(Into::into).collect();
+        self
+    }
+    /// A custom domain for Cloudflare's Worker Previews alone: a host name (`preview.example.com`) of a zone in the same
+    /// Cloudflare account. A Preview answers at a name under it (`fix-login.preview.example.com`); the host itself does not
+    /// answer, and production does not use it. In Wrangler this is a custom domain with `previews_enabled` on and
+    /// `enabled` off.
+    ///
+    /// - `hermet deploy` attaches it, and leaves the Worker's other domains as they are. It is no production domain:
+    ///   `workers.dev` and the preview URLs stay as they are without it.
+    /// - Without the call, a deploy leaves such a domain as it is. To take it off, write
+    ///   [`Worker::preview_domain_detached`].
+    pub fn preview_domain(mut self, domain: impl Into<String>) -> Self {
+        self.preview_domain = Some(domain.into());
+        self
+    }
+    /// Takes the Worker off a domain that serves Previews alone: `.preview_domain_detached("preview.example.com")` in the
+    /// place of its [`Worker::preview_domain`], and deploy. Hermet's own, like [`triggers::fetch_detached`].
+    ///
+    /// The domain is removed if it is this Worker's and serves Previews alone. If it serves production too, or is another
+    /// Worker's, the deploy stops before it changes any domain. If it is not there, nothing happens, and the line can go.
+    /// One call names one domain.
+    pub fn preview_domain_detached(mut self, domain: impl Into<String>) -> Self {
+        self.preview_domains_detached.push(domain.into());
         self
     }
     /// For a site with sessions and a route ([`triggers::fetch`]): the hosts of its routes where the session cookie may be
@@ -2255,6 +2287,38 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             )));
         }
     }
+    // The domains for Previews: host names too, each with one use
+    let detached = &worker.preview_domains_detached;
+    for (call, domain) in worker
+        .preview_domain
+        .iter()
+        .map(|d| ("preview_domain", d))
+        .chain(detached.iter().map(|d| ("preview_domain_detached", d)))
+    {
+        if is_placeholder(domain) {
+            return Err(ConfigError::Placeholder(format!(
+                "the domain of Worker::{call}(\"{domain}\") is still a placeholder (<…>)"
+            )));
+        }
+        if !host_name_ok(domain) {
+            return Err(ConfigError::Invalid(format!(
+                "the domain of Worker::{call}({domain:?}) is not a host name. Write the name alone, in lower case (\"preview.example.com\"): no https://, no path, no port and no *"
+            )));
+        }
+        if worker.domains.contains(domain) {
+            return Err(ConfigError::Invalid(format!("{domain} is named in Worker::domains, for production, and in Worker::{call}, for Previews alone. Keep one of the two")));
+        }
+    }
+    for (i, domain) in detached.iter().enumerate() {
+        if detached[..i].contains(domain) {
+            return Err(ConfigError::Invalid(format!(
+                "Worker::preview_domain_detached({domain:?}) is written twice"
+            )));
+        }
+        if worker.preview_domain.as_ref() == Some(domain) {
+            return Err(ConfigError::Invalid(format!("the domain {domain} is both added (Worker::preview_domain) and removed (Worker::preview_domain_detached). Keep one of the two")));
+        }
+    }
     // Routes: a host name and a path. The whole host is a custom domain's (`Worker::domains`)
     for (i, pattern) in worker.routes.iter().enumerate() {
         if is_placeholder(pattern) {
@@ -2894,6 +2958,16 @@ impl Resolved {
         &self.worker.domains
     }
 
+    /// The domain for Previews alone, as written in [`Worker::preview_domain`].
+    pub fn preview_domain(&self) -> Option<&str> {
+        self.worker.preview_domain.as_deref()
+    }
+
+    /// The domains for Previews that the Worker gives up, as written in [`Worker::preview_domain_detached`].
+    pub fn preview_domains_detached(&self) -> &[String] {
+        &self.worker.preview_domains_detached
+    }
+
     /// The routes with a path, as written in [`triggers::fetch`].
     pub fn routes(&self) -> &[String] {
         &self.worker.routes
@@ -3332,8 +3406,21 @@ impl Resolved {
             list("routes_detached", &self.worker.routes_detached),
             list("shared_session_hosts", &self.worker.shared_session_hosts)
         );
+        // The domains for Previews likewise: `wrangler dev` has no use for them
+        let preview_domains = format!(
+            "{}{}",
+            self.worker
+                .preview_domain
+                .as_ref()
+                .map(|domain| format!(",\"preview_domain\":{}", json_string(domain)))
+                .unwrap_or_default(),
+            list(
+                "preview_domains_detached",
+                &self.worker.preview_domains_detached
+            )
+        );
         // The record of revocations has no key here: its class and its binding in "wrangler" say all of it
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{base_path}{service_worker}{websockets}{routes}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{base_path}{service_worker}{websockets}{routes}{preview_domains}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -5979,6 +6066,44 @@ mod tests {
         })
         .unwrap();
         assert!(r.to_json().ends_with(",\"routes_detached\":[\"example.com/old/*\"],\"shared_session_hosts\":[\"example.com\"]}") && !r.wrangler_json().contains("old"), "{}", r.to_json());
+        // The domains for Previews: beside Wrangler's settings, and no production domain
+        let r = worker(|w| {
+            w.preview_domain("preview.example.com")
+                .preview_domain_detached("old.example.com")
+                .preview_domain_detached("older.example.com")
+        })
+        .unwrap();
+        assert!(r.to_json().ends_with(",\"preview_domain\":\"preview.example.com\",\"preview_domains_detached\":[\"old.example.com\",\"older.example.com\"]}") && !r.wrangler_json().contains("example.com"), "{}", r.to_json());
+        assert!(r.domains().is_empty() && r.workers_dev() && r.preview_urls());
+        for (of, said) in [
+            (
+                (|w| w.preview_domain("https://preview.example.com")) as fn(Worker) -> Worker,
+                "the domain of Worker::preview_domain(\"https://preview.example.com\") is not a host name",
+            ),
+            (
+                |w| w.preview_domain_detached("<your domain>"),
+                "the domain of Worker::preview_domain_detached(\"<your domain>\") is still a placeholder",
+            ),
+            (
+                |w| w.domains(["a.example.com"]).preview_domain("a.example.com"),
+                "a.example.com is named in Worker::domains, for production, and in Worker::preview_domain, for Previews alone",
+            ),
+            (
+                |w| w.domains(["a.example.com"]).preview_domain_detached("a.example.com"),
+                "and in Worker::preview_domain_detached, for Previews alone",
+            ),
+            (
+                |w| w.preview_domain("a.example.com").preview_domain_detached("a.example.com"),
+                "the domain a.example.com is both added (Worker::preview_domain) and removed (Worker::preview_domain_detached)",
+            ),
+            (
+                |w| w.preview_domain_detached("a.example.com").preview_domain_detached("a.example.com"),
+                "Worker::preview_domain_detached(\"a.example.com\") is written twice",
+            ),
+        ] {
+            let e = worker(of).unwrap_err().to_string();
+            assert!(e.contains(said), "{e}");
+        }
         assert!(
             worker(|w| w.triggers([triggers::fetch_detached("example.com/api/*")]))
                 .unwrap()

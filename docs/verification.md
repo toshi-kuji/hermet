@@ -95,6 +95,17 @@ In both runs the domain's settings were changed through the API, not in the dash
 
 Not run: a host name that has a DNS record of its own (the token of the check could not make a DNS record).
 
+**The API called directly, on 2027-01-01** (throwaway Workers, all removed afterwards). Since [#87](https://github.com/toshi-kuji/hermet/issues/87), `hermet deploy` no longer sends the list: it attaches and removes domains one by one.
+
+| Case | What was seen |
+|---|---|
+| The list sent without a domain that serves Previews alone | The domain is removed |
+| The list sent with it, with the same settings | It stays |
+| One domain that another Worker has, attached with `PUT /workers/domains` | Cloudflare refuses it: 409, code 100116 |
+| A domain for Previews alone, on a Worker without a production deployment | Cloudflare refuses it: code 100124 |
+
+Not run: the command that changes domains one by one, against the real API. It was tested against a mock API.
+
 ## The `_headers` rule limit and merging
 
 ### Why 100

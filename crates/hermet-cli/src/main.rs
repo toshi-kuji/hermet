@@ -26,6 +26,7 @@ mod config_runner;
 mod d1;
 mod deploy;
 mod dev;
+mod domains;
 mod help;
 mod json;
 mod manifest_check;

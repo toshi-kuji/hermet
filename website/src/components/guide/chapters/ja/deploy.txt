@@ -268,8 +268,8 @@ A domain of your own
 To serve the site on a domain of your own, list the host names with `.domains([...])` on the mode's Worker. It is the `domains` setting of Cloudflare's `cloudflare.config.ts`. The domain must be a zone in the same Cloudflare account.
 サイトを自分のドメインで配信するには、モードのWorkerに`.domains([...])`でホスト名を並べます。Cloudflareの`cloudflare.config.ts`の`domains`にあたる設定です。ドメインは、同じCloudflareアカウントのゾーンでなければなりません。
 
-A deploy makes the Worker's custom domains this list. It attaches each name in the list, and Cloudflare makes the DNS record and the certificate. It removes a name that the Worker had and the list does not have. The result of the deploy names both.
-デプロイすると、Workerのカスタムドメインは、この一覧のとおりになります。一覧の名前をそれぞれWorkerに割り当て、DNSレコードと証明書はCloudflareが作ります。Workerにあって一覧にない名前は外します。どちらも、デプロイの結果に表示されます。
+A deploy makes the Worker's production domains this list. It attaches each name in the list, and Cloudflare makes the DNS record and the certificate. It removes a name that the Worker had and the list does not have. The result of the deploy names both. A domain that you attach in the dashboard while the deploy runs stays.
+デプロイすると、Workerの本番用のドメインは、この一覧のとおりになります。一覧の名前をそれぞれWorkerに割り当て、DNSレコードと証明書はCloudflareが作ります。Workerにあって一覧にない名前は外します。どちらも、デプロイの結果に表示されます。デプロイ中にダッシュボードでつないだドメインは、そのまま残ります。
 
 If you do not write `.domains`, a deploy leaves the Worker's domains as they are. A domain that you attached in the Cloudflare dashboard stays. The `workers.dev` address and the preview URLs can then be on beside it, and WAF rules, rate limits and an Access application for your domain do not apply there. The deploy warns about this. To turn both off, write `.workers_dev(false).preview_urls(false)`.
 `.domains`を書かなければ、デプロイしてもWorkerのドメインは変わりません。Cloudflareのダッシュボードでつないだドメインは、そのまま残ります。このとき、`workers.dev`のアドレスとプレビューURLも有効なままのことがあります。自分のドメインに設定したWAFのルール、レート制限、Accessのアプリケーションは、そこには効きません。デプロイすると、警告が出ます。両方を無効にするには、`.workers_dev(false).preview_urls(false)`を書きます。
@@ -280,14 +280,29 @@ With a domain, the `workers.dev` address and the preview URLs are off if you wri
 Testing an API with a script on `workers.dev` or a preview URL? Cloudflare’s [Browser Integrity Check](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#browser-integrity-check-on-workersdev) can return error 1010 before your Worker runs, so the request is missing from its logs. Send a `User-Agent` that identifies your program. The check is always on there. On a custom domain you can make an exception for just the paths that need it.
 `workers.dev`やプレビューURLで、スクリプトからAPIを試すときは注意してください。Cloudflareの[Browser Integrity Check](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#browser-integrity-check-on-workersdev)（英語）が、Workerが動く前にエラー1010を返すことがあり、そのリクエストはWorkerのログに出ません。プログラムがわかる`User-Agent`を送ってください。`workers.dev`とプレビューURLでは、この確認は常に有効です。カスタムドメインなら、必要なパスだけを例外にできます。
 
-If a name is another Worker's custom domain, or already has a DNS record, the deploy stops and says which name. For a Worker that already exists, it stops before writing anything. On the first deploy, it stops at the custom domain step, after the Worker is uploaded. It changes no domain, and it leaves `workers.dev` as it was, so the site keeps the address it had. Free the name in the Cloudflare dashboard, then run the same command again.
-名前が、別のWorkerのカスタムドメインになっているときや、すでにDNSレコードがあるときは、デプロイが止まり、どの名前かを示します。すでにあるWorkerでは、何も書き込まずに止まります。最初のデプロイでは、Workerをアップロードしたあとの、カスタムドメインの手順で止まります。ドメインは何も変えず、`workers.dev`もそのままなので、サイトのアドレスは変わりません。Cloudflareのダッシュボードでその名前を空けてから、同じコマンドをもう一度実行してください。
+If a name is another Worker's custom domain, or already has a DNS record, the deploy stops and says which name. For a Worker that already exists, it stops before writing anything. On the first deploy, it stops at the custom domain step, after the Worker is uploaded. It leaves `workers.dev` as it was, so the site keeps the address it had. Free the name in the Cloudflare dashboard, then run the same command again.
+名前が、別のWorkerのカスタムドメインになっているときや、すでにDNSレコードがあるときは、デプロイが止まり、どの名前かを示します。すでにあるWorkerでは、何も書き込まずに止まります。最初のデプロイでは、Workerをアップロードしたあとの、カスタムドメインの手順で止まります。`workers.dev`はそのままなので、サイトのアドレスは変わりません。Cloudflareのダッシュボードでその名前を空けてから、同じコマンドをもう一度実行してください。
 
-The deploy also stops in the same way, and changes no domain, when a name in the list is the Worker's own domain with other settings, such as preview traffic turned on in the dashboard. Set the domain back to production traffic only in the dashboard, then deploy again. The site stays up while you do this.
-一覧の名前が、このWorker自身のドメインでも、設定が違うとき（ダッシュボードでプレビューのトラフィックを有効にしたときなど）は、同じようにデプロイが止まり、ドメインは変わりません。ダッシュボードで、本番のトラフィックだけに戻してから、もう一度デプロイしてください。その間も、サイトは動き続けます。
+The deploy does not change what an attached domain serves. A domain in the list that also serves Cloudflare's Worker Previews keeps doing so. If a name in the list serves Previews alone, the deploy stops and changes no domain. Change it in the dashboard, or name another host.
+すでにつないであるドメインの用途は、デプロイでは変わりません。一覧のドメインがCloudflareのWorker Previewsにも使われていれば、そのまま使えます。一覧の名前がPreview専用のドメインなら、デプロイが止まり、ドメインは何も変わりません。ダッシュボードで用途を変えるか、別のホスト名を書いてください。
 
 Write the host name alone: no `https://`, no path and no `*`. To put a Worker on part of a domain, use [a route](#a-path-of-an-existing-host).
 書くのはホスト名だけです。`https://`、パス、`*`は付けません。ドメインの一部だけでWorkerを動かすには、[ルート](#a-path-of-an-existing-host)を使います。
+
+A domain for Previews
+Preview専用のドメイン
+
+Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) can answer on a domain of your own. Name a host for them with `.preview_domain("preview.example.com")`. A Preview named `fix-login` is then at `fix-login.preview.example.com`. The host itself does not answer, and production does not use it. Hermet has no command that makes a Preview yet.
+Cloudflareの[Worker Previews](https://developers.cloudflare.com/workers/previews/)（英語）は、自分のドメインでも表示できます。そのためのホスト名を、`.preview_domain("preview.example.com")`で決めます。`fix-login`という名前のPreviewは、`fix-login.preview.example.com`になります。このホスト自体は応答せず、本番でも使いません。Previewを作るコマンドは、Hermetにはまだありません。
+
+`.domains` is about production, and `.preview_domain` is about Previews. If you write only one of them, a deploy leaves the domains of the other kind as they are. The same name in both is an error.
+`.domains`は本番用、`.preview_domain`はPreview用の設定です。片方だけを書いた場合、もう片方のドメインは、デプロイしてもそのまま残ります。同じ名前を両方に書くとエラーになります。
+
+In the dashboard, you can have one domain serve production and Previews. If you take such a domain out of a `.domains` list, the deploy stops before it changes any domain, because it does not know whether the Previews are to go too. Keep the name in the list, or change the domain in the dashboard.
+ダッシュボードでは、1つのドメインを本番とPreviewの両方に使うこともできます。そのドメインを`.domains`の一覧から消すと、Previewもやめるのかどうかがわからないため、ドメインを変える前にデプロイが止まります。一覧に名前を残すか、ダッシュボードでドメインの設定を変えてください。
+
+To take a domain for Previews off, write `.preview_domain_detached("preview.example.com")` instead of `.preview_domain`, and deploy. Then you can take the line out. If you only take out `.preview_domain`, the domain stays.
+Preview専用のドメインを外すには、`.preview_domain`の代わりに`.preview_domain_detached("preview.example.com")`と書いて、デプロイします。そのあと、この行は消せます。`.preview_domain`の行を消しただけでは、ドメインは残ります。
 
 A path of an existing host
 既存のホストのパス
