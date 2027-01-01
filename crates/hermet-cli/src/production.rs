@@ -6,6 +6,7 @@
 use crate::{
     access,
     api::{Api, Body, Reply},
+    d1,
     json::Json,
 };
 
@@ -42,6 +43,12 @@ pub(crate) fn databases(api: &Api, name: &str) -> Result<Vec<Database>, String> 
                     "a D1 database of the version {version}"
                 )));
             };
+            // Compared with an ID in this form. Anything else would differ from it, and say nothing
+            if !d1::d1_id_ok(id) {
+                return Err(unexpected(&format!(
+                    "the ID of a D1 database of the version {version}"
+                )));
+            }
             let database = Database {
                 binding: name.to_string(),
                 id: id.to_string(),

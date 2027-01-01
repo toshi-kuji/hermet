@@ -2061,6 +2061,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     ) else {
         return Ok(ExitCode::from(1));
     };
+    // In every command that is suggested below: without it, the command is about the database of `default`
+    let flag = &checked.words.flag;
     // Before the database is read: it may be production's
     if preview {
         if let Err(why) = not_in_production(&api, &checked, binding, &db) {
@@ -2086,7 +2088,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         }
     };
     if has_wrangler && !has_history && !mark {
-        println!("Failed: this database has Wrangler's migration history ({WRANGLER_HISTORY}) and none of Hermet's: its files would run a second time. To start on it, record them as applied without running them: hermet d1 migrate {binding} --mark-applied (--plan with it shows the comparison first). No migration was applied");
+        println!("Failed: this database has Wrangler's migration history ({WRANGLER_HISTORY}) and none of Hermet's: its files would run a second time. To start on it, record them as applied without running them: hermet d1 migrate {binding}{flag} --mark-applied (--plan with it shows the comparison first). No migration was applied");
         return Ok(ExitCode::from(1));
     }
     if has_wrangler && !has_history {
@@ -2140,17 +2142,12 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         );
         if check && !plan.pending.is_empty() {
             println!(
-                "Not applied yet: {}. Apply with: hermet d1 migrate {binding}{}",
+                "Not applied yet: {}. Apply with: hermet d1 migrate {binding}{flag}",
                 plan.pending
                     .iter()
                     .map(|m| m.name.as_str())
                     .collect::<Vec<_>>()
-                    .join(", "),
-                match env.as_deref() {
-                    Some(m) => format!(" --mode {m}"),
-                    None if preview => " --preview".to_string(),
-                    None => String::new(),
-                }
+                    .join(", ")
             );
             return Ok(ExitCode::from(1));
         }
@@ -2194,11 +2191,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                         }
                         // No answer and no record yet: D1 may still be applying it, and its record would come with it
                         Failure::NoAnswer(_) => {
-                            println!("Failed: {} (no answer: {}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name, failure.text());
+                            println!("Failed: {} (no answer: {}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding}{flag} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name, failure.text());
                         }
                     },
                     Err(why) => {
-                        println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding} --plan once the database answers, before anything else", m.name, failure.text());
+                        println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding}{flag} --plan once the database answers, before anything else", m.name, failure.text());
                     }
                 }
                 return Ok(ExitCode::from(1));

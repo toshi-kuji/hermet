@@ -33,6 +33,7 @@ use hermet_build::{diag::json_string, json::Json};
 
 const DB: &str = "11111111-2222-3333-4444-555555555555";
 const PREVIEW_DB: &str = "aaaaaaaa-2222-3333-4444-555555555555";
+const STAGING_DB: &str = "bbbbbbbb-2222-3333-4444-555555555555";
 
 enum MarkBatchFail {
     /// D1 refuses the batch (rolled back; nothing committed)
@@ -58,6 +59,8 @@ struct State {
     broken: bool,
     /// The record of a LOSE_PENDING batch, not in the history yet: (name, sha256)
     pending: Option<(String, String)>,
+    /// The ID of the database of every D1 request, in order
+    databases: Vec<String>,
     /// What is asked about the Worker that serves production: (the end of the path, the answer)
     production: Vec<(&'static str, String)>,
     /// The paths of those requests, in order
@@ -153,12 +156,14 @@ fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
             return Answer::Json(reply.clone());
         }
     }
-    if ![DB, PREVIEW_DB]
+    if ![DB, PREVIEW_DB, STAGING_DB]
         .iter()
         .any(|db| path.ends_with(&format!("/accounts/acct123/d1/database/{db}/query")))
     {
         return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"unexpected path\"}],\"result\":null}".to_string());
     }
+    let database = path.rsplit('/').nth(1).unwrap_or_default().to_string();
+    state.lock().unwrap().databases.push(database);
     let req = Json::parse(body).unwrap_or_else(|| panic!("invalid JSON request body: {body}"));
     let mut s = state.lock().unwrap();
     let insert_sql = "INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)";
@@ -1445,8 +1450,9 @@ fn previews_have_their_own_database_and_productions_is_never_touched() {
             format!(
                 r#"use hermet_config::*;
 pub const APP_DB: D1 = D1::binding("APP_DB");
-pub fn site() -> Site {{ Site::new(default){call} }}
+pub fn site() -> Site {{ Site::new(default).mode("staging", staging){call} }}
 fn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().worker(Worker::new("migrate-site").compatibility_date("2026-11-13").env(APP_DB, bindings::d1().id("{production}").name("migrate-site-db")))) }}
+fn staging(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().worker(Worker::new("migrate-site-staging").compatibility_date("2026-11-13").env(APP_DB, bindings::d1().id("{STAGING_DB}")))) }}
 #[allow(dead_code)]
 fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP_DB, bindings::d1().id("{PREVIEW_DB}").name("for-previews"))) }}
 "#
@@ -1559,6 +1565,16 @@ fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP
             ("deployments", deployments.clone()),
             ("versions/a1", version(r#"{"type":"d1","name":"APP_DB"}"#)),
         ],
+        // An ID that is not one: it differs from every database's, which says nothing
+        vec![
+            ("deployments", deployments.clone()),
+            ("versions/a1", version(&d1("APP_DB", ""))),
+        ],
+        vec![
+            ("deployments", deployments.clone()),
+            ("versions/a1", version(&d1("APP_DB", DB))),
+            ("versions/b2", version(&d1("APP_DB", "aaaaaaaa22223333"))),
+        ],
     ] {
         production(answers.clone());
         let (code, out) = run(&["--preview"]);
@@ -1594,15 +1610,76 @@ fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP
     );
     assert_eq!(mock.applied(), ["0001_items.sql"]);
 
+    // Recorded without running, in the same database
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.history.clear();
+        s.schema = vec![(
+            "items".into(),
+            "CREATE TABLE items (id INTEGER PRIMARY KEY)".into(),
+        )];
+    }
+    let (code, out) = run(&["--preview", "--mark-applied"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(mock.applied(), ["0001_items.sql"]);
+
     // Never deployed, as Cloudflare says it: nothing to compare with
     for none in [bad(10007), good(r#"{"deployments":[]}"#)] {
         production(vec![("deployments", none)]);
         let (code, out) = run(&["--preview", "--check"]);
         assert_eq!(code, Some(0), "{out}");
     }
-    // Without --preview the Worker is not asked about
+
+    // A command that is suggested is about the same database: for Previews, and for a mode that is named. The history of
+    // Wrangler, an answer that was lost with the file not in the history, and a history that cannot be read after it
+    let file = site.join("db/migrations/APP_DB/0002_more.sql");
+    for target in [&["--preview"][..], &["--mode", "staging"]] {
+        let flag = target.join(" ");
+        {
+            let mut s = mock.state.lock().unwrap();
+            (s.created, s.wrangler) = (false, true);
+            s.history.clear();
+        }
+        let (code, out) = run(target);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(
+            out.contains(&format!("hermet d1 migrate APP_DB {flag} --mark-applied")),
+            "{out}"
+        );
+        for (sql, after) in [("LOSE_PENDING", "before"), ("LOSE_ALL", "once")] {
+            fs::write(&file, format!("CREATE TABLE more (id INTEGER); -- {sql}\n")).unwrap();
+            mock.state.lock().unwrap().wrangler = false;
+            let (code, out) = run(target);
+            assert_eq!(code, Some(1), "{out}");
+            assert!(
+                out.contains(&format!(
+                    "run hermet d1 migrate APP_DB {flag} --plan {after}"
+                )),
+                "{out}"
+            );
+        }
+        let mut s = mock.state.lock().unwrap();
+        s.broken = false;
+        s.pending = None;
+        // Each of them reached its own database, and no other
+        let own = if flag == "--preview" {
+            PREVIEW_DB
+        } else {
+            STAGING_DB
+        };
+        let databases = std::mem::take(&mut s.databases);
+        assert!(
+            !databases.is_empty() && databases.iter().all(|db| db == own),
+            "{flag}: {databases:?}"
+        );
+    }
+    fs::remove_file(&file).unwrap();
+
+    // Without --preview the Worker is not asked about, and the database is production's
     production(Vec::new());
     assert_eq!(run(&["--plan"]).0, Some(0));
     assert!(asked().is_empty());
+    let databases = mock.state.lock().unwrap().databases.clone();
+    assert!(!databases.is_empty() && databases.iter().all(|db| db == DB));
     let _ = fs::remove_dir_all(site.parent().unwrap());
 }
