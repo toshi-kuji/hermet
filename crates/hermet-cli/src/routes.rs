@@ -91,18 +91,24 @@ pub(crate) fn asked_for<'a>(url: &str, html: &str, files: &[&'a str]) -> Vec<&'a
             .as_deref()
             .filter(|_| code)
             .unwrap_or_default();
+        // Resolved here once, not again for every file
+        let mut urls = Vec::new();
+        let mut style = "";
+        for (name, value) in &element.attrs {
+            match name.as_str() {
+                "src" | "href" | "poster" | "data" | "xlink:href" => {
+                    urls.extend(prerender::resolve(url, value));
+                }
+                "srcset" | "imagesrcset" => urls.extend(
+                    prerender::srcset_urls(value)
+                        .filter_map(|value| prerender::resolve(url, value)),
+                ),
+                "style" => style = value,
+                _ => {}
+            }
+        }
         let named = |file: &str| {
-            let is = |value: &str| prerender::resolve(url, value).as_deref() == Some(&file[1..]);
-            code.contains(file)
-                || element
-                    .attrs
-                    .iter()
-                    .any(|(name, value)| match name.as_str() {
-                        "src" | "href" | "poster" | "data" | "xlink:href" => is(value),
-                        "srcset" | "imagesrcset" => prerender::srcset_urls(value).any(is),
-                        "style" => value.contains(file),
-                        _ => false,
-                    })
+            code.contains(file) || style.contains(file) || urls.iter().any(|url| url == &file[1..])
         };
         found.extend(files.iter().copied().filter(|file| named(file)));
     }
@@ -1038,6 +1044,14 @@ mod tests {
             ("<link rel=preload as=image imagesrcset=\"/cdn/w=1,q=2/a.png 1x, /static/big.4.svg 2x\">", "/static/big.4.svg"),
             ("<style>a{background:url(\"/static/logo.3.svg\")}</style>", "/static/logo.3.svg"),
             ("<a href=\"/static/logo.3.svg\">the logo</a>", "/static/logo.3.svg"),
+            ("<video poster=\"/static/logo.3.svg\"></video>", "/static/logo.3.svg"),
+            ("<object data=\"../static/big.4.svg\"></object>", "/static/big.4.svg"),
+            ("<svg><use xlink:href=\"/static/logo.3.svg#mark\"/></svg>", "/static/logo.3.svg"),
+            ("<div style=\"background:url(&quot;/static/logo.3.svg&quot;)\"></div>", "/static/logo.3.svg"),
+            // One element that asks in its URLs, its style and its code, and a file that two elements ask for
+            ("<script src=\"/assets/app.1.js\" style=\"background:url(/static/big.4.svg)\">\"/sw.js\"</script><a href=\"../assets/app.1.js\"></a>", "/assets/app.1.js /static/big.4.svg /sw.js"),
+            // The first of two attributes of the same name counts
+            ("<img src=\"/static/logo.3.svg\" SRC=\"/static/big.4.svg\">", "/static/logo.3.svg"),
         ] {
             assert_eq!(asked(html), expected, "{html}");
         }
