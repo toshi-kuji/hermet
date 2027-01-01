@@ -104,6 +104,46 @@ fn a_url_that_could_be_two_candidates_is_refused() {
     }
 }
 
+/// The only candidate of a list, in a field that holds the `SrcsetUrl` behind a reference: these compiled before `Srcset`
+/// could be the whole value too.
+#[test]
+fn the_value_may_be_behind_a_reference() {
+    struct Behind {
+        by_ref: &'static SrcsetUrl,
+        by_ref_ref: &'static &'static SrcsetUrl,
+        boxed: Box<SrcsetUrl>,
+        rc: std::rc::Rc<SrcsetUrl>,
+        arc: std::sync::Arc<SrcsetUrl>,
+        cow: std::borrow::Cow<'static, SrcsetUrl>,
+        list: &'static Srcset,
+    }
+    hermet::template!(Behind, "testdata/SrcsetBehind.html");
+    const PHOTOS: ImageRoute = ImageRoute::r2(
+        "/photos",
+        hermet::Images::binding("IMAGES"),
+        hermet::R2::binding("PHOTOS"),
+    )
+    .widths(&[400])
+    .cache(Cache::Ttl(60));
+    let url = || candidate("/a.png");
+    let by_ref: &'static SrcsetUrl = Box::leak(Box::new(url()));
+    let html = Behind {
+        by_ref,
+        by_ref_ref: Box::leak(Box::new(by_ref)),
+        boxed: url().into(),
+        rc: url().into(),
+        arc: url().into(),
+        cow: std::borrow::Cow::Owned(url()),
+        list: Box::leak(Box::new(PHOTOS.srcset("a.jpg").unwrap())),
+    }
+    .to_html();
+    assert_eq!(html.matches(r#"srcset="/a.png""#).count(), 6, "{html}");
+    assert!(
+        html.contains(r#"srcset="/photos/400/a.jpg 400w""#),
+        "{html}"
+    );
+}
+
 #[test]
 fn material_for_the_browser() {
     let mut cases = Vec::new();

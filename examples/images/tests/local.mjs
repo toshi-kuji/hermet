@@ -164,7 +164,7 @@ for (const [name, code, photo, asset] of [
     assert.ok(!photos.body.includes(String(code)) && !photos.body.includes("test"), photos.body);
     if (asset === 200) {
       assert.ok(pictures.bytes.equals(JPEG));
-      assert.deepEqual([pictures.headers["content-type"], pictures.headers["cache-control"], pictures.headers.vary], ["image/jpeg", "no-cache", "Accept"]);
+      assert.deepEqual([pictures.headers["content-type"], pictures.headers["cache-control"], pictures.headers.vary], ["image/jpeg", "no-store", "Accept"]);
     }
   });
 }

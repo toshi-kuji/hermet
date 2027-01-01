@@ -162,8 +162,8 @@ const fn str_eq(a: &str, b: &str) -> bool {
 pub struct Closed(pub(crate) Markup);
 impl DocumentTemplate for Closed {}
 
-/// A marker that keeps `TextValue` and `AttrValue` from being implemented outside Hermet (sealed trait).
-/// This mod is not public, so a site crate cannot implement `Sealed`, and therefore cannot implement either trait.
+/// A marker that keeps `TextValue`, `AttrValue` and `SrcsetValue` from being implemented outside Hermet (sealed trait).
+/// This mod is not public, so a site crate cannot implement `Sealed`, and therefore cannot implement any of them.
 mod sealed {
     pub trait Sealed {}
 }
@@ -671,11 +671,18 @@ impl Srcset {
 }
 
 /// What fills `srcset="{field}"`, the only value of the attribute: a [`Srcset`], or the one candidate of a [`SrcsetUrl`].
-/// Nothing else does:
+/// Nothing else does, and only Hermet can implement it (for the same reason as `TextValue`):
 ///
 /// ```compile_fail,E0277
 /// let mut out = String::new();
 /// hermet::SrcsetValue::write_srcset(&hermet::Url::local("/a.png").unwrap(), &mut out);
+/// ```
+///
+/// ```compile_fail,E0277
+/// struct Raw(String);
+/// impl hermet::SrcsetValue for Raw {
+///     fn write_srcset(&self, out: &mut String) { out.push_str(&self.0) }
+/// }
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot fill `srcset`",
@@ -683,9 +690,38 @@ impl Srcset {
     note = "an `ImageRoute` makes a `Srcset` of every declared width: `PHOTOS.srcset(key)?`",
     note = "for one URL, `SrcsetUrl::new(url)?`, with its descriptor in the template: `srcset=\"{{small}} 640w, {{large}} 1280w\"`"
 )]
-pub trait SrcsetValue {
+pub trait SrcsetValue: sealed::Sealed {
     #[doc(hidden)]
     fn write_srcset(&self, out: &mut String);
+}
+
+impl sealed::Sealed for SrcsetUrl {}
+impl sealed::Sealed for Srcset {}
+
+impl<T: SrcsetValue + ?Sized> SrcsetValue for &T {
+    fn write_srcset(&self, out: &mut String) {
+        (**self).write_srcset(out);
+    }
+}
+
+// A field that holds the value behind one of these is written too, as a `Url` field is
+macro_rules! srcset_behind {
+    ($($t:ty),*) => {$(
+        impl<T: SrcsetValue> sealed::Sealed for $t {}
+        impl<T: SrcsetValue> SrcsetValue for $t {
+            fn write_srcset(&self, out: &mut String) {
+                (**self).write_srcset(out);
+            }
+        }
+    )*};
+}
+srcset_behind!(Box<T>, std::rc::Rc<T>, std::sync::Arc<T>);
+
+impl<T: SrcsetValue + Clone> sealed::Sealed for std::borrow::Cow<'_, T> {}
+impl<T: SrcsetValue + Clone> SrcsetValue for std::borrow::Cow<'_, T> {
+    fn write_srcset(&self, out: &mut String) {
+        (**self).write_srcset(out);
+    }
 }
 
 impl SrcsetValue for SrcsetUrl {
