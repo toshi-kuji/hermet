@@ -31,7 +31,7 @@ customElements.define("x-search", class extends HTMLElement {
         const li = row.content.firstElementChild.cloneNode(true);
         const a = li.querySelector("a");
         a.textContent = r.title;
-        a.setAttribute("href", "/articles/" + encodeURIComponent(r.slug));
+        a.setAttribute("href", hermet.siteUrl("/articles/" + encodeURIComponent(r.slug)));
         li.querySelector("p").textContent = r.summary;
         return li;
       });
@@ -57,7 +57,7 @@ customElements.define("x-search", class extends HTMLElement {
       status.textContent = "Searching…";
       let data = null;
       try {
-        const res = await fetch("/api/search?q=" + encodeURIComponent(q), { headers: { accept: "application/json" } });
+        const res = await fetch(hermet.siteUrl("/api/search?q=" + encodeURIComponent(q)), { headers: { accept: "application/json" } });
         if (res.ok) data = await res.json();
       } catch (_) {}
       if (mine !== latest) return; // a newer search has started

@@ -229,18 +229,21 @@ impl Scripts {
 /// is base64: nothing in it needs escaping, in JSON or inside `<script>`.
 ///
 /// `later` is the Client Island JS that is not loaded with the page: no name (the loader imports it by its URL), only its integrity.
-pub fn import_map(modules: &[BuiltModule], later: &[Later]) -> String {
+///
+/// The URLs of `modules` are as a page names them. Those of `later` are the paths the files are served at, and get
+/// `base_path` here, as in [`loader`].
+pub fn import_map(modules: &[BuiltModule], later: &[Later], base_path: &str) -> String {
     let imports: Vec<String> = modules
         .iter()
         .map(|m| format!("{:?}:{:?}", m.name, m.path))
         .collect();
     let integrity: Vec<String> = modules
         .iter()
-        .map(|m| (m.path, m.integrity))
+        .map(|m| (m.path.to_string(), m.integrity))
         .chain(
             later
                 .iter()
-                .map(|l| (l.path.as_str(), l.integrity.as_str())),
+                .map(|l| (format!("{base_path}{}", l.path), l.integrity.as_str())),
         )
         .map(|(path, integrity)| format!("{path:?}:\"sha256-{integrity}\""))
         .collect();
@@ -284,7 +287,7 @@ pub struct Later {
     pub elements: Vec<String>,
     /// When it is loaded (`load`)
     pub when: When,
-    /// Its URL: `/assets/<name>.<hash>.js`
+    /// The path it is served at, without the base path of the site: `/assets/<name>.<hash>.js`
     pub path: String,
     /// The base64 SHA-256 of its body
     pub integrity: String,
@@ -440,7 +443,7 @@ fn custom_element_name_ok(name: &str) -> bool {
 /// A file that several elements share is asked for once: all of its elements are taken out together, and if the import
 /// fails (the network) they are put back together, so the next time tries again (the next hover, the next time the
 /// element comes on screen, the next time the query starts to match).
-pub fn loader(later: &[Later]) -> String {
+pub fn loader(later: &[Later], base_path: &str) -> String {
     let map = |want: fn(&When) -> bool| -> String {
         let entries: Vec<String> = later
             .iter()
@@ -448,7 +451,7 @@ pub fn loader(later: &[Later]) -> String {
             .flat_map(|l| {
                 l.elements
                     .iter()
-                    .map(move |e| format!("[{e:?},{:?}]", l.path))
+                    .map(move |e| format!("[{e:?},{:?}]", format!("{base_path}{}", l.path)))
             })
             .collect();
         format!("new Map([{}])", entries.join(","))
@@ -766,11 +769,11 @@ mod tests {
             integrity: "BBB=".into(),
             body: String::new(),
         }];
-        assert_eq!(import_map(&modules, &[]), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\"}}");
+        assert_eq!(import_map(&modules, &[], ""), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\"}}");
         assert_eq!(
-            import_map(&[], &later),
+            import_map(&[], &later, ""),
             "{\"imports\":{},\"integrity\":{\"/assets/menu.2.js\":\"sha256-BBB=\"}}"
         );
-        assert_eq!(import_map(&modules, &later), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\",\"/assets/menu.2.js\":\"sha256-BBB=\"}}");
+        assert_eq!(import_map(&modules, &later, ""), "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-AAA=\",\"/assets/menu.2.js\":\"sha256-BBB=\"}}");
     }
 }

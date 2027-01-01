@@ -245,6 +245,10 @@ jobs:
           node-version: 26
       - name: The generated guide on hermet dev (tests/dev.mjs)
         run: sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.mjs http://127.0.0.1:8786
+      # The same pages under a base path (Config::base_path; Issue #625), with the parts this sample's render program adds
+      # itself: the registration of its Service Worker, its manifest and its icons
+      - name: The guide under a base path (scripts/check-base-path.mjs)
+        run: node ../../scripts/check-base-path.mjs /guide
 
   samples:
     name: Samples in a running Worker, on hermet dev (shop, law, the forms, the knowledge base, languages; macro and build checks)
@@ -597,6 +601,13 @@ jobs:
         run: |
           hermet build
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/forms.mjs http://127.0.0.1:8788
+      # A whole site under a path of its host (Config::base_path; Issue #625): the test builds the shop for /, /blog/ and
+      # /products/blog/, with nothing changed but the base path in cloudflare.rs, and starts hermet dev for each. Every link,
+      # form, script and stylesheet has the base path once, the three have the same pages, /blog goes to /blog/ with its
+      # query, the session cookies of the three do not touch each other, and "Add to cart" works in Chromium
+      - name: Shop - the same site at /, /blog/ and /products/blog/ (tests/base-path.mjs)
+        working-directory: examples/shop
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/base-path.mjs
       # How a Client Island's JS reaches the browser (examples/client-loading, Issue #53), in Chromium against hermet dev:
       # a library in src/modules/ (uPlot) loaded with import(), JS loaded on the first hover, keyboard focus or touch
       # (load="hover"), when its element comes on screen (load="visible") or a media query matches (load="media …"),
@@ -690,6 +701,16 @@ jobs:
           hermet build --mode local
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'node tests/local.mjs && node tests/next.mjs http://127.0.0.1:8801'
+      # The same flow at /blog (Config::base_path; Issue #625), with the cookies of a login at the root of the same host
+      # sent along: the two cookies of a login have names of their own there
+      - name: Login - the flow with a code sent by email, on a site under /blog (tests/local.mjs)
+        working-directory: examples/login
+        env:
+          LOGIN_BASE_PATH: /blog
+        run: |
+          hermet build --mode local
+          hermet-check-public
+          sh ../../scripts/with-hermet-dev.sh 8801 /blog/ local node tests/local.mjs http://127.0.0.1:8801/blog
       # Rooms on a WebSocket route (examples/rooms): the room names and the messages as JSON, the build, and the site
       # against hermet dev, which runs Hermet's two classes for the routes in the same local Worker. With a WebSocket
       # client on a plain socket (tests/local.mjs): the handshake and what the Gate refuses, a word that reaches the
@@ -788,6 +809,16 @@ jobs:
       - name: Pages from a folder of Markdown (examples/markdown/tests/markdown.mjs)
         working-directory: examples/markdown
         run: node tests/markdown.mjs
+      # The same pages under a base path (Config::base_path; Issue #625): scripts/check-base-path.mjs builds a sample at the
+      # root and under the path, and compares every page. Every link and image has the base path exactly once, those of
+      # a page function with body_with_images too, and so does a part a render package of its own makes before it writes
+      # the first page (examples/search). Each base path is also a path of the sample's own pages
+      - name: Markdown - the same pages under a base path (scripts/check-base-path.mjs)
+        working-directory: examples/markdown
+        run: node ../../scripts/check-base-path.mjs /docs
+      - name: Search - the pages of a render package of its own under a base path (scripts/check-base-path.mjs)
+        working-directory: examples/search
+        run: node ../../scripts/check-base-path.mjs /notes
       # A page generated at build time is not in the Worker (Page::prerender_each on wasm32 keeps neither its load nor its list
       # of URLs; Page::prerender, which has no list, keeps no load). Each page's text is in the generated HTML, and must
       # not be in the Wasm of the same build: the note (prerender_each), the about page (prerender), the page in a

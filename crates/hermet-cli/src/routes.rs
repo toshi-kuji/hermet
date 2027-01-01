@@ -13,7 +13,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use hermet_build::{Diagnostic, Severity, CONFIG_RS};
-use hermet_syntax::prerender;
+use hermet_syntax::{base_path, prerender};
 
 use crate::{
     access,
@@ -119,6 +119,8 @@ pub(crate) struct Pages<'a> {
     pub(crate) generated: &'a [(String, String)],
     /// The URLs of the public files
     pub(crate) files: &'a [String],
+    /// The base path, which every path above begins with; empty for a site at the root of its host
+    pub(crate) base_path: &'a str,
 }
 
 /// The pages under a route whose files are at a path of the same host that no route covers: a browser asks the host for
@@ -138,6 +140,7 @@ pub(crate) fn missing_files(
         hosts.entry(host).or_default().push(path);
     }
     let made_for_pages = |file: &str| {
+        let file = file.strip_prefix(pages.base_path).unwrap_or(file);
         file.starts_with("/assets/") || file.starts_with("/static/") || file == "/sw.js"
     };
     let mut found = Vec::new();
@@ -251,7 +254,7 @@ pub(crate) fn unreachable(
             format!("{what} not covered by any route of this Worker ({}), and it has no other public address, so no request arrives there. Cloudflare sends the Worker the full path of a request and takes nothing off", routes.join(", ")),
         )
         .key("triggers")
-        .fix(suggested(routes, path))
+        .fix(suggested(routes, path, pages.base_path))
     };
     let mut found: Vec<Diagnostic> = methods
         .iter()
@@ -282,9 +285,13 @@ pub(crate) fn unreachable(
 }
 
 /// How to bring `path` under one of `routes`: the paths it may have been meant to be, and the other ways.
-fn suggested(routes: &[String], path: &str) -> String {
+fn suggested(routes: &[String], path: &str, base: &str) -> String {
+    // The manifest has the paths without the base path
+    let in_site = |path: &str| path.strip_prefix(base).unwrap_or(path).to_string();
+    let written = in_site(path);
+    let paths: Vec<String> = routes.iter().map(|route| in_site(split(route).1)).collect();
     let mut meant: Vec<String> = Vec::new();
-    for route in routes.iter().map(|route| split(route).1).filter(|route| {
+    for route in paths.iter().filter(|route| {
         !["/assets/", "/static/"]
             .iter()
             .any(|files| route.starts_with(files))
@@ -292,11 +299,11 @@ fn suggested(routes: &[String], path: &str) -> String {
         // Under /api/*, /users may be meant to be /api/users. /api itself is not under it, and /api/api is nobody's wish
         let Some(folder) = route
             .strip_suffix("/*")
-            .filter(|folder| *folder != path && path != "/")
+            .filter(|folder| !folder.is_empty() && *folder != written && written != "/")
         else {
             continue;
         };
-        let full = format!("{folder}{path}");
+        let full = format!("{folder}{written}");
         if !meant.contains(&full) {
             meant.push(full);
         }
@@ -306,8 +313,12 @@ fn suggested(routes: &[String], path: &str) -> String {
     match meant.is_empty() {
         true => format!("{}{}", other[..1].to_uppercase(), &other[1..]),
         false => format!(
-            "Did you mean {}? Write the full path in the manifest. Otherwise {other}",
-            meant.join(" or ")
+            "Did you mean {}? Write the full path in the manifest{}. Otherwise {other}",
+            meant.join(" or "),
+            match base {
+                "" => String::new(),
+                base => format!(", without the base path {base}"),
+            }
         ),
     }
 }
@@ -376,6 +387,7 @@ pub(crate) fn sessions_not_agreed(
     domains: &[String],
     routes: &[String],
     agreed: &[String],
+    base: &str,
 ) -> Option<Diagnostic> {
     let mut hosts: Vec<&str> = routes
         .iter()
@@ -394,18 +406,63 @@ pub(crate) fn sessions_not_agreed(
         .map(|host| format!("\"{host}\""))
         .collect::<Vec<_>>()
         .join(", ");
+    let cookie = format!("__Host-hermet-session{}", base_path::cookie_suffix(base));
+    let other = if base.is_empty() {
+        "Another Hermet site there has a cookie of the same name: a login on one ends the login on the other"
+    } else {
+        "A Hermet site at another base path there has a cookie of another name, so a login on one does not end the login on the other. That does not keep either site from what the other can do with the cookies of the host"
+    };
     Some(
         Diagnostic::new(
             "deploy.route_sessions",
             CONFIG_RS,
             format!(
-                "this site has sessions and a route at {}, and its session cookie (__Host-hermet-session, Path=/) belongs to the whole host, not to the route's path. Everything served there receives the cookie, and its pages can send requests to this site as the visitor. Another Hermet site there has a cookie of the same name: a login on one ends the login on the other",
+                "this site has sessions and a route at {}, and its session cookie ({cookie}, Path=/) belongs to the whole host, not to the route's path. Everything served there receives the cookie, and its pages can send requests to this site as the visitor. {other}",
                 hosts.join(", ")
             ),
         )
         .key("triggers")
         .fix(format!("If you trust everything that is served there, say so on the Worker: .shared_session_hosts([{names}]). Otherwise give this Worker a host of its own with Worker::domains")),
     )
+}
+
+/// What to say when a host sends `{base}` alone, which the route `{base}/*` does not match, somewhere else than to `{base}/` with
+/// its query: `None` when it goes there. It is the site that is at the host which answers it, or a Redirect Rule, and
+/// neither is Hermet's to change, so it is only said: a login of Cloudflare Access or a rule that is not in effect yet gives
+/// another answer too.
+pub(crate) fn without_slash(api: &Api, host: &str, base: &str) -> Option<String> {
+    slash_problem(host, base, api.visit(host, &format!("{base}?{QUERY}")))
+}
+
+/// The query [`without_slash`] asks with.
+const QUERY: &str = "hermet-check=1";
+
+/// [`without_slash`] for the answer: the status and `Location`.
+fn slash_problem(
+    host: &str,
+    base: &str,
+    answer: Result<(u16, Option<String>), String>,
+) -> Option<String> {
+    let address = format!("https://{host}{base}");
+    let found = match answer {
+        Ok((status, Some(to))) if (300..400).contains(&status) => {
+            let to = to.strip_prefix(&format!("https://{host}")).unwrap_or(&to);
+            let (path, query) = to.split_once('?').unwrap_or((to, ""));
+            if path.strip_suffix('/') == Some(base) {
+                if query == QUERY {
+                    return None;
+                }
+                format!(
+                    "goes to {base}/ without the query of the request ({address}?a=1 loses ?a=1)"
+                )
+            } else {
+                format!("goes to {path} (status {status})")
+            }
+        }
+        Ok((status, _)) => format!("answers with status {status}"),
+        Err(why) => format!("could not be opened ({why})"),
+    };
+    Some(format!("{address} {found}. The route of this Worker begins at {base}/, so the site at {host} answers {base} alone. Have it redirect to {base}/ and keep the query: in that site, or with a Redirect Rule of the zone. If you have just set this up, or the address is behind a login, open it in a browser to check"))
 }
 
 /// What a deploy does with the routes.
@@ -732,6 +789,7 @@ mod tests {
                     rendered: &list(rendered),
                     generated: &generated,
                     files: &[],
+                    base_path: "",
                 },
             )
         };
@@ -821,6 +879,7 @@ mod tests {
                     rendered: &list(rendered),
                     generated: &generated,
                     files: &files,
+                    base_path: "",
                 },
             )
             .iter()
@@ -872,6 +931,7 @@ mod tests {
                         rendered: &list(rendered),
                         generated: &generated,
                         files: &files,
+                        base_path: "",
                     },
                 )
                 .iter()
@@ -983,10 +1043,113 @@ mod tests {
         }
     }
 
+    /// A site under a base path: the routes and the paths are the host's, and what is said of the manifest is the site's
+    #[test]
+    fn the_paths_of_a_site_under_a_base_path() {
+        let files = list(&["/blog/assets/app.1.js", "/blog/robots.txt"]);
+        let rendered = list(&["/blog/", "/blog/users/{id}"]);
+        let pages = Pages {
+            rendered: &rendered,
+            generated: &[],
+            files: &files,
+            base_path: "/blog",
+        };
+        let whole = list(&["example.com/blog/*"]);
+        assert!(unreachable(&whole, &list(&["POST:/blog/cart"]), &pages).is_empty());
+        assert!(missing_files(&[], &whole, &pages).is_empty());
+        assert!(unused(&whole, &[], &pages).is_empty());
+        // A part of the site alone: its files are missing, and the path that was meant is named as the manifest has it
+        let part = list(&["example.com/blog/v2/*", "example.com/blog/users/*"]);
+        let found = missing_files(&[], &part, &pages);
+        assert!(
+            found.len() == 1 && found[0].message.contains("(/blog/assets/app.1.js)"),
+            "{found:?}"
+        );
+        let found = unreachable(&part, &list(&["POST:/blog/cart"]), &pages);
+        let fixes: Vec<&str> = found.iter().filter_map(|d| d.fix.as_deref()).collect();
+        assert!(
+            fixes.iter().any(|fix| fix.starts_with("Did you mean /v2/cart or /users/cart? Write the full path in the manifest, without the base path /blog. Otherwise add a route that covers it, such as triggers::fetch(\"example.com/blog/cart\")")),
+            "{fixes:?}"
+        );
+        // The session cookie is the base path's own, and the host still has to be named
+        let found = sessions_not_agreed(&[], &whole, &[], "/blog").unwrap();
+        assert!(
+            found
+                .message
+                .contains("(__Host-hermet-session-8caafe4386f95803, Path=/)")
+                && found.message.contains("a cookie of another name"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_address_without_the_slash() {
+        let said = |status: u16, to: Option<&str>| {
+            slash_problem("example.com", "/blog", Ok((status, to.map(str::to_string))))
+        };
+        for to in [
+            "/blog/?hermet-check=1",
+            "https://example.com/blog/?hermet-check=1",
+        ] {
+            assert_eq!(said(307, Some(to)), None);
+        }
+        for (status, to, words) in [
+            (301, Some("/blog/"), "goes to /blog/ without the query"),
+            (
+                302,
+                Some("https://login.example/x"),
+                "goes to https://login.example/x (status 302)",
+            ),
+            (
+                302,
+                Some("https://example.com.evil.example/blog/?hermet-check=1"),
+                "(status 302)",
+            ),
+            (200, None, "answers with status 200"),
+            (404, None, "answers with status 404"),
+        ] {
+            let found = said(status, to).unwrap();
+            assert!(
+                found.contains(words) && found.contains("Redirect Rule"),
+                "{found}"
+            );
+        }
+        let found = slash_problem("example.com", "/blog", Err("timed out".to_string())).unwrap();
+        assert!(found.contains("https://example.com/blog could not be opened (timed out)"));
+    }
+
+    /// The request of [`without_slash`]: no token, and the redirect is the answer
+    #[test]
+    fn the_address_is_opened_without_the_token() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut text = Vec::new();
+            let mut part = [0; 1024];
+            while !text.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut part).unwrap();
+                text.extend_from_slice(&part[..n]);
+            }
+            stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: https://example.com/blog/?hermet-check=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            String::from_utf8(text).unwrap().to_ascii_lowercase()
+        });
+        let api = Api::for_test(base, "acc", "the-token");
+        assert_eq!(without_slash(&api, "example.com", "/blog"), None);
+        let asked = asked.join().unwrap();
+        assert!(
+            asked.starts_with("get /site/example.com/blog?hermet-check=1 ")
+                && !asked.contains("the-token")
+                && !asked.contains("authorization"),
+            "{asked}"
+        );
+    }
+
     #[test]
     fn sessions_need_the_hosts_named() {
         let stops = |domains: &[&str], routes: &[&str], agreed: &[&str]| {
-            sessions_not_agreed(&list(domains), &list(routes), &list(agreed))
+            sessions_not_agreed(&list(domains), &list(routes), &list(agreed), "")
         };
         assert!(stops(&[], &[], &[]).is_none());
         assert!(

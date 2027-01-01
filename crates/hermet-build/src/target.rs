@@ -53,8 +53,9 @@ const SUPPORTED: [&str; 25] = [
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
 /// (`diagnose_wrangler_assets`). Any other key stops, because silently ignoring it would produce a Worker that differs from the configuration
-const ASSETS_SUPPORTED: [&str; 4] = [
+const ASSETS_SUPPORTED: [&str; 5] = [
     "directory",
+    "base_path",
     "binding",
     "html_handling",
     "not_found_handling",
@@ -160,6 +161,17 @@ impl Resolved {
                 return Err("the resolved configuration's public_origin is not a string".to_string())
             }
         };
+        let base_path = match json.get("base_path") {
+            None => String::new(),
+            Some(Json::Str(base)) => {
+                hermet_syntax::base_path::check(base)
+                    .map_err(|why| format!("the resolved configuration: {why}"))?;
+                base.clone()
+            }
+            Some(_) => {
+                return Err("the resolved configuration's base_path is not a string".to_string())
+            }
+        };
         let service_worker = match json.get("service_worker") {
             None => None,
             Some(declared) => match (declared.get("scope"), declared.get("removed")) {
@@ -200,6 +212,7 @@ impl Resolved {
             table: wrangler,
             web_analytics,
             public_origin,
+            base_path,
             service_worker,
             websockets,
             routes_detached,
@@ -319,6 +332,8 @@ pub struct Resolved {
     /// `Config::public_origin(…)`: the address the pages' canonical URLs and the sitemap are written with
     /// (`https://example.com`). Hermet's own, like `web_analytics`
     pub public_origin: Option<String>,
+    /// `Config::base_path(…)`: the path of its host the site is served under (`/blog`), and empty at the root
+    pub base_path: String,
     /// `triggers::fetch_detached(…)`: the routes a deploy removes when they are this Worker's
     pub routes_detached: Vec<String>,
     /// `Worker::shared_session_hosts(…)`: the hosts of routes where the session cookie may be shared
@@ -1154,7 +1169,7 @@ impl Resolved {
         // assets.config is the [assets] settings plus the contents of _redirects and _headers in the public directory (omitted when absent)
         if let Some(a) = assets {
             let mut config = Vec::new();
-            for key in ["html_handling", "not_found_handling"] {
+            for key in ["html_handling", "not_found_handling", "base_path"] {
                 if let Some(v) = lookup(&self.table, &["assets", key]).and_then(|v| v.as_str()) {
                     config.push(format!("{}:{}", json_string(key), json_string(v)));
                 }
@@ -1595,6 +1610,7 @@ id = "kv-alice"
             table,
             web_analytics: false,
             public_origin: None,
+            base_path: String::new(),
             service_worker: None,
             websockets: None,
             routes_detached: Vec::new(),
@@ -2466,7 +2482,7 @@ id = "kv-alice"
         for (extra, code) in [
             ("logpush = true", "deploy.unsupported_key"),
             (
-                "[assets]\ndirectory = \".hermet/public\"\nbase_path = \"/x\"",
+                "[assets]\ndirectory = \".hermet/public\"\nrun_worker = \"/x\"",
                 "deploy.unsupported_key",
             ),
             (

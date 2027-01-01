@@ -340,6 +340,7 @@ Three files of the minimal site differ: `src/components/mod.rs` has the type of 
 | What the Worker exports | `exports: { Counter: exports.durableObject({ storage: "sqlite" }) }` | `.exports([exports::durable_object("Counter").storage("sqlite")])`; `.renamed_to(…)` and `.deleted()` for a class that was renamed or removed |
 | | `triggers.fetch({ pattern: "example.com/api/*" })` | `triggers::fetch("example.com/api/*")`; `triggers::fetch_detached("example.com/old-api/*")` takes the Worker off a route (Hermet's own) ([a path of an existing host](#a-path-of-an-existing-host)) |
 | Where it is published | `domains: ["example.com"]`, `workersDev`, `previewUrls` | `.domains(["example.com"])`, `.workers_dev(…)`, `.preview_urls(…)` |
+| | (the other site routes a path to it) | `Config::base_path("/blog")` beside `.worker(…)`, for a whole site under a path (Hermet's own) ([a whole site under a path](#a-whole-site-under-a-path-base_path)) |
 | Public files | `assets: { htmlHandling, notFoundHandling }` | `.assets(Assets::new().html_handling(…).not_found_handling(…))` |
 | Observability | `observability: { … }` | `.observability(Json::obj([…]))`, in Wrangler's key names |
 | The account | `accountId` beside `worker` | `Config::account_id(…)` beside `.worker(…)` |
@@ -536,7 +537,7 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - `--no-watch` turns this off; with `--no-build` it is off (there is nothing to rebuild with). A script that starts `hermet dev` and writes into the site folder should pass one of them.
 - Stopping `hermet dev` stops workerd: with Ctrl-C everywhere; on Linux and macOS also when `hermet dev` is sent SIGTERM or SIGHUP (it tells workerd to stop and ends when workerd has, with exit status 0); on Linux also when it is killed outright. On Windows only Ctrl-C does. Run: SIGTERM on Linux and macOS; on Windows, `kill` from Git Bash (no workerd and no open port were left; `kill` ends `hermet dev` outright there, so `admin.json` may stay, and the next `hermet dev` of the mode starts and writes its own) and Ctrl-C in the console of `hermet dev` (`scripts/check-hermet-dev-ctrl-c.ps1`: `hermet dev` and workerd ended and the port closed; `admin.json` stayed, and the next `hermet dev` removes it).
 - **`hermet dev exec [options] -- <command>` runs a test against the site.** It builds and starts the site as `hermet dev` does, runs the command once the site answers (the build passed and the migrations are applied), stops the site, and ends with the command's exit status: `hermet dev exec --mode local --fresh -- cargo test --test e2e -- --ignored`. The command can be anything (`cargo test`, a Python or Node.js script).
-  - The command runs in the folder `hermet dev exec` was started in, with the site's address in `HERMET_DEV_URL` (`http://127.0.0.1:<port>`) and the mode in `HERMET_MODE`. `hermet dev d1`, `kv`, `r2`, `cron` and `queue`, started by the command in the site folder with the same `--mode`, reach the running site.
+  - The command runs in the folder `hermet dev exec` was started in, with the site's address in `HERMET_DEV_URL` (`http://127.0.0.1:<port>`, and with a [base path](#a-whole-site-under-a-path-base_path) `http://127.0.0.1:<port>/blog`: put a path of the site after it) and the mode in `HERMET_MODE`. `hermet dev d1`, `kv`, `r2`, `cron` and `queue`, started by the command in the site folder with the same `--mode`, reach the running site.
   - `--mode`, `--fresh`, `--no-build`, `--dir`, `--allow-host` and `--access-email` mean what they mean for `hermet dev`. `--port` too, but without it the site takes a free port, given by the operating system as workerd starts to listen. Files are not watched (`--watch` and `--no-watch` are refused): the command sees one version of the site until it ends.
   - A site that does not build or start is a failure (exit status 1), and the command is not run. A command that cannot be started is 127, and one that a signal ended is 128 and the signal's number.
   - What the site logs goes to `.hermet/dev/<mode>/exec.log`, so that the command's output stays readable. When the command fails, the last 100 lines of it are printed.
@@ -2005,7 +2006,7 @@ The HTML part of the component's file is a template. Write a view type in Rust, 
 </x-buy>
 <script type="module">
 customElements.define("x-buy", class extends HTMLElement {
-  connectedCallback() { /* on submit, fetch("/api/cart", …); without JS, the form submits normally */ }
+  connectedCallback() { /* on submit, fetch(hermet.siteUrl("/api/cart"), …); without JS, the form submits normally */ }
 });
 </script>
 ```
@@ -2023,6 +2024,9 @@ let buy = Markup::of(&BuyForm { id: p.id.clone(), counter: Markup::of(&CounterVi
 ```
 
 - Unlike a Server Island, a Client Island is not registered anywhere: not in the manifest, not in a template's `islands { … }`. The Shared Renderer entrypoint renders its HTML along with the page. (It becomes part of the cached HTML, so do not put per-user values in it; those are rendered by Server Islands.)
+- **`hermet.siteUrl("/api/cart")` is the URL of a path of this site.** There is nothing to import. On a site at the root of its host it returns the path as it is, and on a site with a [base path](#a-whole-site-under-a-path-base_path) it adds that. Use it wherever the script makes a URL of the site itself (`fetch`, `location.href`, `new WebSocket`), and the script works wherever the site is placed. It takes a path that starts with one `/`, with a query and a fragment if needed (`/search?q=rust`, `/about#team`), and throws a `TypeError` for anything else (`https://…`, `//example.com`, `about`).
+  - It works in the script of a component and in the files of `src/modules/`. The build defines `hermet` inside each file that uses it, not on `window`. A comment or a string that names it adds nothing.
+  - A file that uses it and has something else called `hermet` stops the build.
 - You choose both the element name (`x-buy`) and the file name (`buy.html`). The name passed to `customElements.define` must match the element name in the HTML.
 - The JS is included in `{hermet:head}` on every page (one file per Client Island, or a single bundle; see [Serving the JS](#serving-the-js-one-file-per-client-island-default-or-a-single-bundle) below). On pages without the element, it does nothing. A Client Island can instead be loaded only on the pages that have its element ([`for`](#loading-a-client-islands-js-only-on-the-pages-that-use-it-for)), or later: when it is about to be used, comes on screen, or a media query matches ([`load`](#loading-a-client-islands-js-later-load)).
 - **A custom element is the recommended form; the build does not enforce it.** The build checks where a `<script>` may be and that it does not build HTML from strings. It does not check that the script defines a custom element. The reason to use one: the browser starts it for every such element, whenever the element enters the page. A script that runs once (`DOMContentLoaded` and `document.querySelector`) reaches only the elements that are there at that moment, so an element added later (for example one that another Client Island makes by cloning a `<template>`) gets no behavior. Server Island fragments are not such a case: they arrive in the same response, so they are in the page before `DOMContentLoaded`. A script with no element of its own (a keyboard shortcut for the whole page) can be written without a custom element.
@@ -2200,7 +2204,7 @@ customElements.define("x-buy", class extends HTMLElement {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const data = new FormData(form);
-      const res = await fetch("/api/cart", { method: "POST", headers: { "content-type": "application/json" },
+      const res = await fetch(hermet.siteUrl("/api/cart"), { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ product_id: data.get("product_id"), qty: Number(data.get("qty") || 1) }) }).catch(() => null);
       if (!res || !res.ok) { form.submit(); return; } // guests and the like fall back to the form (and go to the login page)
       const { count } = await res.json();
@@ -4110,6 +4114,7 @@ The build fails on mistakes like these:
 - `hermet::asset_url!` or `url("…")` for a file that is not in `assets/`, that is a symbolic link, or whose kind or name is not allowed; `hermet::asset_url!` on a site that has a `static/` directory
 - In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, a path starting with `_worker.js`, more than 30 files
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
+- A `fetch("/…")` in the site's JavaScript when the mode has a base path: a warning (`base_path.fetch`), since the request goes to the other site of the host ([a whole site under a path](#a-whole-site-under-a-path-base_path))
 - Routes in `cloudflare.rs` (every mode): a pattern that is not a host name and a path, with a `*` anywhere but at the end; a pattern written twice, or both added and detached; a host in `shared_session_hosts` that no route has. With `--deploy`, a site with sessions and a route whose host is not in `shared_session_hosts` (`deploy.route_sessions`)
 - Queues in `cloudflare.rs` (every mode): a binding that sends or a consumer without the name of its queue; a consumer name that cannot be a Rust constant, is used twice, or is also a binding's name; two consumers on one queue; a queue that is both received from and declared as detached (`triggers::queue_detached`), or declared as detached twice; a dead letter queue that is the consumer's own queue, or dead letter queues that lead back to it through the other consumers (a ring); `max_batch_size` outside 1 to 100, `max_batch_timeout` outside 0 to 60, `max_retries` outside 0 to 100, `max_concurrency` outside 1 to 250, `retry_delay` outside 0 to 86400; a queue's setting on `triggers::scheduled(…)` or `triggers::queue_detached(…)`; modes that do not declare the same consumers (`config.bindings_differ`)
 - Sending to a queue from a page's `load`, a Server Island or `Api::get` (what they receive has no `queue`: the code does not compile)
@@ -4506,7 +4511,9 @@ hermet agents                               # prints the notes for AI coding age
 
 ### Moving a site to a newer version (`hermet update`)
 
-**Upgrading from 0.15.0.** The images and fonts of a site now go in `assets/`, and `hermet::asset_url!` gives their URLs. `static/` and `hermet::static_url!` are deprecated: they work as before in every 0.x version, and are removed in 1.0.0. Nothing has to change now. To move a site, see [`static/`, the older directory](#static-the-older-directory): it is a rename, and one difference to know before it. Only the files of `assets/` that the site names are published, where every file of `static/` was.
+**Upgrading from 0.15.0.** A site can be served under a path of an existing host ([`Config::base_path`](#a-whole-site-under-a-path-base_path)); a site that does not set it is built and served as before.
+
+The images and fonts of a site now go in `assets/`, and `hermet::asset_url!` gives their URLs. `static/` and `hermet::static_url!` are deprecated: they work as before in every 0.x version, and are removed in 1.0.0. Nothing has to change now. To move a site, see [`static/`, the older directory](#static-the-older-directory): it is a rename, and one difference to know before it. Only the files of `assets/` that the site names are published, where every file of `static/` was.
 
 **Upgrading from 0.14.4.** A site with [queues](#queues-background-jobs-and-retries) says once which type each queue carries, and the compiler checks what is sent and what the consumer reads against it. `hermet update` does not make this edit; until it is made, `hermet check --full` and `hermet build` stop and show the line to add for each queue. In `src/lib.rs`:
 
@@ -4802,14 +4809,14 @@ Worker::new("my-api").triggers([triggers::fetch("example.com/api/*")])
 ```
 
 - **The pattern** is a host name of a zone in the same Cloudflare account, and a path. A `*` at the end matches the rest of the path, and there is no other wildcard: `example.com/api/*` matches `/api/` and `/api/users`, and not `/api`. Cloudflare compares the pattern with the whole URL, query included, so a pattern without `*` does not match a request with a query: `example.com/api` matches `/api` and not `/api?page=2`. `example.com/api*` matches all of these, and also `/apiary`. Hermet answers `/api/` with a redirect to `/api`, so if no route covers `/api`, the visitor arrives at the other site. For a whole host, use `Worker::domains`.
-- **Cloudflare does not take the path off.** Write the full path in the manifest: `Api::get(…)` at `/api/users`, not `/users`. The path in the manifest is the path of the public URL.
+- **Cloudflare does not take the path off.** Without a [base path](#a-whole-site-under-a-path-base_path), write the full path in the manifest: `Api::get(…)` at `/api/users`, not `/users`. The path in the manifest is the path of the public URL.
 - **Every path needs a route.** `hermet build` and `hermet deploy` stop (`deploy.unreachable_route`) when no route covers a page, form, API, file response, webhook or WebSocket route of the manifest, or a generated page. Each one is checked and named, with the path it was likely meant to be. With `example.com/api/*`, `/users`, `/api` and `/apiary/users` stop, and `/api/users/{id}` does not. A path with a parameter passes when a route covers some of its URLs.
   - The Worker also answers every path at its custom domains, its `workers.dev` address and its preview URLs. With any of these in the mode, no path stops for this. If nothing at all is under a route, a warning says so (`deploy.unused_route`).
   - A route that you made in the dashboard is not known to the check: write it in `cloudflare.rs`. An API that only another Worker calls, through a service binding, can be in a Worker of its own that has no public address: no route, no custom domain, no preview URLs, and `.workers_dev(false)`. Without a route or a domain, `workers.dev` is on by default, and the API would be public. `.workers_dev(false)` turns the preview URLs off too, unless you write `.preview_urls(true)`. A Worker without routes is not checked.
 - **The host needs a DNS record that Cloudflare proxies.** A host that serves a site through Cloudflare has one. A deploy does not make one.
-- **What it is for**: APIs, webhooks, and pages that need no other file. A whole site under a path (a base path) is not supported yet ([#625](https://github.com/toshi-kuji/hermet/issues/625)).
+- **What it is for**: APIs, webhooks, and pages that need no other file. To put a whole site under a path, see [A whole site under a path](#a-whole-site-under-a-path-base_path): its files are then under the path too, and its manifest needs no change.
 - **A page under a route needs its files under a route too.** Hermet serves Client Islands, CSS files, fonts and images at `/assets/` and `/static/` of the host the page is at, and there the other site answers. A build stops (`deploy.route_files`) when a page is under a route, the site has such files, and no route or custom domain of the same host covers them. For a generated page it looks at the files its HTML asks for (a file name in the text does not count). For a page the Worker renders, that is not known before it is rendered, so every file at these paths counts. You can add `triggers::fetch("example.com/assets/*")`, which takes that path from the other site. A Worker whose routes reach only APIs and webhooks is never stopped for this. Files in `public/` are not looked at: `/favicon.ico` under a route's host is the other site's.
-- **Sessions need your consent, by host.** The session cookie (`__Host-hermet-session`, `Path=/`) belongs to the whole host, not to the route's path. Every server behind that host receives it, and pages of the other site can send requests to yours as the visitor. If the other site is a Hermet site too, the two use a cookie of the same name, so a login on one ends the login on the other. If you trust everything that is served at the host, name it:
+- **Sessions need your consent, by host.** The session cookie (`__Host-hermet-session`, `Path=/`) belongs to the whole host, not to the route's path. Every server behind that host receives it, and pages of the other site can send requests to yours as the visitor. If the other site is a Hermet site too and has the same base path or, like yours, none, the two use a cookie of the same name, so a login on one ends the login on the other. If you trust everything that is served at the host, name it:
 
   ```rust
   Worker::new("my-api")
@@ -4826,6 +4833,52 @@ Worker::new("my-api").triggers([triggers::fetch("example.com/api/*")])
   - Reading routes does not need the permission to change them, so a missing `Workers Routes: Edit` can show only at the first write. By then the Worker is uploaded. The deploy names what it did to the routes, which stays, and what it did not do. `workers.dev` and the preview URLs are not changed. Fix the cause and run the same command again.
 - **To take the Worker off a route**, put `triggers::fetch_detached("example.com/api/*")` in the place of its `triggers::fetch(…)`, and deploy. This is Hermet's own, like `triggers::queue_detached`; `cloudflare.config.ts` has no such trigger. The route is removed if it is this Worker's. If another Worker has it, the deploy stops before it writes anything. If it is not there, nothing happens, and you can take the line out. The same pattern in both `fetch` and `fetch_detached` is an error.
 - With a route, the `workers.dev` address and the preview URLs are off unless you write `.workers_dev(true)`. When only `fetch_detached` is left and the Worker has no custom domain, they are on again; write `.workers_dev(false)` to keep them off.
+
+#### A whole site under a path (`base_path`)
+
+A whole site can be served under a path of a host that already has another site, such as a blog at `example.com/blog/`. Only `cloudflare.rs` says where it is:
+
+```rust
+Config::new()
+    .base_path("/blog")
+    .public_origin("https://example.com")
+    .worker(
+        Worker::new("my-blog")
+            .compatibility_date("2026-11-13")
+            .triggers([triggers::fetch("example.com/blog/*")]),
+    )
+```
+
+The page at `/about` is then at `https://example.com/blog/about`, and the front page at `https://example.com/blog/`. The rest of the host stays with the other site. The base path is one `/` at the start and none at the end, with as many segments as needed (`/products/blog`). It is a setting of the mode, like `public_origin`: production can be at `/blog` and a staging host at the root.
+
+**The site's code keeps the site's own paths.** `Page::at("/about")` and `<a href="/about">` stay as they are, and Hermet adds the base path where it writes a URL: in the HTML of templates and layouts (`href`, `src`, `srcset`, `action` and the others), in pages of Markdown, in `Redirect::to`, in the URLs of CSS, JavaScript, images and fonts, in canonical URLs, `hreflang` and `sitemap.xml`, and in the URL and the scope of the site's Service Worker. `ctx.url()` and the paths a page or a middleware sees are the site's, without the base path.
+
+- **It is added once, to every path of the site.** A page at `/blog/history` of a site at `/blog` is at `/blog/blog/history`. Do not write the base path yourself.
+- **A link to the other site is a full URL**: `https://example.com/about`. `/about` is this site's own page.
+- **In JavaScript, write `hermet.siteUrl("/api/cart")`** ([Client Islands](#client-islands)). A plain `fetch("/api/cart")` goes to the other site. `hermet check` and `hermet build` warn about one on a site with a base path (`base_path.fetch`) and do not stop, because it can be meant.
+- **HTML that is kept in D1 or KV** and shown through `TrustedHtml` follows the rule of a template: its `/about` is this site's, and gets the base path when it is shown. What is stored does not change. Write a link to the other site as a full URL there too.
+- **What Hermet does not change**: the files of `public/`, JSON, the text of an email, and XML or text your code puts together (also from the HTML that `TrustedHtml::as_str()` gives, which is as it was stored or converted). In a web app manifest in `public/`, write relative URLs (`"start_url": "./"`, `"src": "icons/192.png"`). In an email or a feed, write the full URL with the base path in it.
+- **A render package of its own** that writes URLs into files itself finds the base path in the environment variable `HERMET_BASE_PATH` (empty without one). HTML it renders through Hermet's templates has it already.
+
+**The route is `example.com/blog/*`.** It must be under the base path. It does not match `/blog` without the `/` at the end, which stays with the other site. `example.com/blog*` would match it, and `/blogger` and `/blog-old` too, so Hermet does not use that form. The Worker's own addresses (`workers.dev`, a custom domain) serve the site under `/blog/` as well, and answer 404 outside it.
+
+**Send `/blog` to `/blog/`, on the side of the other site.** Do it in the other site's own redirects, or with a redirect rule of the zone, which works whatever serves that site. In the Cloudflare dashboard, open the zone, then Rules, and create a Redirect Rule:
+
+| Field | Value |
+| --- | --- |
+| When incoming requests match | Custom filter expression: `(http.host eq "example.com" and http.request.uri.path eq "/blog")` |
+| Type | Static |
+| URL | `https://example.com/blog/` |
+| Status code | 301, or 307 while you try it |
+| Preserve query string | on: `/blog?q=1` goes to `/blog/?q=1` |
+
+Hermet does not make this rule, and its token needs no permission for it. After a deploy, `hermet deploy` opens `https://example.com/blog` and warns if it does not go to `/blog/` with its query. It is only a warning: a rule that has just been made can take a moment, and Cloudflare Access in front of the site also gives another answer.
+
+**`hermet dev` serves the site under its base path**, at `http://127.0.0.1:<port>/blog/`. `/blog` goes there with its query, as with the redirect rule. Any other path answers 404 and says why, so a URL that misses the base path is seen before a deploy.
+
+**Logins.** The session cookie and the cookie of a login by email code belong to the whole host, as for [any route](#a-path-of-an-existing-host), so a site with sessions names the host in `shared_session_hosts`. A site with a base path has cookie names of its own, made from the path (`__Host-hermet-session-<16 hexadecimal digits>`, and the same for `__Host-hermet-login`), so a Hermet site at `/` and one at `/blog/` do not end each other's logins. The names stay the same from deploy to deploy, and a site without a base path keeps the names it had. **This prevents accidents. It does not isolate the sites from each other**: the browser sends every cookie to every site of the host, and a page of one can send requests to another as the visitor. Cookies your own code sets need different names in the two sites as well.
+
+**One build is for one base path**, because it is written into the files. `hermet deploy --no-build` stops when the build in place has another base path than the mode. A change of the base path also changes the names of the cookies, so the members log in again, and the HTML that was cached before is not used.
 
 ### Canonical URLs and `sitemap.xml`
 

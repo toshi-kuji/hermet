@@ -457,7 +457,10 @@ impl TrustedHtml {
 
 impl TextValue for TrustedHtml {
     fn write_text(&self, out: &mut String) {
-        out.push_str(&self.0);
+        out.push_str(&hermet_syntax::base_path::trusted_html(
+            crate::__base_path(),
+            &self.0,
+        ));
     }
 }
 
@@ -596,7 +599,10 @@ impl Url {
     }
 
     pub fn write_attr_url(&self, out: &mut String) {
-        escape_attr(&self.0, out);
+        escape_attr(
+            &hermet_syntax::base_path::public_url(crate::__base_path(), &self.0),
+            out,
+        );
     }
 }
 
@@ -707,6 +713,49 @@ impl ExternalUrl {
 
 #[cfg(test)]
 mod tests {
+    /// The base path of a site (Issue #625) is written where a URL goes into HTML, once, and by what the URL names.
+    #[test]
+    fn a_url_of_the_site_is_written_with_the_base_path() {
+        use super::{SrcsetUrl, TextValue, TrustedHtml, Url};
+        let written = |base, url: &Url| {
+            crate::with_base_path(base, || {
+                let mut out = String::new();
+                url.write_attr_url(&mut out);
+                out
+            })
+        };
+        let local = |path| Url::local(path).unwrap();
+        for (url, at_blog) in [
+            (local("/"), "/blog/"),
+            (local("/about?a=1&b=2#c"), "/blog/about?a=1&amp;b=2#c"),
+            (local("/blog/history"), "/blog/blog/history"),
+            (
+                Url::https("https://example.com/about").unwrap(),
+                "https://example.com/about",
+            ),
+            (Url::fragment("top").unwrap(), "#top"),
+        ] {
+            assert_eq!(written("/blog", &url), at_blog);
+            // What the site's own code reads is the path of the site, wherever the site is
+            let mut plain = String::new();
+            super::escape_attr(url.as_str(), &mut plain);
+            assert_eq!(written("", &url), plain);
+        }
+        crate::with_base_path("/products/blog", || {
+            let mut out = String::new();
+            SrcsetUrl::new(local("/a.png"))
+                .unwrap()
+                .write_srcset_url(&mut out);
+            assert_eq!(out, "/products/blog/a.png");
+            // Stored HTML is changed as it is shown, and what is stored stays
+            let stored = TrustedHtml::checked("<a href=\"/products/10\">x</a>".into()).unwrap();
+            let mut out = String::new();
+            stored.write_text(&mut out);
+            assert_eq!(out, "<a href=\"/products/blog/products/10\">x</a>");
+            assert_eq!(stored.as_str(), "<a href=\"/products/10\">x</a>");
+        });
+    }
+
     /// `Markup::json_ld` (Issue #145): a data block that no value can end, and that parses back to the value.
     #[test]
     fn json_ld_is_a_data_block_that_a_value_cannot_end() {

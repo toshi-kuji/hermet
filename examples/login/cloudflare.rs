@@ -66,8 +66,8 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
 /// For `hermet dev --mode local` and the local test: a sender that exists nowhere, storage that exists only locally,
 /// and a key that is written here because it protects nothing (a deployed site keeps it as a secret). Nothing is sent
 /// (hermet dev keeps each message as a file). Never deployed.
-fn local(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(
+fn local(ctx: &Ctx) -> Result<Config, ConfigError> {
+    let config = Config::new().worker(
         worker(
             "hermet-login-local",
             "login@example.com",
@@ -75,5 +75,10 @@ fn local(_: &Ctx) -> Result<Config, ConfigError> {
             bindings::kv().id("local-sessions"),
         )
         .env("LOGIN_KEY", bindings::text("local only: not a secret")),
-    ))
+    );
+    // tests/local.mjs logs in at /blog/ too (Issue #625)
+    Ok(match ctx.require_env("LOGIN_BASE_PATH") {
+        Ok(path) => config.base_path(path),
+        Err(_) => config,
+    })
 }

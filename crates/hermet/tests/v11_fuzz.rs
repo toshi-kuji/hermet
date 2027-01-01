@@ -148,6 +148,7 @@ fn render(parts: &[Part], value: &dyn Fn(usize) -> String) -> String {
     let mut field = 0;
     for part in parts {
         match part {
+            hermet_syntax::Part::BasePath => {}
             Part::Lit(s) => out.push_str(s),
             Part::Head => out.push_str("<script src=\"/assets/hermet-patch.js\"></script>"),
             Part::PageLang => out.push_str("ja"),

@@ -32,19 +32,30 @@ const local = new URL(base).hostname === "127.0.0.1";
 const send = client(base);
 const SITE = path.join(import.meta.dirname, "..");
 const STORAGE = path.join(SITE, ".hermet/dev/local");
-const [LOGIN, SESSION] = ["__Host-hermet-login", "__Host-hermet-session"];
+// Under a base path (the mode `local` takes LOGIN_BASE_PATH; Issue #625) every path below is the site's own, without it, and the two
+// cookies have the name of the base path. A site at the root of the same host has the plain names, and its cookies come
+// with every request here: they are not this site's
+const BASE = new URL(base).pathname.replace(/\/$/, "");
+const suffix = BASE && `-${createHash("sha256").update(BASE).digest("hex").slice(0, 16)}`;
+const [LOGIN, SESSION] = [`__Host-hermet-login${suffix}`, `__Host-hermet-session${suffix}`];
+const neighbor = BASE ? { "__Host-hermet-login": "of-the-site-at-the-root", "__Host-hermet-session": "of-the-site-at-the-root" } : {};
 const HOUR = 3600;
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 /** One request. `cookies` are sent as they are given; `ip` is the client's address. */
-const call = (at, { form, cookies, origin, ip } = {}) => send(at, {
-  form,
-  headers: {
-    ...(origin && { origin }),
-    "cf-connecting-ip": ip,
-    cookie: cookies && Object.entries(cookies).map(([name, value]) => `${name}=${value}`).join("; "),
-  },
-});
+const call = async (at, { form, cookies, origin, ip } = {}) => {
+  const sent = Object.entries({ ...neighbor, ...cookies }).map(([name, value]) => `${name}=${value}`).join("; ");
+  const answer = await send(at, { form, headers: { ...(origin && { origin }), "cf-connecting-ip": ip, cookie: sent || undefined } });
+  const { location } = answer.headers;
+  if (BASE) {
+    for (const name of answer.cookies.keys()) assert.ok(!(name in neighbor), `${at} sets ${name}, a cookie of the site at the root`);
+    if (location?.startsWith("/")) {
+      assert.ok(location.startsWith(`${BASE}/`), `${at} goes to ${location}, outside ${BASE}/`);
+      answer.headers.location = location.slice(BASE.length);
+    }
+  }
+  return answer;
+};
 const cookieOf = (answer, name) => answer.cookies.get(name)?.value;
 const mails = (to) => mailsIn(path.join(STORAGE, "mail/MAIL")).filter((mail) => !to || JSON.stringify(mail.to) === JSON.stringify([{ email: to }]));
 const codeOf = (mail) => {
@@ -139,7 +150,7 @@ await test("the email: the subject, a code of six digits, plain text only", () =
 await test("the code page: the form, the same for everyone", async () => {
   const { status, body } = await call("/login/code");
   assert.equal(status, 200);
-  includes(body, 'action="/login/code"', 'autocomplete="one-time-code"');
+  includes(body, `action="${BASE}/login/code"`, 'autocomplete="one-time-code"');
   excludes(body, "ada@example.com");
 });
 

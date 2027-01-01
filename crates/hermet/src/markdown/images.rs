@@ -1,6 +1,8 @@
 //! Opt-in layout for standalone images in a custom Markdown page.
 use std::fmt::Write;
 
+use hermet_syntax::base_path::{public_url, trusted_html};
+
 /// The intrinsic size of an image and optional settings for its HTML.
 /// The fallback source, alt text and title come from the Markdown.
 #[derive(Clone, Debug)]
@@ -47,7 +49,8 @@ impl Image {
         self
     }
 
-    fn write(self, original: &str, out: &mut String) -> Result<(), String> {
+    /// `original` is the start of the image's tag, with the paths of the site as the page shows them (`base` before them).
+    fn write(self, base: &str, original: &str, out: &mut String) -> Result<(), String> {
         let (width, height) = self.size;
         if width == 0 || height == 0 {
             return Err("image dimensions must be positive".into());
@@ -71,6 +74,7 @@ impl Image {
             if max == 0 || w == 0 || h == 0 {
                 return Err("image dimensions and breakpoint must be positive".into());
             }
+            let src = public_url(base, &src);
             write!(
                 out,
                 r#"<picture><source media="(max-width: {max}px)" srcset="{src}" width="{w}" height="{h}">"#
@@ -92,11 +96,14 @@ impl Image {
 
 // Only the Markdown writer emits tags in this checked fragment. Text and attribute
 // values are escaped. Never run this on arbitrary HTML or the finished document.
+// The result is shown as it is, so the site's base path goes into its paths here, as it does where a page shows a
+// TrustedHtml. `select` is given the site's own path.
 pub(crate) fn render(
     body: &crate::TrustedHtml,
     mut select: impl FnMut(&str) -> Option<Image>,
 ) -> Result<String, String> {
     let html = body.as_str();
+    let base = crate::__base_path();
     let mut out = String::with_capacity(html.len());
     let mut cursor = 0;
     const START: &str = "<p><img src=\"";
@@ -111,14 +118,18 @@ pub(crate) fn render(
             continue;
         }
         if let Some(image) = select(&src.replace("&amp;", "&")) {
-            out.push_str(&html[cursor..at]);
+            out.push_str(&trusted_html(base, &html[cursor..at]));
             image
-                .write(&html[at + "<p>".len()..end], &mut out)
+                .write(
+                    base,
+                    &trusted_html(base, &html[at + "<p>".len()..end]),
+                    &mut out,
+                )
                 .map_err(|e| format!("{src}: {e}"))?;
             cursor = end + "></p>".len();
         }
     }
-    out.push_str(&html[cursor..]);
+    out.push_str(&trusted_html(base, &html[cursor..]));
     Ok(out)
 }
 
@@ -144,6 +155,34 @@ mod tests {
         assert_eq!(rendered.matches("loading=\"lazy\"").count(), 1);
         assert!(rendered.contains("inline <img src=\"/icon.png\""));
         assert!(crate::TrustedHtml::checked(rendered).is_err());
+    }
+
+    /// Every path of the site in the body gets the base path, whether the page chose a layout for the image or not
+    #[test]
+    fn a_body_with_images_has_the_base_path() {
+        let text = "# A\n\n[link](/docs/) and ![icon](/icon.svg)\n\n![Map](/map.svg)\n\n![Plain](/plain.svg)\n\n[other](https://example.org/a)";
+        let html = super::super::read::convert_for_test("post.md", text, &[]).unwrap();
+        let body = crate::TrustedHtml::checked(html).unwrap();
+        crate::with_base_path("/docs", || {
+            let mut asked = Vec::new();
+            let rendered = render(&body, |src| {
+                asked.push(src.to_string());
+                (src == "/map.svg").then(|| Image::new(8, 4).small(640, "/map-small.svg", 4, 2))
+            })
+            .unwrap();
+            assert_eq!(asked, ["/map.svg", "/plain.svg"]);
+            for part in [
+                r#"<a href="/docs/docs/">"#,
+                r#"<img src="/docs/icon.svg""#,
+                r#"srcset="/docs/map-small.svg""#,
+                r#"<img src="/docs/map.svg""#,
+                r#"<p><img src="/docs/plain.svg""#,
+                r#"<a href="https://example.org/a">"#,
+            ] {
+                assert!(rendered.contains(part), "{part}: {rendered}");
+            }
+            assert_eq!(rendered.matches("\"/").count(), 5, "{rendered}");
+        });
     }
 
     #[test]

@@ -2,6 +2,7 @@
   <label>{label} <input type="search" autocomplete="off"></label>
   <p data-status role="status" aria-live="polite"></p>
   <ul></ul>
+  <p><a href="/">All notes</a></p>
 </x-search>
 <style>
   .search { display: block; margin: 24px 0; }
@@ -21,7 +22,7 @@ customElements.define("x-search", class extends HTMLElement {
       const found = word ? pages.filter((page) => page.text.includes(word)) : [];
       list.replaceChildren(...found.map((page) => {
         const item = document.createElement("li"), link = document.createElement("a");
-        link.href = page.url;
+        link.href = hermet.siteUrl(page.url);
         link.textContent = page.title;
         item.append(link);
         return item;

@@ -3342,6 +3342,7 @@ macro_rules! websocket_classes {
             // given as the site wrote it, with its language type: completed twice, a site with languages would be taken for
             // one without them
             pub(super) fn app() -> ::std::rc::Rc<$crate::App> {
+                $crate::__set_base_path_of_site!();
                 $crate::cached_app(|| $app)
             }
         }
@@ -3674,6 +3675,7 @@ mod tests {
         form_redirects: &[],
         fixed_files: &[],
         public_origin: None,
+        base_path: "",
         page_scripts: &[],
         files: &[],
         html_key: "",

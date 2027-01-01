@@ -58,7 +58,7 @@ customElements.define("x-room", class extends HTMLElement {
   connect() {
     this.left = false;
     this.say("Connecting…");
-    const url = new URL("/rooms/" + encodeURIComponent(this.dataset.room) + "/ws", location.href);
+    const url = new URL(hermet.siteUrl("/rooms/" + encodeURIComponent(this.dataset.room) + "/ws"), location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = (this.socket = new WebSocket(url));
     socket.addEventListener("open", () => {

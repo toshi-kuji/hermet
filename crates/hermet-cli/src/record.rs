@@ -281,6 +281,10 @@ fn config_text(me: &Resolved) -> String {
     if let Some(origin) = &me.public_origin {
         text.push_str(&format!("\npublic_origin={origin}"));
     }
+    // The base path is in every URL of the pages, the CSS and the JS, and in the Worker
+    if !me.base_path.is_empty() {
+        text.push_str(&format!("\nbase_path={}", me.base_path));
+    }
     // The Service Worker is written into every page (its registration and the policy) and into /sw.js at build time
     match &me.service_worker {
         None => {}

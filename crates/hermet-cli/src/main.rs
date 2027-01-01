@@ -216,14 +216,16 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     // A site that is not configured in cloudflare.rs alone is not checked any further: its configuration would be a guess
     let files = target::diagnose_config_files(&dir);
     // Whether the mode's configuration could be read. When it could not, the site's build script stops for the same reason
-    let (mut found, evaluated, evaluated_prerender) = if files.is_empty() {
+    let (mut found, evaluated, evaluated_prerender, base_path) = if files.is_empty() {
         let (found, resolved) = gather_rust(&dir, env.as_deref(), deploy, true, true);
         let prerender = resolved
             .as_ref()
             .is_some_and(|me| matches!(target::build_command(&me.table), Ok(Build::Prerender)));
-        (found, resolved.is_some(), prerender)
+        let evaluated = resolved.is_some();
+        let base_path = resolved.map(|me| me.base_path).unwrap_or_default();
+        (found, evaluated, prerender, base_path)
     } else {
-        (files, false, false)
+        (files, false, false, String::new())
     };
     // --full on a Rust without the Worker's target: said here, in place of cargo's errors
     let no_target = if full && evaluated {
@@ -262,7 +264,7 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     // build said nothing of the folder then
     let mut unnamed = Vec::new();
     if errors == 0 && cargo_ok == Some(true) {
-        match unnamed_assets(&dir) {
+        match unnamed_assets(&dir, &base_path) {
             Ok(found) => unnamed = found,
             Err(problem) => {
                 errors += 1;
@@ -485,13 +487,20 @@ pub(crate) fn gather_rust(
     }
     let (problems, resolved) = hermet_build::diagnose_site(dir, config.as_deref());
     found.extend(problems);
+    if let Some(me) = resolved.as_ref().filter(|me| !me.base_path.is_empty()) {
+        found.extend(hermet_build::diagnose_raw_fetches(dir, &me.base_path));
+    }
     if let (true, Some(me)) = (deploy, &resolved) {
         found.extend(target::diagnose_resolved(me));
         // Only `hermet check` goes by the site's text. The other commands ask the built Worker, or its record
         if with_build_tools {
-            if let Some(problem) =
-                routes::sessions_not_agreed(&me.domains(), &me.routes(), &me.shared_session_hosts)
-                    .filter(|_| routes::sessions_in_source(dir))
+            if let Some(problem) = routes::sessions_not_agreed(
+                &me.domains(),
+                &me.routes(),
+                &me.shared_session_hosts,
+                &me.base_path,
+            )
+            .filter(|_| routes::sessions_in_source(dir))
             {
                 let message = format!("{}. (Found by the text Sessions::kv( in src/. hermet build goes by the built Worker)", problem.message);
                 found.push(Diagnostic { message, ..problem });
@@ -599,7 +608,7 @@ fn cargo_build(dir: &Path, json: bool, mode: &str, with_problems: bool) -> Resul
 
 /// After [`cargo_build`]: publishes the files of `assets/` that the built code names, and returns the ones nothing names.
 /// Empty for a site that does not use the folder.
-fn unnamed_assets(dir: &Path) -> Result<Vec<String>, String> {
+fn unnamed_assets(dir: &Path, base_path: &str) -> Result<Vec<String>, String> {
     use hermet_build::json::Json;
     if !hermet_build::assets::in_use(dir) {
         return Ok(Vec::new());
@@ -639,7 +648,7 @@ fn unnamed_assets(dir: &Path) -> Result<Vec<String>, String> {
     let wasm = Path::new(&target)
         .join("wasm32-unknown-unknown/debug")
         .join(format!("{}.wasm", library.replace('-', "_")));
-    hermet_build::assets::publish_for_check(dir, &wasm)
+    hermet_build::assets::publish_for_check(dir, &wasm, base_path)
 }
 
 /// The `cargo build` command (it was `cargo check` before Issue #386). The site's build.rs runs, so Cloudflare credentials are removed (fixed on 2026-11-22 in the PR #1 review.

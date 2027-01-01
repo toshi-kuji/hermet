@@ -121,7 +121,13 @@ fn apply_bounds_peak_live_heap_below_total_site_bytes() {
     let base = LIVE_BYTES.load(std::sync::atomic::Ordering::SeqCst);
     PEAK_BYTES.store(base, std::sync::atomic::Ordering::SeqCst);
 
-    let applied = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+    let applied = apply(
+        &out,
+        &public,
+        &ServiceWorker::Scope("/docs/".to_string()),
+        "",
+    )
+    .unwrap();
 
     let peak = PEAK_BYTES.load(std::sync::atomic::Ordering::SeqCst);
     let peak_delta = (peak - base).max(0) as u64;

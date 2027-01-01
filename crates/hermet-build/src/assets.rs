@@ -295,12 +295,12 @@ fn wasm_files(root: &Path, main: &str) -> Result<Vec<std::path::PathBuf>, String
 /// done on a site that does not use `assets/`.
 ///
 /// `main`: the Worker's main module, relative to the site's folder. Its Wasm is beside it.
-pub fn publish(root: &Path, main: &str) -> Result<(), String> {
+pub fn publish(root: &Path, main: &str, base_path: &str) -> Result<(), String> {
     if !in_use(root) {
         return Ok(());
     }
     let wasm = wasm_files(root, main)?;
-    let named = publish_from(root, &wasm)?;
+    let named = publish_from(root, &wasm, base_path)?;
     // The files under /static/ that are no longer named go. The ones of the build itself there (the font CSS) stay
     if named.key.is_some() {
         let mut keep: BTreeSet<String> = named.urls().cloned().collect();
@@ -324,11 +324,11 @@ pub fn publish(root: &Path, main: &str) -> Result<(), String> {
 /// [`publish`] for a build that makes no Worker to send (`hermet check --full`): the Wasm files are given, and are not
 /// written to. The build script may have written the public directory again, for the Worker of the last build too, so the
 /// files are added to it; none is taken away. Returns the files of `assets/` that nothing names, as paths in the folder.
-pub fn publish_for_check(root: &Path, wasm: &Path) -> Result<Vec<String>, String> {
+pub fn publish_for_check(root: &Path, wasm: &Path, base_path: &str) -> Result<Vec<String>, String> {
     if !in_use(root) {
         return Ok(Vec::new());
     }
-    let named = publish_from(root, &[wasm.to_path_buf()])?;
+    let named = publish_from(root, &[wasm.to_path_buf()], base_path)?;
     if named.key.is_none() {
         return Ok(Vec::new());
     }
@@ -364,7 +364,11 @@ fn list(dir: &Path, at: &str, found: &mut Vec<String>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn publish_from(root: &Path, wasm: &[std::path::PathBuf]) -> Result<Named, String> {
+fn publish_from(
+    root: &Path,
+    wasm: &[std::path::PathBuf],
+    base_path: &str,
+) -> Result<Named, String> {
     let mut named = Named::default();
     for path in wasm {
         let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -397,7 +401,7 @@ fn publish_from(root: &Path, wasm: &[std::path::PathBuf]) -> Result<Named, Strin
         fs::create_dir_all(&public)
             .map_err(|e| format!("cannot create {}: {e}", public.display()))?;
     }
-    write(root, files.values())?;
+    write(root, files.values(), base_path)?;
     Ok(named)
 }
 
@@ -409,6 +413,7 @@ pub(crate) fn publish_rendered(
     main: &str,
     list: &Path,
     out: &Path,
+    base_path: &str,
 ) -> Result<(), String> {
     let text = match fs::read_to_string(list) {
         Ok(text) => text,
@@ -434,7 +439,7 @@ pub(crate) fn publish_rendered(
         }
         files.push(named_file(root, rel, url)?);
     }
-    write(root, files.iter())?;
+    write(root, files.iter(), base_path)?;
     // What the generated pages may load: the files the program named, and the ones of the Worker, whose Server Islands
     // are put into these pages
     let mut named = Named::default();
@@ -499,7 +504,11 @@ fn clear(public: &Path, keep: &BTreeSet<String>) -> Result<(), String> {
 }
 
 /// Writes the files to the public directory, and to `_headers` the rules they need that are not in it yet.
-fn write<'a>(root: &Path, files: impl Iterator<Item = &'a StaticFile>) -> Result<(), String> {
+fn write<'a>(
+    root: &Path,
+    files: impl Iterator<Item = &'a StaticFile>,
+    base_path: &str,
+) -> Result<(), String> {
     let public = root.join(PUBLIC_DIR);
     let e = |e: std::io::Error| format!("cannot write the {ASSETS_DIR}/ files: {e}");
     let mut rules = Vec::new();
@@ -507,7 +516,7 @@ fn write<'a>(root: &Path, files: impl Iterator<Item = &'a StaticFile>) -> Result
         let to = public.join(file.url.trim_start_matches('/'));
         fs::create_dir_all(to.parent().unwrap_or(&public)).map_err(e)?;
         fs::write(to, &file.bytes).map_err(e)?;
-        rules.push(HEADERS_RULE.to_string());
+        rules.push(format!("{base_path}{HEADERS_RULE}"));
         if file.rel.ends_with(".svg") {
             rules.push(hermet_syntax::prerender::svg_rule());
         }
@@ -678,7 +687,7 @@ mod tests {
         }
 
         fn publish(&self) -> Result<(), String> {
-            publish(&self.0, "build/index.js")
+            publish(&self.0, "build/index.js", "")
         }
 
         /// The files in the public directory, as URLs, without `_headers`.
@@ -800,7 +809,7 @@ mod tests {
         site.publish().unwrap();
         assert_eq!(site.public(), [site.url("img/rust.png")]);
         // hermet check --full adds, takes nothing away, and lists what nothing names (without the names that start with a dot)
-        let unnamed = publish_for_check(&site.0, &site.0.join("build/index_bg.wasm")).unwrap();
+        let unnamed = publish_for_check(&site.0, &site.0.join("build/index_bg.wasm"), "").unwrap();
         assert_eq!(
             unnamed,
             [
@@ -1068,7 +1077,7 @@ mod tests {
         site.put("rendered/_headers", rules);
         site.put("assets/native.woff2", "native");
         // The program named nothing
-        publish_rendered(&site.0, "build/index.js", &list, &out).unwrap();
+        publish_rendered(&site.0, "build/index.js", &list, &out, "").unwrap();
         assert_eq!(site.public(), [site.url("a.png")]);
         // What the Worker names is in the pages with its Server Islands
         let images = rules.replace("connect-src 'self';", "connect-src 'self'; img-src 'self';");
@@ -1079,7 +1088,7 @@ mod tests {
                 .concat()
         };
         fs::write(&list, line(&site.0)).unwrap();
-        publish_rendered(&site.0, "build/index.js", &list, &out).unwrap();
+        publish_rendered(&site.0, "build/index.js", &list, &out, "").unwrap();
         assert_eq!(
             site.public(),
             ["a.png", "native.png", "native.woff2"].map(|rel| site.url(rel))
@@ -1098,7 +1107,7 @@ mod tests {
         assert_eq!(site.public(), [site.url("a.png")]);
         // Another package has another assets/
         fs::write(&list, line(&site.0.join("src"))).unwrap();
-        assert!(publish_rendered(&site.0, "build/index.js", &list, &out)
+        assert!(publish_rendered(&site.0, "build/index.js", &list, &out, "")
             .unwrap_err()
             .contains("render package of its own"));
         assert_eq!(site.public(), [site.url("a.png")]);
