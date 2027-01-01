@@ -199,6 +199,24 @@ Node.jsもWranglerも使いません。`CLOUDFLARE_API_TOKEN`が必要です。
 Locally, `hermet dev` applies the same files to local storage when it starts, and when it detects a change and rebuilds (no token needed).
 ローカルでは、`hermet dev`が、起動時と、変更に気づいてビルドし直すときに、同じファイルをローカルのストレージに適用します（トークンは不要です）。
 
+Storage for Previews
+Preview用のストレージ
+
+Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) run a branch's code under production's Worker name, at an address of their own. In `cloudflare.rs`, give them a database of their own with `.preview(preview)`. Hermet has no command that makes a Preview yet. For now, you can check this configuration and prepare the database.
+Cloudflareの[Worker Previews](https://developers.cloudflare.com/workers/previews/)（英語）は、ブランチのコードを、本番と同じWorker名のまま、別のURLで動かす機能です。Preview用のデータベースは、`cloudflare.rs`に`.preview(preview)`で設定します。Previewを作るコマンドは、Hermetにはまだありません。今できるのは、この設定の確認と、データベースの準備です。
+
+Give Previews their own version of everything production has of these, under the same names: D1, KV, R2, queues to send to, Rate Limiting, email, and the values of `bindings::text` and `bindings::json`. A site that uses none of them needs no `.preview(preview)`. The rest is taken from the `default` mode.
+本番で次のものを使っている場合は、同じバインディング名で、Preview用のものをすべて設定します。D1、KV、R2、送信先のキュー、Rate Limiting、メール送信、`bindings::text`と`bindings::json`の値です。どれも使っていないサイトでは、`.preview(preview)`は要りません。ほかの設定は、`default`モードから引き継ぎます。
+
+`hermet check` without a mode finds a binding you forgot, and storage that production uses too. It calls no API. If only an environment variable is missing, it warns.
+モードを付けない`hermet check`は、設定し忘れたバインディングと、本番と同じ接続先を見つけます。APIは呼びません。環境変数が足りないだけなら、警告になります。
+
+With `--preview`, `hermet d1 migrate` also reads which D1 databases the deployed Worker has. If production has the database now, or if that cannot be read, it stops before it touches the database. This needs `Workers Scripts: Read`.
+`--preview`を付けた`hermet d1 migrate`は、デプロイ済みのWorkerが使っているD1も調べます。本番がそのデータベースを使っている場合と、調べられなかった場合は、データベースに触れる前に止まります。これには`Workers Scripts: Read`の権限が必要です。
+
+An email that a Preview sends is really sent. Limit where it can go with `.allowed_destination_addresses([...])`.
+Previewから送ったメールは、実際に届きます。`.allowed_destination_addresses([...])`で、送り先を限定してください。
+
 Separate build and deploy in CI
 CIでビルドとデプロイを分ける
 
@@ -250,8 +268,8 @@ Use site code and build tools you trust. Even with `--no-build`, Hermet evaluate
 What the token needs
 トークンに必要な権限
 
-`Workers Scripts: Edit` on the account you deploy to. By Cloudflare's documentation, bindings to D1, KV and R2 need no permission of their own for a deploy. `hermet d1 migrate` needs D1 edit permission.
-デプロイ先のアカウントの`Workers Scripts: Edit`です。Cloudflareのドキュメントによると、D1、KV、R2へのバインディングは、デプロイのための専用の権限を必要としません。`hermet d1 migrate`には、D1の編集権限が必要です。
+`Workers Scripts: Edit` on the account you deploy to. By Cloudflare's documentation, bindings to D1, KV and R2 need no permission of their own for a deploy. `hermet d1 migrate` needs D1 edit permission, and with `--preview` also `Workers Scripts: Read`.
+デプロイ先のアカウントの`Workers Scripts: Edit`です。Cloudflareのドキュメントによると、D1、KV、R2へのバインディングは、デプロイのための専用の権限を必要としません。`hermet d1 migrate`には、D1の編集権限が必要です。`--preview`を付ける場合は、`Workers Scripts: Read`も必要です。
 
 `Workers Routes: Edit` and `Zone: Read` on the zone of each route (`triggers::fetch`), when the mode has any.
 モードにルート（`triggers::fetch`）があるときは、それぞれのルートのゾーンの`Workers Routes: Edit`と`Zone: Read`です。
@@ -465,6 +483,12 @@ It does not turn Web Analytics on or off. You do that in the Cloudflare dashboar
 
 # applies the SQL files not applied yet, in number order
 # まだ適用していないSQLファイルを、番号の順に適用する
+
+# shows the database for Previews and the files; writes nothing
+# Preview用のデータベースと、適用するファイルを表示する。何も書き込まない
+
+# applies the SQL files not applied yet
+# まだ適用していないSQLファイルを適用する
 
 # 1. Build job (no token; sends nothing to Cloudflare)
 # 1. ビルドのジョブ（トークンなし。Cloudflareには何も送らない）

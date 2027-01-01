@@ -128,6 +128,20 @@ Not run: a host name that has a DNS record of its own (the token of the check co
 
 The domains were changed through the API, not in the dashboard.
 
+## `hermet d1 migrate --preview`: what production has now
+
+Run on 2027-01-01 with a throwaway Worker and two throwaway D1 databases (one for production, one for Previews), all removed afterwards. `cloudflare.rs` named the right database for each throughout: only what was deployed changed.
+
+| Case | What was seen |
+|---|---|
+| The Worker does not exist (`--plan`) | Cloudflare answers with code 10007. The command goes on |
+| The Worker is deployed with production's database (`--plan`) | Goes on |
+| A version that binds the database for Previews, as `OLD_DB`, is uploaded and not deployed (`--check`) | Goes on: it is not in the current deployment |
+| The same version gets 10% of the traffic | Stops, and names `OLD_DB`. The database was read afterwards: no table was made |
+| The first version has all of the traffic again | The migration is applied, and `--check` then returns 0 |
+
+Not tried: a token with `Workers Scripts: Read` alone.
+
 ## The `_headers` rule limit and merging
 
 ### Why 100

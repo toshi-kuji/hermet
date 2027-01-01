@@ -1,4 +1,4 @@
-//! `hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan]` (2026-11-27).
+//! `hermet d1 migrate <BINDING> [--mode <name> | --preview] [--from <folder>] [--plan]` (2026-11-27).
 //!
 //! Applies numbered SQL files to a D1 database that already exists and that the mode's `cloudflare.rs` binds to `<BINDING>`,
 //! through the Cloudflare REST API (no Wrangler, no Node.js). Creating the database is not Hermet's: it is done once, outside.
@@ -41,6 +41,10 @@
 //!   definition is compared with the names those later statements leave ([`references`]).
 //! - `--check` and `--mark-applied` together are refused (the exit status of `--check` would say 0 while files are left).
 //!
+//! - `--preview` takes the database that the site gives its Previews (`Site::preview`) in place of a mode's. When a version of
+//!   the Worker that is deployed now has the same database, or that cannot be read, the command stops before it reads or
+//!   writes the database, with `--plan` and `--check` too.
+//!
 //! The checks are those of `hermet check --deploy` for the mode (no build). A D1 ID that is not a UUID (the IDs of local-only
 //! modes) stops before any API call.
 
@@ -59,6 +63,7 @@ use crate::{
     api::{Api, Authentication, Body},
     deploy::{self, Checked},
     json::Json,
+    production,
 };
 
 /// The table that records applied files
@@ -1703,6 +1708,47 @@ fn database(checked: &Checked, binding: &str) -> Result<(String, Option<String>)
     ))
 }
 
+/// The options that say what this run is about, for a command to run next: the database (`flag`, ` --preview` or
+/// ` --mode <name>`), the folder of the files and the site. Those that were not given are left out.
+fn target_options(flag: &str, from: Option<&Path>, dir: &Path) -> String {
+    let mut options = flag.to_string();
+    for (name, path) in [
+        ("--from", from),
+        ("--dir", Some(dir).filter(|dir| *dir != Path::new("."))),
+    ] {
+        if let Some(path) = path {
+            let path = display_text(&path.to_string_lossy()).to_string();
+            options.push_str(&format!(" {name} {}", shell_word(&path)));
+        }
+    }
+    options
+}
+
+/// A path as one word of a command to copy: in single quotes unless every character is an ordinary one.
+fn shell_word(path: &str) -> String {
+    let ordinary =
+        |c: char| c.is_alphanumeric() || "/._-+:@".contains(c) || (cfg!(windows) && c == '\\');
+    if !path.is_empty() && path.chars().all(ordinary) {
+        path.to_string()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
+/// Whether the database for Previews is one that production has in a version deployed now, under any name. The comparison with
+/// production's part of `cloudflare.rs` was made when the configuration was evaluated.
+fn not_in_production(api: &Api, checked: &Checked, binding: &str, db: &str) -> Result<(), String> {
+    let name = deploy::worker_name(&checked.me)?;
+    let used = production::databases(api, &name).map_err(|why| format!("whether production uses this database is not known, as what the Worker {name} connects to could not be read ({why})"))?;
+    match used.iter().find(|d| d.id.eq_ignore_ascii_case(db)) {
+        None => Ok(()),
+        Some(production) => Err(format!(
+            "{binding} in Site::preview is the D1 database ({db}) that production has now: the deployed Worker {name} binds it to {}. Give Previews a database of their own",
+            display_text(&production.binding)
+        )),
+    }
+}
+
 /// Why a request did not succeed
 enum Failure {
     /// D1 answered and refused it
@@ -1964,13 +2010,13 @@ fn read_history_entry(api: &Api, db: &str, name: &str) -> Result<Option<(String,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
-    let usage = "usage: hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan | --check | --mark-applied [--plan]] [--dir <site folder>]";
+    let usage = "usage: hermet d1 migrate <BINDING> [--mode <name> | --preview] [--from <folder>] [--plan | --check | --mark-applied [--plan]] [--dir <site folder>]";
     let Some(("migrate", args)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) else {
         return Err(usage.to_string());
     };
-    // --from, --plan, --check and --mark-applied are this command's; the rest (--mode, --dir) are read as by deploy
-    let (mut from, mut plan_only, mut check, mut mark, mut rest) =
-        (None, false, false, false, Vec::new());
+    // --from, --plan, --check, --mark-applied and --preview are this command's; the rest (--mode, --dir) are read as by deploy
+    let (mut from, mut plan_only, mut check, mut mark, mut preview, mut rest) =
+        (None, false, false, false, false, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1979,6 +2025,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             "--check" => (plan_only, check) = (true, true),
             // Record the files as applied without running them, after comparing their definitions with the database's
             "--mark-applied" => mark = true,
+            // The database of the site's Previews (Site::preview)
+            "--preview" => preview = true,
             "--from" => {
                 from = Some(PathBuf::from(
                     it.next()
@@ -1999,11 +2047,17 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         rest: words,
         input,
     } = deploy::options(&rest, "d1 migrate", true)?;
+    if preview && env.is_some() {
+        return Err("d1 migrate: --preview and --mode cannot be used together (Previews are made from the mode default)".to_string());
+    }
     let binding = match words.as_slice() {
         [b] => *b,
         _ => return Err(usage.to_string()),
     };
-    let folder = dir.join(from.unwrap_or_else(|| PathBuf::from("db/migrations").join(binding)));
+    let folder = match &from {
+        Some(from) => dir.join(from),
+        None => dir.join("db/migrations").join(binding),
+    };
     // The files first: a folder that cannot be read in order stops before the checks and any API call
     let files = read_folder(&folder)?;
     if files.is_empty() {
@@ -2015,7 +2069,12 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     let auth = Authentication::prepare(&dir, input)?;
-    let Some(checked) = deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)? else {
+    let checked = if preview {
+        deploy::guard_preview(&dir, deploy::NO_API)?
+    } else {
+        deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)?
+    };
+    let Some(checked) = checked else {
         return Ok(ExitCode::from(1));
     };
     let (db, db_name) = match database(&checked, binding) {
@@ -2032,6 +2091,16 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     ) else {
         return Ok(ExitCode::from(1));
     };
+    // In every command that is suggested below: without one of them, the command can be about another database, other files
+    // or another site
+    let same = target_options(&checked.words.flag, from.as_deref(), &dir);
+    // Before the database is read: it may be production's
+    if preview {
+        if let Err(why) = not_in_production(&api, &checked, binding, &db) {
+            println!("Failed: {why}. No migration was applied");
+            return Ok(ExitCode::from(1));
+        }
+    }
     println!(
         "Database: {binding} -> {} ({db}), {}",
         display_text(db_name.as_deref().unwrap_or("unnamed")),
@@ -2050,7 +2119,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         }
     };
     if has_wrangler && !has_history && !mark {
-        println!("Failed: this database has Wrangler's migration history ({WRANGLER_HISTORY}) and none of Hermet's: its files would run a second time. To start on it, record them as applied without running them: hermet d1 migrate {binding} --mark-applied (--plan with it shows the comparison first). No migration was applied");
+        println!("Failed: this database has Wrangler's migration history ({WRANGLER_HISTORY}) and none of Hermet's: its files would run a second time. To start on it, record them as applied without running them: hermet d1 migrate {binding}{same} --mark-applied (--plan with it shows the comparison first). No migration was applied");
         return Ok(ExitCode::from(1));
     }
     if has_wrangler && !has_history {
@@ -2104,15 +2173,12 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         );
         if check && !plan.pending.is_empty() {
             println!(
-                "Not applied yet: {}. Apply with: hermet d1 migrate {binding}{}",
+                "Not applied yet: {}. Apply with: hermet d1 migrate {binding}{same}",
                 plan.pending
                     .iter()
                     .map(|m| m.name.as_str())
                     .collect::<Vec<_>>()
-                    .join(", "),
-                env.as_deref()
-                    .map(|m| format!(" --mode {m}"))
-                    .unwrap_or_default()
+                    .join(", ")
             );
             return Ok(ExitCode::from(1));
         }
@@ -2156,11 +2222,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                         }
                         // No answer and no record yet: D1 may still be applying it, and its record would come with it
                         Failure::NoAnswer(_) => {
-                            println!("Failed: {} (no answer: {}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name, failure.text());
+                            println!("Failed: {} (no answer: {}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding}{same} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name, failure.text());
                         }
                     },
                     Err(why) => {
-                        println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding} --plan once the database answers, before anything else", m.name, failure.text());
+                        println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding}{same} --plan once the database answers, before anything else", m.name, failure.text());
                     }
                 }
                 return Ok(ExitCode::from(1));

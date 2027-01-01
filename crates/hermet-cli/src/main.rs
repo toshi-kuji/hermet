@@ -34,6 +34,7 @@ mod mime_table;
 mod new;
 #[cfg(test)]
 mod overlap;
+mod production;
 mod record;
 mod routes;
 mod shared_jobs;
@@ -219,7 +220,7 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     let files = target::diagnose_config_files(&dir);
     // Whether the mode's configuration could be read. When it could not, the site's build script stops for the same reason
     let (mut found, evaluated, evaluated_prerender, base_path) = if files.is_empty() {
-        let (found, resolved) = gather_rust(&dir, env.as_deref(), deploy, true, true);
+        let (found, resolved) = gather_rust(&dir, Target::Mode(env.as_deref()), deploy, true, true);
         let prerender = resolved
             .as_ref()
             .is_some_and(|me| matches!(target::build_command(&me.table), Ok(Build::Prerender)));
@@ -350,9 +351,20 @@ fn config_code(code: &str) -> &'static str {
         "deploy.name_invalid" => "deploy.name_invalid",
         "deploy.account_id_invalid" => "deploy.account_id_invalid",
         "config.bindings_differ" => "config.bindings_differ",
+        "config.preview_invalid" => "config.preview_invalid",
+        "config.preview_skipped" => "config.preview_skipped",
         "config.name_shared" => "config.name_shared",
         _ => "config.error",
     }
+}
+
+/// What [`gather_rust`] checks.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target<'a> {
+    /// A mode, or every mode
+    Mode(Option<&'a str>),
+    /// The configuration of the site's Previews. Its mode is `default`
+    Preview,
 }
 
 /// All checks of a site (configured in `cloudflare.rs`; the caller has run [`target::diagnose_config_files`]).
@@ -362,6 +374,8 @@ fn config_code(code: &str) -> &'static str {
 ///   variable here (a developer's own mode) is a warning; modes with the same Worker name are reported. The site-wide
 ///   checks then run on `default`.
 ///   The site-wide checks run on `default`, and the configuration of every other mode that could be evaluated is checked too.
+///   With `with_build_tools` (`hermet check`), what the site gives its Previews is checked as well.
+/// - [`Target::Preview`]: `default` is evaluated, and the configuration of the Previews from it. The checks run on the latter.
 /// - `deploy`: also the deploy checks for the checked mode (`default` when none is given), and with `with_build_tools`
 ///   the worker-build version and origin. With `deploy`, a checked mode that cannot be evaluated is always an error, a
 ///   missing environment variable included: the deploy target would otherwise go unchecked and the command succeed.
@@ -374,26 +388,25 @@ fn config_code(code: &str) -> &'static str {
 /// when it has a `static/` folder, which is deprecated ([`static_deprecated_once`]).
 pub(crate) fn gather_rust(
     dir: &Path,
-    mode: Option<&str>,
+    target: Target,
     deploy: bool,
     with_build_tools: bool,
     hermet_version: bool,
 ) -> (Vec<Diagnostic>, Option<target::Resolved>) {
     use config_runner::{Ask, CONFIG_RS};
     let mut found = Vec::new();
+    let (mode, ask, answer) = match target {
+        Target::Mode(Some(m)) => (Some(m), Ask::Mode(m), "ok"),
+        Target::Mode(None) if with_build_tools => (None, Ask::AllAndPreview, "ok"),
+        Target::Mode(None) => (None, Ask::All, "ok"),
+        Target::Preview => (Some("default"), Ask::Preview, "preview"),
+    };
     // The mode the site-wide checks (and, with `deploy`, the deploy checks) run on
     let target_mode = mode.unwrap_or("default");
     // The results (`ok` records) printed for the checked mode. Exactly one is an answer: the site's own code runs in the
     // runner and can print too, so none, two, or one for a mode that was not asked for is never read as the configuration
     let mut answers: Vec<String> = Vec::new();
-    let (site_crates, evaluated) = config_runner::evaluate(
-        dir,
-        if let Some(m) = mode {
-            Ask::Mode(m)
-        } else {
-            Ask::All
-        },
-    );
+    let (site_crates, evaluated) = config_runner::evaluate(dir, ask);
     // First, whether the site builds with the same Hermet as this command (a warning): what follows is this command's
     // checks. Taken from what Cargo resolved just now, so also when the configuration below could not be evaluated
     if let (true, Some(site_crates)) = (hermet_version, &site_crates) {
@@ -436,7 +449,13 @@ pub(crate) fn gather_rust(
                 };
                 let is_target = record_mode.as_deref() == Some(target_mode);
                 match result.as_str() {
-                    "ok" if is_target => answers.push(line.to_string()),
+                    // The runner of an earlier hermet-config takes the argument for the name of a mode
+                    "error" if answer == "preview" && code == "config.mode_unknown" => found.push(Diagnostic::new(
+                        "config.preview_invalid",
+                        CONFIG_RS,
+                        "the site builds with a version of Hermet that has no configuration for Previews. Move it to this command's version with hermet update",
+                    )),
+                    result if result == answer && is_target => answers.push(line.to_string()),
                     // One mode was asked for, and this is a result for another: not what the runner prints
                     "ok" if mode.is_some() => found.push(Diagnostic::new(
                         "config.error",
@@ -482,8 +501,12 @@ pub(crate) fn gather_rust(
         }
     };
     if config.is_none() {
+        let whose = match target {
+            Target::Mode(_) => format!("mode {target_mode}"),
+            Target::Preview => "the configuration for Previews".to_string(),
+        };
         found.push(
-            Diagnostic::new("config.checks_skipped", CONFIG_RS, format!("mode {target_mode} could not be evaluated, so the checks that need its configuration (cache settings, bindings, the deploy target) were skipped. Templates, CSS, static files and Client Island JS were still checked"))
+            Diagnostic::new("config.checks_skipped", CONFIG_RS, format!("{whose} could not be evaluated, so the checks that need its configuration (cache settings, bindings, the deploy target) were skipped. Templates, CSS, static files and Client Island JS were still checked"))
                 .warning(),
         );
     }
