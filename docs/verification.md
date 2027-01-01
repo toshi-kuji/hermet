@@ -328,7 +328,7 @@ Run on 2027-01-01 through Cloudflare's API (`POST …/previews/<id>/deployments/
 | A search: 1,500 products are written as text, parsed, their words counted, and ranked | 8, of 4 seconds | 49–134 ms | The route (`ApiRoute<…::manifest::cpu, …>::get_at`), with 82–93% including what it calls, and functions of the standard library (`Matches::count`, `RandomState::hash_one`, the sort). None of the site's four functions |
 | The same search, with the names kept (below) | 5, of 4 seconds | 89–253 ms | The site's four functions, in the same order each time: 45–47%, 19–23%, 13–15% and 7–10%, including what they call |
 
-- **Why the names go.** The compiler puts a function with one caller into that caller, and so does `wasm-opt`, which `worker-build` runs after it. With `#[inline(never)]` on the four functions alone, the compiler kept them and `wasm-opt` did not.
+- **Why the names were missing.** The functions had been inlined into their callers. Both the compiler and `wasm-opt`, which `worker-build` runs after it, can do this. With `#[inline(never)]` on the four functions alone, the compiler kept them and `wasm-opt` still inlined them.
 - **Keeping them, to look into one function.** On a branch for measuring, `#[inline(never)]` on the functions, and this in the site's `Cargo.toml`. It is not for production: the code is then not the code production runs, and it can be faster or slower. The Wasm grew from 303,668 to 312,645 bytes after gzip.
 
   ```toml

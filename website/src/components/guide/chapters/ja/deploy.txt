@@ -256,17 +256,17 @@ PreviewでCPU時間を使っている処理を調べる
 Cloudflare can record which functions of a Preview use CPU time, in the dashboard or with its CLI, `cf`. Follow the steps in [Profile a Preview](https://developers.cloudflare.com/workers/previews/test-and-debug/#profile-a-preview).
 Cloudflareでは、Previewのどの関数がCPU時間を使っているかを、ダッシュボードかCLI（`cf`）で記録できます。手順は[Profile a Preview](https://developers.cloudflare.com/workers/previews/test-and-debug/#profile-a-preview)（英語）にあります。
 
-Send requests to the Preview before and during the capture. A page answered from the cache does not run its code again, so use requests that run the work you want to measure.
-記録する前から記録が終わるまで、Previewにリクエストを送り続けます。キャッシュから返るページではコードが動かないので、調べたい処理が実際に動くリクエストを送ってください。
+Send requests to the Preview before and during the capture. On a cache hit, the shared part of the page is not rendered. Use requests that run the work you want to measure.
+記録する前から記録が終わるまで、Previewにリクエストを送り続けます。キャッシュにヒットすると、共有部分の描画は省略されます。調べたい処理が実際に実行されるリクエストを送ってください。
 
 Right after `hermet preview`, a capture can fail with “No recent executions were found for this Worker”. Keep sending requests and try again after a minute or two.
 `hermet preview`の直後は、「No recent executions were found for this Worker」と出て、記録できないことがあります。リクエストを送り続けて、1〜2分後にもう一度試してください。
 
-Look for the heavy route first. Functions of your own may be missing, because a release build puts a function that is called from one place into its caller. Small work can lose the name of its route too.
-まず、CPU時間の多いルートを探します。自分で書いた関数の名前は、出ないことがあります。リリースビルドでは、1か所だけから呼ばれる関数が、呼び出し元に組み込まれるためです。小さい処理では、ルートの名前も出ないことがあります。
+Look for the route that uses the most CPU time first. In a release build, optimization can inline functions, and the profile may then not show their names. For light work, the name of the route may be missing too.
+まず、CPU時間を多く使っているルートを探します。リリースビルドでは、最適化によって関数がインライン化され、プロファイルに関数名が表示されないことがあります。処理が軽い場合は、ルート名も表示されないことがあります。
 
-A heap profile does not show what Rust allocates.
-ヒープのプロファイルには、Rustのコードが確保したメモリは出ません。
+In our check, heap profiles did not show the memory that Rust allocated.
+今回の検証では、ヒーププロファイルからRust側のメモリ割り当てを確認できませんでした。
 
 Separate build and deploy in CI
 CIでビルドとデプロイを分ける
