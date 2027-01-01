@@ -310,8 +310,11 @@ Not checked: in Safari itself, anything but the first installation and opening p
 - **Pages**: CSS in the page and as a file, an image, a Client Island that calls an API, and the login form, at the root of the host and under `/blog`. No error in the console.
 - **`noindex` and canonical URLs**: on `workers.dev` and on the domain for Previews, `X-Robots-Tag: noindex` was on rendered pages, an API's answer, a 404, CSS, JavaScript and an image (on generated pages, looked at on `workers.dev` only), and the canonical URLs and the sitemap named production's address. The domain answered some minutes after the deploy that added it, once its certificate was there.
 - **Before the first deploy** of a Worker with a Durable Object: the Preview was made, and the deploy after it made production.
+- **Secrets** (`hermet secret put <KEY> --preview`, on a site with sessions): before the first deploy, the command made the Worker, and the Preview made after it read the secret. With `--name`, a new secret and a changed one were read by that Preview within seconds, its other secret stayed, and a login went on, also after the next `hermet preview`. A change of the shared secret did not reach the Preview that existed. Production's secrets, versions and deployments were the same before and after.
 
 What Cloudflare's answers showed about an update: a secret that is not sent is gone, unless the Preview was made while the Worker had a Previews Base. `{"type":"inherit"}` keeps it, and refuses a name that only production has. `null`, which takes a binding off, is refused for a Preview made without a Previews Base (code 10021, `'env.NAME' must be an object`).
+
+What they showed about secrets: a request with one secret, to the Previews Base or to a Preview's latest deployment, leaves the others as they are. The Previews Base also takes a value over 5 KB, and then every Preview made with it is refused (code 10054), so the command checks the size itself. A Preview takes over the Previews Base as it is when the Preview is made, not when it is first deployed.
 
 Not checked: Firefox and Safari; the email a Preview sends; Workers AI and Images in a Preview; `cloudflare_access` with an application that covers a Preview's host.
 

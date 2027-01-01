@@ -442,7 +442,8 @@ Previews are made from the mode default. A site with D1, KV, R2, queues, Rate
 Limiting, email or vars says in cloudflare.rs (Site::preview) what its Previews
 use instead. Before anything is sent, this is compared with what production has
 now, and nothing may be shared. Migrations are applied separately, with hermet
-d1 migrate <BINDING> --preview.
+d1 migrate <BINDING> --preview. Secrets are set with hermet secret put <KEY>
+--preview.
 
 Addresses: a domain for Previews (.preview_domain), workers.dev
 (.preview_urls(true)), or both. This command reads which are on and changes
@@ -454,13 +455,20 @@ delete: removes the Preview and its deployments. Storage stays."#
 
 const SECRET_PUT: &str = with_auth!(
     r#"Usage: hermet secret put <KEY> [options]
+       hermet secret put <KEY> --preview [--name <name>] [options]
 
-Set one secret on the Worker of one mode. The value is read from standard input.
-Deploy first.
+Set one secret on the Worker of one mode, or for Previews. The value is read
+from standard input. For a mode, deploy first.
 
 Options:
   --mode <name>   Mode of the Worker (default: "default")
+  --preview       For the Previews made from now on. Production does not get it
+  --name <name>   With --preview: for the one Preview of this name only
   --dir <folder>  Site folder (default: the current folder)
+
+--preview: every Preview made later starts with the secret, whatever branch it
+is of, and the code of that branch can read it. The Previews that exist do not
+change. Use a value made for testing, not production's.
 
 The names of Hermet's session keys (HERMET_SESSION_KEY_<number>) are refused:
 those are made by deploy and session-key add."#
