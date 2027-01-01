@@ -1632,9 +1632,26 @@ fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP
 
     // A command that is suggested is about the same database: for Previews, and for a mode that is named. The history of
     // Wrangler, an answer that was lost with the file not in the history, and a history that cannot be read after it
-    let file = site.join("db/migrations/APP_DB/0002_more.sql");
-    for target in [&["--preview"][..], &["--mode", "staging"]] {
-        let flag = target.join(" ");
+    // The folder of the files and the site go with it, as words a shell reads back as they were given
+    let elsewhere = site.join("db/it's custom");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::copy(
+        site.join("db/migrations/APP_DB/0001_items.sql"),
+        elsewhere.join("0001_items.sql"),
+    )
+    .unwrap();
+    let dir = site.to_str().unwrap();
+    let usual = site.join("db/migrations/APP_DB");
+    for (target, flag, folder) in [
+        (&["--preview"][..], "--preview".to_string(), &usual),
+        (&["--mode", "staging"], "--mode staging".to_string(), &usual),
+        (
+            &["--dir", dir, "--from", "db/it's custom", "--preview"],
+            format!(r"--preview --from 'db/it'\''s custom' --dir {dir}"),
+            &elsewhere,
+        ),
+    ] {
+        let file = folder.join("0002_more.sql");
         {
             let mut s = mock.state.lock().unwrap();
             (s.created, s.wrangler) = (false, true);
@@ -1649,6 +1666,16 @@ fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP
         for (sql, after) in [("LOSE_PENDING", "before"), ("LOSE_ALL", "once")] {
             fs::write(&file, format!("CREATE TABLE more (id INTEGER); -- {sql}\n")).unwrap();
             mock.state.lock().unwrap().wrangler = false;
+            let mut check = target.to_vec();
+            check.push("--check");
+            if after == "before" {
+                let (code, out) = run(&check);
+                assert_eq!(code, Some(1), "{out}");
+                assert!(
+                    out.ends_with(&format!("Apply with: hermet d1 migrate APP_DB {flag}\n")),
+                    "{out}"
+                );
+            }
             let (code, out) = run(target);
             assert_eq!(code, Some(1), "{out}");
             assert!(
@@ -1662,7 +1689,7 @@ fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP
         s.broken = false;
         s.pending = None;
         // Each of them reached its own database, and no other
-        let own = if flag == "--preview" {
+        let own = if flag.starts_with("--preview") {
             PREVIEW_DB
         } else {
             STAGING_DB
@@ -1672,8 +1699,8 @@ fn preview(_: &Ctx) -> Result<Preview, ConfigError> {{ Ok(Preview::new().env(APP
             !databases.is_empty() && databases.iter().all(|db| db == own),
             "{flag}: {databases:?}"
         );
+        fs::remove_file(&file).unwrap();
     }
-    fs::remove_file(&file).unwrap();
 
     // Without --preview the Worker is not asked about, and the database is production's
     production(Vec::new());

@@ -1708,6 +1708,33 @@ fn database(checked: &Checked, binding: &str) -> Result<(String, Option<String>)
     ))
 }
 
+/// The options that say what this run is about, for a command to run next: the database (`flag`, ` --preview` or
+/// ` --mode <name>`), the folder of the files and the site. Those that were not given are left out.
+fn target_options(flag: &str, from: Option<&Path>, dir: &Path) -> String {
+    let mut options = flag.to_string();
+    for (name, path) in [
+        ("--from", from),
+        ("--dir", Some(dir).filter(|dir| *dir != Path::new("."))),
+    ] {
+        if let Some(path) = path {
+            let path = display_text(&path.to_string_lossy()).to_string();
+            options.push_str(&format!(" {name} {}", shell_word(&path)));
+        }
+    }
+    options
+}
+
+/// A path as one word of a command to copy: in single quotes unless every character is an ordinary one.
+fn shell_word(path: &str) -> String {
+    let ordinary =
+        |c: char| c.is_alphanumeric() || "/._-+:@".contains(c) || (cfg!(windows) && c == '\\');
+    if !path.is_empty() && path.chars().all(ordinary) {
+        path.to_string()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
 /// Whether the database for Previews is one that production has in a version deployed now, under any name. The comparison with
 /// production's part of `cloudflare.rs` was made when the configuration was evaluated.
 fn not_in_production(api: &Api, checked: &Checked, binding: &str, db: &str) -> Result<(), String> {
@@ -2027,7 +2054,10 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         [b] => *b,
         _ => return Err(usage.to_string()),
     };
-    let folder = dir.join(from.unwrap_or_else(|| PathBuf::from("db/migrations").join(binding)));
+    let folder = match &from {
+        Some(from) => dir.join(from),
+        None => dir.join("db/migrations").join(binding),
+    };
     // The files first: a folder that cannot be read in order stops before the checks and any API call
     let files = read_folder(&folder)?;
     if files.is_empty() {
@@ -2061,8 +2091,9 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     ) else {
         return Ok(ExitCode::from(1));
     };
-    // In every command that is suggested below: without it, the command is about the database of `default`
-    let flag = &checked.words.flag;
+    // In every command that is suggested below: without one of them, the command can be about another database, other files
+    // or another site
+    let same = target_options(&checked.words.flag, from.as_deref(), &dir);
     // Before the database is read: it may be production's
     if preview {
         if let Err(why) = not_in_production(&api, &checked, binding, &db) {
@@ -2088,7 +2119,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         }
     };
     if has_wrangler && !has_history && !mark {
-        println!("Failed: this database has Wrangler's migration history ({WRANGLER_HISTORY}) and none of Hermet's: its files would run a second time. To start on it, record them as applied without running them: hermet d1 migrate {binding}{flag} --mark-applied (--plan with it shows the comparison first). No migration was applied");
+        println!("Failed: this database has Wrangler's migration history ({WRANGLER_HISTORY}) and none of Hermet's: its files would run a second time. To start on it, record them as applied without running them: hermet d1 migrate {binding}{same} --mark-applied (--plan with it shows the comparison first). No migration was applied");
         return Ok(ExitCode::from(1));
     }
     if has_wrangler && !has_history {
@@ -2142,7 +2173,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         );
         if check && !plan.pending.is_empty() {
             println!(
-                "Not applied yet: {}. Apply with: hermet d1 migrate {binding}{flag}",
+                "Not applied yet: {}. Apply with: hermet d1 migrate {binding}{same}",
                 plan.pending
                     .iter()
                     .map(|m| m.name.as_str())
@@ -2191,11 +2222,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                         }
                         // No answer and no record yet: D1 may still be applying it, and its record would come with it
                         Failure::NoAnswer(_) => {
-                            println!("Failed: {} (no answer: {}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding}{flag} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name, failure.text());
+                            println!("Failed: {} (no answer: {}). There is no record of it yet, but D1 may still be applying it. The result is unknown: run hermet d1 migrate {binding}{same} --plan before anything else (a record that shows up means it was applied). The {left} file(s) after it were not sent", m.name, failure.text());
                         }
                     },
                     Err(why) => {
-                        println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding}{flag} --plan once the database answers, before anything else", m.name, failure.text());
+                        println!("Failed: {} ({}), and the history could not be read to tell whether it was applied ({why}). The result is unknown: run hermet d1 migrate {binding}{same} --plan once the database answers, before anything else", m.name, failure.text());
                     }
                 }
                 return Ok(ExitCode::from(1));
