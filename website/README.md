@@ -192,7 +192,8 @@ The domain is not part of a deploy. `hermet.build` was assigned to the Worker on
 (Workers & Pages → `hermet-website` → Domains → Add Domain, with the subdomain left empty and "Production" chosen), which also makes the DNS
 record and the certificate. `cloudflare.rs` here does not list the domain (`Worker::domains`), so a deploy leaves the
 assignment as it is.
-The Worker also answers at its `workers.dev` address, which the deploy prints.
+`cloudflare.rs` turns the Worker's `workers.dev` address and its preview URLs off, so the site answers only at the domains
+assigned to it.
 
 Cloudflare Web Analytics measures the visits: Cloudflare adds its script to the pages on `hermet.build`, and
 `cloudflare.rs` says `.web_analytics()`, which puts the script's one host in the pages' Content Security Policy. It is
