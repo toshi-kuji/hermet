@@ -318,6 +318,32 @@ What they showed about secrets: a request with one secret, to the Previews Base 
 
 Not checked: Firefox and Safari; the email a Preview sends; Workers AI and Images in a Preview; `cloudflare_access` with an application that covers a Preview's host.
 
+### CPU and heap profiles of a Preview
+
+Run on 2027-01-01 through Cloudflare's API (`POST …/previews/<id>/deployments/<id or latest>/profile`), on a throwaway Worker on `workers.dev`, with the release build `hermet preview` makes and no change to how the site is built unless the table says so. Requests to one API route were sent before and during each capture, each with a query of its own. The profiles were read with `go tool pprof`. The CPU time is what the samples add up to in one capture.
+
+| Site | Captures | CPU time in one capture | What the profile named |
+|---|---|---|---|
+| Two short loops of arithmetic, three times as much work in one as in the other | 16, of 3 seconds | 60–171 ms | `_worker_fetch`, the Worker's entry, with 77–92%. Neither the route nor the two functions |
+| A search: 1,500 products are written as text, parsed, their words counted, and ranked | 8, of 4 seconds | 49–134 ms | The route (`ApiRoute<…::manifest::cpu, …>::get_at`), with 82–93% including what it calls, and functions of the standard library (`Matches::count`, `RandomState::hash_one`, the sort). None of the site's four functions |
+| The same search, with the names kept (below) | 5, of 4 seconds | 89–253 ms | The site's four functions, in the same order each time: 45–47%, 19–23%, 13–15% and 7–10%, including what they call |
+
+- **Why the names go.** The compiler puts a function with one caller into that caller, and so does `wasm-opt`, which `worker-build` runs after it. With `#[inline(never)]` on the four functions alone, the compiler kept them and `wasm-opt` did not.
+- **Keeping them, to look into one function.** On a branch for measuring, `#[inline(never)]` on the functions, and this in the site's `Cargo.toml`. It is not for production: the code is then not the code production runs, and it can be faster or slower. The Wasm grew from 303,668 to 312,645 bytes after gzip.
+
+  ```toml
+  [package.metadata.wasm-pack.profile.release]
+  wasm-opt = ["-O", "--all-features", "-g", "--one-caller-inline-max-function-size=0"]
+  ```
+
+- **`latest` and a deployment's ID** gave the same: 8 captures each of the first site, in turns, under the same requests. All had samples.
+- **After a deployment**, both answered 404 (code 10393, "No recent executions were found for this Worker") for a while, although requests were being answered. In the one run that was timed, the first capture succeeded about 80 seconds after the deployment.
+- **Heap**: 6 captures of 3 seconds, of an API that allocates 4 MB for each request. Four were empty, and two had one function of the JavaScript around the Wasm (`__wbg_cf_…`). What Rust allocated was in none.
+
+For these reasons Hermet has no command of its own for profiles: it could not bring back a name that the build took out, and Cloudflare's dashboard and CLI show the rest.
+
+Not checked: the dashboard's view and the `cf` command (the API was used); a page's route, a form and a Durable Object.
+
 ## When things took their current form
 
 The list of "since when" items left out of the README.
