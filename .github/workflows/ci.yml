@@ -1002,3 +1002,9 @@ jobs:
         # Fresh sites and locked samples can require different wasm-bindgen CLIs.
         # worker-build evicts other versions on download, so run these tests one at a time.
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --nocapture --test-threads=1
+      # A Worker Preview of the login sample: made, updated, refused and deleted. What is sent and in which order, and that
+      # no request changes production
+      - name: Run hermet preview against the mock API (crates/hermet-cli/tests/preview.rs; nothing is sent to a real account)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test preview -- --nocapture

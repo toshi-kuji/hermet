@@ -4,6 +4,8 @@
 //! - `hermet check [--deploy] [--mode <name>] [--format json] [--full]`: checks a site without compiling the site
 //! - `hermet build [--mode <name>]`: builds one mode without a token, checks the manifest of the Worker it built, and
 //!   writes the build record
+//! - `hermet preview [--name <name>]`, `hermet preview list`, `hermet preview delete --name <name>`: a Worker Preview of the
+//!   branch, without a change to production
 //! - `hermet deploy [--mode <name>]`, `hermet secret put <KEY> [--mode <name>]`: publish directly via the Cloudflare REST API
 //! - `hermet session-key add [--mode <name>]`, `hermet session-key remove <number> [--mode <name>]`: change the key the
 //!   cookies of sessions are signed with, keeping the sessions there are (2026-12-13)
@@ -34,6 +36,7 @@ mod mime_table;
 mod new;
 #[cfg(test)]
 mod overlap;
+mod preview;
 mod production;
 mod record;
 mod routes;
@@ -129,6 +132,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             "hermet check-public",
         )),
         "deploy" => deploy::deploy(rest),
+        "preview" => preview::run(rest),
         "secret" => deploy::secret(rest),
         "session-key" => deploy::session_key(rest),
         "d1" => d1::run(rest),
@@ -220,7 +224,9 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     let files = target::diagnose_config_files(&dir);
     // Whether the mode's configuration could be read. When it could not, the site's build script stops for the same reason
     let (mut found, evaluated, evaluated_prerender, base_path) = if files.is_empty() {
-        let (found, resolved) = gather_rust(&dir, Target::Mode(env.as_deref()), deploy, true, true);
+        let Gathered {
+            found, resolved, ..
+        } = gather_rust(&dir, Target::Mode(env.as_deref()), deploy, true, true);
         let prerender = resolved
             .as_ref()
             .is_some_and(|me| matches!(target::build_command(&me.table), Ok(Build::Prerender)));
@@ -367,6 +373,16 @@ pub(crate) enum Target<'a> {
     Preview,
 }
 
+/// What [`gather_rust`] found.
+#[derive(Default)]
+pub(crate) struct Gathered {
+    pub(crate) found: Vec<Diagnostic>,
+    /// The configuration of the checked mode (or of the Previews), if it could be evaluated
+    pub(crate) resolved: Option<target::Resolved>,
+    /// For [`Target::Preview`]: that of `default`, which the Previews are made from
+    pub(crate) production: Option<target::Resolved>,
+}
+
 /// All checks of a site (configured in `cloudflare.rs`; the caller has run [`target::diagnose_config_files`]).
 ///
 /// - `mode` given: that mode is evaluated (only its function runs) and checked.
@@ -382,7 +398,6 @@ pub(crate) enum Target<'a> {
 ///
 /// When the configuration cannot be evaluated (it does not compile, the mode is not registered, a value is wrong), that is
 /// reported and the checks that do not need it (templates, CSS, static files, Client Island JS) still run.
-/// Returns the diagnostics and the resolved environment of the checked mode, if it could be evaluated.
 ///
 /// `hermet_version`: also warn when the site builds with another version of Hermet than this command ([`site_version`]), and
 /// when it has a `static/` folder, which is deprecated ([`static_deprecated_once`]).
@@ -392,7 +407,7 @@ pub(crate) fn gather_rust(
     deploy: bool,
     with_build_tools: bool,
     hermet_version: bool,
-) -> (Vec<Diagnostic>, Option<target::Resolved>) {
+) -> Gathered {
     use config_runner::{Ask, CONFIG_RS};
     let mut found = Vec::new();
     let (mode, ask, answer) = match target {
@@ -406,6 +421,7 @@ pub(crate) fn gather_rust(
     // The results (`ok` records) printed for the checked mode. Exactly one is an answer: the site's own code runs in the
     // runner and can print too, so none, two, or one for a mode that was not asked for is never read as the configuration
     let mut answers: Vec<String> = Vec::new();
+    let mut production = None;
     let (site_crates, evaluated) = config_runner::evaluate(dir, ask);
     // First, whether the site builds with the same Hermet as this command (a warning): what follows is this command's
     // checks. Taken from what Cargo resolved just now, so also when the configuration below could not be evaluated
@@ -456,6 +472,10 @@ pub(crate) fn gather_rust(
                         "the site builds with a version of Hermet that has no configuration for Previews. Move it to this command's version with hermet update",
                     )),
                     result if result == answer && is_target => answers.push(line.to_string()),
+                    "production" if answer == "preview" && is_target => match target::Resolved::from_config_json(line, true) {
+                        Ok(me) => production = Some(me),
+                        Err(e) => found.push(Diagnostic::new("config.unreadable", CONFIG_RS, e)),
+                    },
                     // One mode was asked for, and this is a result for another: not what the runner prints
                     "ok" if mode.is_some() => found.push(Diagnostic::new(
                         "config.error",
@@ -533,7 +553,11 @@ pub(crate) fn gather_rust(
             found.extend(worker_build_tool_of(dir, me, false).0);
         }
     }
-    (found, resolved)
+    Gathered {
+        found,
+        resolved,
+        production,
+    }
 }
 
 /// The warning for a site that has a `static/` folder ([`hermet_build::assets::static_deprecated`]), said once in this

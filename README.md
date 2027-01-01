@@ -4167,7 +4167,7 @@ CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB             # applies db/migration
 
 #### Storage for Previews
 
-Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) run a branch's code on production's Worker name, with an address of their own. Give them storage of their own in `cloudflare.rs`:
+[`hermet preview`](#hermet-preview) runs a branch's code on production's Worker name, with an address of its own. Give Previews storage of their own in `cloudflare.rs`:
 
 ```rust
 pub fn site() -> Site {
@@ -4179,7 +4179,7 @@ fn preview(_: &Ctx) -> Result<Preview, ConfigError> {
 }
 ```
 
-Hermet has no command that makes a Preview yet ([#87](https://github.com/toshi-kuji/hermet/issues/87)). What works now is the check of this configuration, and applying migrations to its D1 databases:
+Their databases must exist. `hermet preview` applies no migration to them. Do that first:
 
 ```sh
 CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB --preview --plan   # the database for Previews, and the files not applied yet; writes nothing
@@ -4187,12 +4187,12 @@ CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB --preview          # applies them
 ```
 
 - `Preview::new()` takes what production has of these, under the same names: D1, KV, R2, queues to send to, Rate Limiting, email (`send_email`), and the values of `bindings::text` and `bindings::json`. All of them are needed: nothing is taken from production silently. A site that has none of these needs no `.preview(…)`.
-- The rest is production's (the configuration of the `default` mode): the account, the Worker's name, the compatibility date and flags, `limits`, the base path, Durable Object classes, and the bindings to Workers AI, Images and the public files. Naming one of these bindings in `Preview` does not compile. Scheduled jobs, queues to receive from, routes and domains are left out.
+- The rest is production's (the configuration of the `default` mode): the account, the Worker's name, the compatibility date and flags, the base path, Durable Object classes, and the bindings to Workers AI, Images and the public files. Naming one of these bindings in `Preview` does not compile. Scheduled jobs, queues to receive from, routes and domains are left out.
 - **Nothing that Previews name may be production's.** The comparison is across binding names: a D1 database or KV namespace with the same ID, an R2 bucket with the same name and jurisdiction, a queue that production sends to, receives from or uses as a dead letter queue, and a Rate Limiting namespace. The error is `config.preview_invalid`.
 - `hermet check` evaluates the configuration for Previews with the modes, and calls no API. If it cannot be evaluated only because an environment variable is not set, that is a warning (`config.preview_skipped`). `hermet check --mode <name>`, `hermet build`, `hermet dev` and `hermet deploy` do not evaluate it. It is evaluated after `default`, so the environment variables that `default` requires are needed too.
-- `hermet d1 migrate <BINDING> --preview` also asks Cloudflare which D1 databases production has now, because a branch may have changed production's part of `cloudflare.rs`. It reads every version in the current deployment. If one of them has the database, under any binding name, or if this cannot be read, the command stops before it reads or writes the database (also with `--plan`, `--check` and `--mark-applied`). If Cloudflare says that the Worker does not exist or was never deployed, only the comparison within `cloudflare.rs` is made.
+- `hermet preview` and `hermet d1 migrate <BINDING> --preview` also ask Cloudflare what production has now, because a branch may have changed production's part of `cloudflare.rs`. They read every version in the current deployment, for the kinds of storage in question. If one of them has the same storage, under any binding name, or if this cannot be read, the command stops before it reads or writes the database (also with `--plan`, `--check` and `--mark-applied`), and before `hermet preview` sends anything. For a queue, `hermet preview` also reads which queues the deployed Worker receives from and where its failed messages go. If Cloudflare's answer leaves out the consumers of any queue of the account, or a part that this needs, it stops. If Cloudflare says that the Worker does not exist or was never deployed, only the comparison within `cloudflare.rs` is made.
 - What is not compared: storage that production reaches in another way (a token in a secret, another Worker), and what versions outside the current deployment have. An email that a Preview sends is really sent: restrict its destinations (`.allowed_destination_addresses([…])`).
-- The token needs `Workers Scripts: Read` for this, in addition to D1 edit permission. Without `--preview`, no such call is made and the permission is not needed. `--preview` and `--mode` cannot be used together.
+- For this, `hermet d1 migrate` needs the token permission `Workers Scripts: Read` in addition to D1 edit permission. Without `--preview`, no such call is made and the permission is not needed. `--preview` and `--mode` cannot be used together.
 
 ### Scheduled jobs and the purge queue
 
@@ -4973,7 +4973,7 @@ hermet deploy --mode dev --no-build
   - A name that is another Worker's custom domain, or that has a DNS record of its own, is not taken over: the deploy stops and says which. For another Worker's domain, on a Worker that exists, it stops before anything is written. On a Worker's first deploy (except for a name in `.preview_domain_detached`, which is checked first), when a name is taken in between, and for a DNS record (Cloudflare reports one only when the name is attached), it stops at this step. Neither `workers.dev` nor the preview URLs are changed (the domains come first, so a site that answers at `workers.dev` keeps that address when its first domain cannot be attached). No override is sent to Cloudflare, so a name taken by another Worker in the meantime is refused by Cloudflare too; the domains attached before it stay, and are named with the failure. (Wrangler asks before it takes a name over, and takes it over without asking when no one is at the terminal.) When it stops at this step, the Worker itself is already uploaded.
   - What an attached domain serves (production, Previews or both) is not changed. A domain in the list that serves Previews too keeps doing so. The deploy stops, and changes no domain, when a domain in the list serves Previews alone, and when Cloudflare does not say what a domain serves.
   - A route with a path (`example.com/api/*`) is another setting: [a path of an existing host](#a-path-of-an-existing-host).
-- <a id="a-domain-for-previews"></a>**A domain for Previews** is set with `Worker::preview_domain`: `.preview_domain("preview.example.com")`. Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) then answer at names under it (`fix-login.preview.example.com`). The host itself does not answer, and production does not use it (except where it [serves production already](#a-domain-for-both)). Hermet has no command that makes a Preview yet ([#87](https://github.com/toshi-kuji/hermet/issues/87)).
+- <a id="a-domain-for-previews"></a>**A domain for Previews** is set with `Worker::preview_domain`: `.preview_domain("preview.example.com")`. Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) then answer at names under it (`fix-login.preview.example.com`). The host itself does not answer, and production does not use it (except where it [serves production already](#a-domain-for-both)). [`hermet preview`](#hermet-preview) makes them.
   - It is no production domain: `workers.dev` and the preview URLs are set as if it were not there. The same name in `Worker::domains` is an error.
   - Each of the two calls is about its own kind. With `.domains([...])` alone, a domain for Previews stays. With `.preview_domain(...)` alone, the production domains stay.
   - <a id="a-domain-for-both"></a>**A domain that serves production and Previews** (set in the dashboard) and is not in a `.domains([...])` list stops the deploy before it changes any domain: whether the Previews are to go too is not known. Name it in the list, or change it in the dashboard. Without `.domains`, or with an empty list, it stays as it is, also when `.preview_domain` names it: the host itself then goes on answering with production.
@@ -5064,6 +5064,48 @@ Hermet does not make this rule, and its token needs no permission for it. After 
 **Logins.** The session cookie and the cookie of a login by email code belong to the whole host, as for [any route](#a-path-of-an-existing-host), so a site with sessions names the host in `shared_session_hosts`. A site with a base path has cookie names of its own, made from the path (`__Host-hermet-session-<16 hexadecimal digits>`, and the same for `__Host-hermet-login`), so a Hermet site at `/` and one at `/blog/` do not end each other's logins. The names stay the same from deploy to deploy, and a site without a base path keeps the names it had. **This prevents accidents. It does not isolate the sites from each other**: the browser sends every cookie to every site of the host, and a page of one can send requests to another as the visitor. Cookies your own code sets need different names in the two sites as well.
 
 **One build is for one base path**, because it is written into the files. `hermet deploy --no-build` stops when the build in place has another base path than the mode. A change of the base path also changes the names of the cookies, so the members log in again, and the HTML that was cached before is not used.
+
+### `hermet preview`
+
+Builds the branch you are on and puts it at an address of its own on Cloudflare, as a [Worker Preview](https://developers.cloudflare.com/workers/previews/). What production serves does not change.
+
+```sh
+export CLOUDFLARE_API_TOKEN=…  CLOUDFLARE_ACCOUNT_ID=…   # as for hermet deploy
+hermet preview                          # makes the Preview of this branch, or updates it, and prints its addresses
+hermet preview --name fix-login         # with a name of its own
+hermet preview list
+hermet preview delete --name fix-login
+```
+
+A static site needs nothing else. A site with D1, KV, R2, queues, Rate Limiting, email or `vars` says in `cloudflare.rs` what its Previews use instead ([storage for Previews](#storage-for-previews)).
+
+- **The name** is the Git branch. In a checkout without a branch (a pull request in CI) it comes from `GITHUB_HEAD_REF` or `WORKERS_CI_BRANCH`. If neither says it, the command asks for `--name`. The same name again updates the same Preview. Cloudflare makes the part of the address from the name, and `feature/A` and `feature-a` are two Previews.
+- **Two kinds of addresses are printed**, as Cloudflare gives them: one that always shows the latest deployment, and one of this deployment alone. On a site with a [base path](#a-whole-site-under-a-path-base_path), they include it.
+- **Where Previews answer.** On [a domain for Previews](#a-domain-for-previews), on `workers.dev`, or on both. `hermet preview` reads this and does not change it. If there is no address, it stops before it sends anything and says what to write. `.preview_urls(true)` opens `workers.dev` for Previews, and also for the preview URLs of production's own versions, which run with production's storage. Before the first `hermet deploy`, only `workers.dev` works, as Cloudflare takes a domain for Previews once production has been deployed. The Worker is then made without a version, with the address settings that a first deploy would give it. After a domain for Previews was added, its certificate can take some minutes. Until then, the addresses on it do not open.
+- **The addresses are public.** To close them, protect their host with Cloudflare Access. Pages, forms and APIs with `cloudflare_access` answer 403 on a Preview until the same Access application covers its host. The command says so for a site that has any.
+- **`X-Robots-Tag: noindex`** is on everything a Preview answers. Cloudflare adds it on `workers.dev`. On a domain, Hermet does: the public files get a rule in `_headers`, and the Worker's responses get it from a small module that is sent in front of the built Worker. Both are made when the Preview is sent, so production's build and Wasm have nothing of it. If `_headers` has 100 rules already, files without a rule do not get it, and the command says so.
+- **The build is a build of `default`**, with the Previews' storage and values. It leaves no build record, and the one in place is removed first, so `hermet deploy --no-build` does not send it. Canonical URLs and the sitemap name production's address.
+- **The session key** is made once for each Preview. Updates keep it, so a login goes on. Production's key is not read or used, and neither is one in the Worker's Previews settings, which every new Preview would share. Other secrets of a Preview are kept too. If production has secrets that the Preview lacks, their names are printed.
+- **A binding that `cloudflare.rs` does not give** is removed at an update, and so is one (other than a secret) that the Worker's Previews settings in the dashboard would add. If one is still there after the deployment, the command fails and names it. The Preview is deployed by then, so delete it and make it again.
+- **Not run in a Preview**: cron triggers and queue consumers. The command says so for a site that declares them.
+- **Durable Objects** are separate by themselves, and `.preview(…)` does not name them. Each Preview has objects and storage of its own, apart from production and from other Previews. Updates keep the storage.
+- `hermet preview delete` removes the Preview and its deployments. The databases, buckets and other storage named in `cloudflare.rs` stay. The same storage in several Previews is shared between them.
+- The token needs `Workers Scripts: Edit`. Reading what production has takes nothing more, and a site without storage makes no such call. `default` is evaluated too, so the environment variables it requires are needed. Production's secrets are not.
+
+What Hermet checks, and what it does not stop:
+
+| Hermet checks it, or keeps it apart | Hermet does not stop it: it happens from a Preview too |
+|---|---|
+| D1, KV, R2, queues to send to and Rate Limiting namespaces are not production's | Email is sent |
+| `hermet d1 migrate <BINDING> --preview` does not reach a D1 database of production | Writes to APIs and databases elsewhere. Give Previews addresses and secrets for testing |
+| Each Preview has a session key of its own (the values are not compared) | Workers AI and Images are used and can be billed, and so are requests, D1 and the like |
+
+Workers AI and Images are taken from production's configuration without being named, as no data of production is behind them:
+
+| | `hermet dev` | A Preview |
+|---|---|---|
+| Workers AI | No model is called: the answers are those of `dev/ai.json`. Nothing is billed | The real model. Billed on a paid plan, beyond what is free |
+| Cloudflare Images | Not resized: every width is the original. Nothing is billed | Resized. Billed on a paid plan of Images, beyond what is free |
 
 ### Canonical URLs and `sitemap.xml`
 

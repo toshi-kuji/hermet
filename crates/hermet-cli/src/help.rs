@@ -18,6 +18,7 @@ Develop
 
 Deploy and operate
   deploy         Build and deploy to Cloudflare
+  preview        Build a branch and show it at an address of its own
   secret put     Set a secret on the Worker
   session-key    Add or remove a key that signs session cookies
   d1 migrate     Apply SQL files to a D1 database
@@ -33,7 +34,7 @@ Exit codes: 0 no problems, 1 problems found, 2 invalid arguments and the like
 Run "hermet <command> --help" for the options of a command."#;
 
 /// The help of each command, by its words. A command comes before the longer ones that start with the same word.
-const TOPICS: [(&str, &str); 18] = [
+const TOPICS: [(&str, &str); 19] = [
     ("new", NEW),
     ("update", UPDATE),
     ("agents", AGENTS),
@@ -49,6 +50,7 @@ const TOPICS: [(&str, &str); 18] = [
     ("check-public", CHECK_PUBLIC),
     ("build", BUILD),
     ("deploy", DEPLOY),
+    ("preview", PREVIEW),
     ("secret put", SECRET_PUT),
     ("session-key", SESSION_KEY),
     ("d1 migrate", D1_MIGRATE),
@@ -423,6 +425,33 @@ Earlier builds that do not report session use also get a key. A Worker
 that has one keeps it, even when the site stops using sessions."#
 );
 
+const PREVIEW: &str = with_auth!(
+    r#"Usage: hermet preview [options]
+       hermet preview list [options]
+       hermet preview delete --name <name> [options]
+
+Build the site and put it at an address of its own on Cloudflare (a Worker
+Preview), or update the one that is there. What production serves does not
+change.
+
+Options:
+  --name <name>   Name of the Preview (default: the Git branch)
+  --dir <folder>  Site folder (default: the current folder)
+
+Previews are made from the mode default. A site with D1, KV, R2, queues, Rate
+Limiting, email or vars says in cloudflare.rs (Site::preview) what its Previews
+use instead. Before anything is sent, this is compared with what production has
+now, and nothing may be shared. Migrations are applied separately, with hermet
+d1 migrate <BINDING> --preview.
+
+Addresses: a domain for Previews (.preview_domain), workers.dev
+(.preview_urls(true)), or both. This command reads which are on and changes
+neither. Anyone who knows an address can open it, unless Cloudflare Access
+protects its host.
+
+delete: removes the Preview and its deployments. Storage stays."#
+);
+
 const SECRET_PUT: &str = with_auth!(
     r#"Usage: hermet secret put <KEY> [options]
 
@@ -522,7 +551,7 @@ mod tests {
             .filter(|line| !line.starts_with([' ', '-']))
             .map(|line| line.split("  ").next().unwrap())
             .collect();
-        assert_eq!(listed.len(), 11, "{listed:?}");
+        assert_eq!(listed.len(), 12, "{listed:?}");
         for name in &listed {
             assert!(
                 asked(&args(&format!("{name} --help")))
@@ -553,7 +582,7 @@ mod tests {
         for (command, help) in TOPICS {
             let remote = matches!(
                 command,
-                "deploy" | "d1 migrate" | "secret put" | "session-key"
+                "deploy" | "preview" | "d1 migrate" | "secret put" | "session-key"
             );
             for option in ["--token-prompt", "--token-helper"] {
                 assert_eq!(help.contains(option), remote, "{command}: {option}");

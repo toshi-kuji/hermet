@@ -133,10 +133,12 @@ pub(crate) fn options<'a>(
 pub(crate) struct Checked {
     /// The deploy target, resolved
     pub(crate) me: Resolved,
+    /// For the Previews' configuration ([`guard_preview`]): production's
+    pub(crate) production: Option<Resolved>,
     /// The worker-build executable the checks verified (only when building)
-    worker_build: Option<PathBuf>,
+    pub(crate) worker_build: Option<PathBuf>,
     /// The mode `me` is the configuration of. The build is started with it
-    mode: String,
+    pub(crate) mode: String,
     /// How the target and the configuration are named in output
     pub(crate) words: Words,
 }
@@ -194,10 +196,14 @@ pub(crate) fn guard(
     guard_target(dir, target, will_build, hermet_version, stopped)
 }
 
-/// [`guard`] for the configuration of the site's Previews (`Site::preview`), without a build. It is evaluated from that of
+/// [`guard`] for the configuration of the site's Previews (`Site::preview`). It is evaluated from that of
 /// `default`, which stops here when the two connect to the same storage.
-pub(crate) fn guard_preview(dir: &Path, stopped: &str) -> Result<Option<Checked>, String> {
-    guard_target(dir, crate::Target::Preview, false, false, stopped)
+pub(crate) fn guard_preview(
+    dir: &Path,
+    will_build: bool,
+    stopped: &str,
+) -> Result<Option<Checked>, String> {
+    guard_target(dir, crate::Target::Preview, will_build, will_build, stopped)
 }
 
 fn guard_target(
@@ -213,7 +219,11 @@ fn guard_target(
         println!("Problems: {}. {stopped}", files.len());
         return Ok(None);
     }
-    let (mut found, resolved) = crate::gather_rust(dir, target, true, false, hermet_version);
+    let crate::Gathered {
+        mut found,
+        resolved,
+        production,
+    } = crate::gather_rust(dir, target, true, false, hermet_version);
     let mut worker_build = None;
     if will_build {
         let (tool, path) = match &resolved {
@@ -258,6 +268,7 @@ fn guard_target(
     };
     Ok(Some(Checked {
         me,
+        production,
         worker_build,
         mode,
         words,
@@ -335,7 +346,7 @@ fn development_command(argv: Vec<String>) -> Vec<String> {
 /// `worker_build` is the executable the checks ([`guard`]) verified; `mode` is the mode being built.
 /// `development`: Hermet's own build command is run with `--dev` ([`builds_for_development`] says when; `hermet dev` only),
 /// and without debug information (`hermet_build::development_debug_off`).
-fn run_build(
+pub(crate) fn run_build(
     dir: &Path,
     me: &Resolved,
     worker_build: Option<&Path>,
@@ -404,14 +415,14 @@ fn run_build(
 }
 
 /// What a deploy sends, read from the site folder.
-struct Artifacts {
+pub(crate) struct Artifacts {
     /// With public files: the list to send, and the contents of `_headers` and `_redirects` (sent as Worker settings)
-    public: Option<(Vec<assets::Entry>, Option<String>, Option<String>)>,
+    pub(crate) public: Option<(Vec<assets::Entry>, Option<String>, Option<String>)>,
     /// The Worker's files by module name (the main module and everything it imports), with their contents: read once,
     /// so what is checked against the build record is what is sent
-    modules: BTreeMap<String, Module>,
+    pub(crate) modules: BTreeMap<String, Module>,
     /// The module name of `main`
-    main_module: String,
+    pub(crate) main_module: String,
 }
 
 impl Artifacts {
@@ -428,7 +439,7 @@ impl Artifacts {
 /// ending with `stopped`). Every command that builds, runs or sends a Worker comes through here, before a build record is
 /// written and before anything is uploaded. Nothing is written, except that after a build whose Worker names a file that
 /// is not there, the next build is told to write the public files again.
-fn artifacts(
+pub(crate) fn artifacts(
     dir: &Path,
     me: &Resolved,
     no_build: bool,
@@ -618,7 +629,7 @@ pub(crate) fn receives_email(modules: &BTreeMap<String, Module>) -> Result<bool,
 /// not say). Otherwise why is printed, ending with `stopped`. Every build that writes
 /// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
 /// out: a record says that the build was checked. A watched rebuild can reuse the check of an identical live build.
-fn manifest_checked(
+pub(crate) fn manifest_checked(
     dir: &Path,
     me: &Resolved,
     built: &Artifacts,
@@ -961,7 +972,7 @@ fn deploy_build_warning(os: &str) -> Option<&'static str> {
 
 /// An environment token keeps the original order: select the account before a build or before reading a
 /// secret. For explicit input, only request the token when the local operation has succeeded.
-fn prepare_and_connect<T>(
+pub(crate) fn prepare_and_connect<T>(
     auth: Authentication,
     me: &Resolved,
     words: &Words,
@@ -1009,6 +1020,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         worker_build,
         mode,
         words,
+        ..
     }) = guard(&dir, env.as_deref(), !no_build, true, NO_API)?
     else {
         return Ok(ExitCode::from(1));
@@ -2044,12 +2056,12 @@ fn queue_total_pages(reply: &Reply, default_per_page: usize) -> Option<usize> {
     Some(usize::try_from(total_count.div_ceil(per_page)).unwrap_or(usize::MAX))
 }
 
-/// Fetches and parses a single page of `GET /queues`.
+/// Fetches a single page of `GET /queues`.
 fn fetch_queues_page(
     api: &Api,
     page: usize,
     per_page: usize,
-) -> Result<(Vec<QueueAt>, Option<usize>), String> {
+) -> Result<(Vec<Json>, Option<usize>), String> {
     let reply = api.call(
         "GET",
         &format!("/queues?page={page}&per_page={per_page}"),
@@ -2065,37 +2077,45 @@ fn fetch_queues_page(
     let Some(Json::Arr(items)) = reply.result() else {
         return Err("Cloudflare's answer about the queues was not a list".to_string());
     };
-    let mut queues = Vec::with_capacity(items.len());
-    for item in items {
-        let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
-        let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
-            return Err(
-                "Cloudflare's answer about the queues has a queue without its name or its ID"
-                    .to_string(),
-            );
-        };
-        let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
-        let consumers = consumers
-            .iter()
-            .filter_map(|c| {
-                // The Worker of a consumer is named `script` in a list of queues and `script_name` in what is sent
-                let worker = ["script", "script_name", "service"]
-                    .iter()
-                    .find_map(|key| c.get(key).and_then(Json::str))
-                    .map(str::to_string);
-                Some((
-                    c.get("consumer_id").and_then(Json::str)?.to_string(),
-                    worker,
-                ))
-            })
-            .collect();
-        queues.push((name, id, consumers));
-    }
-    Ok((queues, queue_total_pages(&reply, per_page)))
+    Ok((items.clone(), queue_total_pages(&reply, per_page)))
 }
 
-/// The queues of the account (`GET /queues`, every page). `Err` when a page cannot be read or is not in the expected form.
+/// A queue of Cloudflare's list, without the consumers that cannot be told by an ID.
+fn queue_at(item: &Json) -> Result<QueueAt, String> {
+    let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
+    let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
+        return Err(
+            "Cloudflare's answer about the queues has a queue without its name or its ID"
+                .to_string(),
+        );
+    };
+    let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
+    let consumers = consumers
+        .iter()
+        .filter_map(|c| {
+            Some((
+                c.get("consumer_id").and_then(Json::str)?.to_string(),
+                consumer_worker(c).map(str::to_string),
+            ))
+        })
+        .collect();
+    Ok((name, id, consumers))
+}
+
+/// The Worker of a queue's consumer. It is named `script` in a list of queues and `script_name` in what is sent.
+pub(crate) fn consumer_worker(consumer: &Json) -> Option<&str> {
+    ["script", "script_name", "service"]
+        .iter()
+        .find_map(|key| consumer.get(key).and_then(Json::str))
+}
+
+/// The queues of the account. `Err` when they cannot be read or are not in the expected form.
 fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
+    queue_items(api)?.iter().map(queue_at).collect()
+}
+
+/// The queues of the account as Cloudflare lists them (`GET /queues`, every page).
+pub(crate) fn queue_items(api: &Api) -> Result<Vec<Json>, String> {
     const PER_PAGE: usize = 100;
     const MAX_PAGES: usize = 100;
     const TOO_MANY: &str = "the account has more queues than hermet deploy reads (10000)";
@@ -2975,7 +2995,7 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// hermet dev's build keeps the features and gives one profile, whether or not the command names --release
@@ -3366,15 +3386,15 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    struct MockServer {
-        base: String,
+    pub(crate) struct MockServer {
+        pub(crate) base: String,
         addr: std::net::SocketAddr,
         stop: std::sync::Arc<AtomicBool>,
         accept_thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl MockServer {
-        fn start<F>(handler: F) -> Self
+        pub(crate) fn start<F>(handler: F) -> Self
         where
             F: Fn(String, String) -> (u16, String) + Send + Sync + 'static,
         {

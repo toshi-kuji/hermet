@@ -3762,7 +3762,8 @@ pub fn evaluate_in_build_script(site: &Site) -> Result<Resolved, ConfigError> {
 ///   (a developer's mode on another machine: not a mistake in the site).
 /// - `{"result":"warning","mode":null,"modes":[…],"code":"config.name_shared","message":…}` (`--all` only). With the code
 ///   `config.preview_skipped`: only a variable that the function of `Site::preview` reads is not set.
-/// - `{"result":"preview","mode":"default",…}`: the answer to `--preview`, with the fields of an `ok` record.
+/// - `{"result":"production","mode":"default",…}` and `{"result":"preview","mode":"default",…}`: the answer to `--preview`,
+///   each with the fields of an `ok` record.
 ///
 /// Exit codes: 0 done; 1 at least one `error` record was printed (`skipped` and `warning` do not count); 2 usage.
 ///
@@ -3809,7 +3810,13 @@ pub fn run_cli(site: &Site) -> std::process::ExitCode {
             let ctx = Ctx::from_process("default");
             match evaluate(&ctx, site) {
                 Ok(production) => match evaluate_preview(&ctx, site, &production) {
-                    Ok(preview) => (vec![resolved_record("preview", &preview)], false),
+                    Ok(preview) => (
+                        vec![
+                            resolved_record("production", &production),
+                            resolved_record("preview", &preview),
+                        ],
+                        false,
+                    ),
                     Err(e) => (vec![preview_record("error", e.code(), &e)], true),
                 },
                 Err(e) => (
