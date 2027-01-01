@@ -123,13 +123,21 @@ fn worker(api: &Api, name: &str) -> Result<Option<Worker>, String> {
     else {
         return Err(unexpected("the Worker's preview URLs"));
     };
+    let deployed = match Deployed::of(result) {
+        Deployed::At(_) => true,
+        Deployed::Never => false,
+        Deployed::Unknown => return Err(unexpected("whether the Worker was deployed")),
+    };
+    // A Worker without a Previews Base has no such field, and an empty one has no `env`
+    let base = match result.get("previews_base_config") {
+        None | Some(Json::Null) => Some(Vec::new()),
+        Some(base @ Json::Obj(_)) if base.get("env").is_none() => Some(Vec::new()),
+        Some(base) => bindings(base),
+    };
     Ok(Some(Worker {
         workers_dev: *workers_dev,
-        deployed: result.get("deployed_on").and_then(Json::str).is_some(),
-        base: result
-            .get("previews_base_config")
-            .map(bindings)
-            .unwrap_or_default(),
+        deployed,
+        base: base.ok_or_else(|| unexpected("the bindings of the Worker's Previews settings"))?,
     }))
 }
 
@@ -137,17 +145,20 @@ fn worker(api: &Api, name: &str) -> Result<Option<Worker>, String> {
 fn has_preview_domain(api: &Api, name: &str) -> Result<bool, String> {
     let path = format!("/workers/domains?service={name}");
     let reply = api.call("GET", &path, &[], Body::None)?;
-    Ok(ok(&reply)?
-        .list()
+    Ok(items(&reply, "the Worker's domains")?
         .iter()
         .any(|domain| domain.get("previews_enabled") == Some(&Json::Bool(true))))
 }
 
-/// `env` of the Previews Base or of a deployment, by name.
-fn bindings(of: &Json) -> Vec<(String, Json)> {
-    match of.get("env") {
-        Some(Json::Obj(env)) => env.clone(),
-        _ => Vec::new(),
+/// `env` of the Previews Base or of a deployment, by name. `None` when it is not there, or when the type of one of them is
+/// not said: a secret would be taken for a binding to remove.
+fn bindings(of: &Json) -> Option<Vec<(String, Json)>> {
+    match of.get("env")? {
+        Json::Obj(env) => env
+            .iter()
+            .all(|(_, binding)| binding.get("type").and_then(Json::str).is_some())
+            .then(|| env.clone()),
+        _ => None,
     }
 }
 
@@ -156,12 +167,30 @@ fn is_secret(binding: &Json) -> bool {
     kind.is_some_and(|kind| kind.starts_with("secret"))
 }
 
+/// `deployed_on` of a Worker or of a Preview. Cloudflare writes `null` for one that was never deployed, so an answer
+/// without it does not say that.
+enum Deployed {
+    At(String),
+    Never,
+    Unknown,
+}
+
+impl Deployed {
+    fn of(json: &Json) -> Deployed {
+        match json.get("deployed_on") {
+            Some(Json::Str(at)) if !at.is_empty() => Deployed::At(at.clone()),
+            Some(Json::Null) => Deployed::Never,
+            _ => Deployed::Unknown,
+        }
+    }
+}
+
 /// One Preview of the Worker, as the list has it.
 struct Preview {
     id: String,
     name: String,
     urls: Vec<String>,
-    deployed_on: Option<String>,
+    deployed: Deployed,
 }
 
 impl Preview {
@@ -174,7 +203,7 @@ impl Preview {
             })?,
             name: text("name")?,
             urls: urls(json),
-            deployed_on: text("deployed_on"),
+            deployed: Deployed::of(json),
         })
     }
 }
@@ -199,7 +228,7 @@ fn previews(api: &Api, worker: &str) -> Result<Vec<Preview>, String> {
         if reply.codes().contains(&access::NO_SUCH_WORKER) {
             break;
         }
-        let items = ok(&reply)?.list();
+        let items = items(&reply, "the Worker's Previews")?;
         for item in items {
             all.push(Preview::of(item).ok_or_else(|| unexpected("a Preview"))?);
         }
@@ -217,6 +246,14 @@ fn ok(reply: &Reply) -> Result<&Json, String> {
     reply
         .result()
         .ok_or_else(|| unexpected("the Worker's Previews"))
+}
+
+/// A list of Cloudflare's answer. An answer that is no list is not an empty one.
+fn items<'a>(reply: &'a Reply, what: &str) -> Result<&'a [Json], String> {
+    match ok(reply)? {
+        Json::Arr(items) => Ok(items),
+        _ => Err(unexpected(what)),
+    }
 }
 
 fn unexpected(what: &str) -> String {
@@ -294,7 +331,7 @@ fn plan(
     let before = match &preview {
         Some(Preview {
             id,
-            deployed_on: Some(_),
+            deployed: Deployed::At(_),
             ..
         }) => {
             let path = format!("/workers/workers/{worker_name}/previews/{id}/deployments/latest");
@@ -303,12 +340,15 @@ fn plan(
                 .map_err(stop("the Preview's last deployment"))?;
             let latest = ok(&reply).map_err(stop("the Preview's last deployment"))?;
             // Without it, whether the Preview has its session key and what to remove is not known
-            if !matches!(latest.get("env"), Some(Json::Obj(_))) {
-                return Err(stop("the Preview's last deployment")(unexpected(
-                    "its bindings",
-                )));
-            }
             bindings(latest)
+                .ok_or_else(|| stop("the Preview's last deployment")(unexpected("its bindings")))?
+        }
+        // Taken for a first deployment, it would get a new session key and lose its secrets
+        Some(Preview {
+            deployed: Deployed::Unknown,
+            ..
+        }) => {
+            return Err(stop("the Preview")(unexpected("whether it was deployed")));
         }
         _ => worker.base.clone(),
     };
@@ -399,7 +439,7 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
     let updates = plan
         .preview
         .as_ref()
-        .is_some_and(|preview| preview.deployed_on.is_some());
+        .is_some_and(|preview| matches!(preview.deployed, Deployed::At(_)));
     let own = me.sent_bindings();
     let secrets = Secrets::of(&plan.before, updates, sessions, &own);
     let key_name = hermet_syntax::session_key_name(1);
@@ -753,9 +793,10 @@ fn list(args: &[String]) -> Result<ExitCode, String> {
         println!(
             "  {} ({})",
             display_text(&preview.name),
-            match &preview.deployed_on {
-                Some(at) => format!("deployed {at}"),
-                None => "no deployment".to_string(),
+            match &preview.deployed {
+                Deployed::At(at) => format!("deployed {at}"),
+                Deployed::Never => "no deployment".to_string(),
+                Deployed::Unknown => "Cloudflare does not say whether it was deployed".to_string(),
             }
         );
         for url in preview.urls {
@@ -1025,7 +1066,7 @@ mod tests {
         // What production receives from, and where its failed messages go. Another Worker's queues are not production's
         let consumer = |queue: &str, worker: &str, dead: &str| {
             format!(
-                r#"[{{"queue_id":"q","queue_name":"{queue}","consumers":[{{"consumer_id":"c","type":"worker","script":"{worker}"{dead}}}]}}]"#
+                r#"[{{"queue_id":"q","queue_name":"{queue}","consumers_total_count":1,"consumers":[{{"consumer_id":"c","type":"worker","script":"{worker}"{dead}}}]}}]"#
             )
         };
         let dead = r#","dead_letter_queue":"jobs""#;
@@ -1052,9 +1093,15 @@ mod tests {
             "",
             r#","consumers":null"#,
             r#","consumers_total_count":1,"consumers":[]"#,
-            r#","consumers":[{"consumer_id":"c","script":"other"}]"#,
-            r#","consumers":[{"consumer_id":"c","type":"worker"}]"#,
-            r#","consumers":[{"type":"worker","script":"other","dead_letter_queue":{}}]"#,
+            r#","consumers":[]"#,
+            r#","consumers_total_count":null,"consumers":[]"#,
+            r#","consumers_total_count":"0","consumers":[]"#,
+            r#","consumers_total_count":1,"consumers":[{"consumer_id":"c","script":"other"}]"#,
+            r#","consumers_total_count":1,"consumers":[{"consumer_id":"c","type":"worker"}]"#,
+            r#","consumers_total_count":1,"consumers":[{"type":"worker","script":""}]"#,
+            r#","consumers_total_count":1,"consumers":[{"type":"worker","script":7}]"#,
+            r#","consumers_total_count":1,"consumers":[{"type":"worker","script":"other","dead_letter_queue":{}}]"#,
+            r#","consumers_total_count":1,"consumers":[{"type":"worker","script":"other","dead_letter_queue":""}]"#,
         ] {
             let (_, why, lines) = run(queue, "", &all(consumers)).0.err().unwrap();
             assert!(
@@ -1068,7 +1115,9 @@ mod tests {
         let (result, _) = run(
             queue,
             "",
-            &all(r#","consumers":[{"type":"worker","script":"shop","dead_letter_queue":"jobs"}]"#),
+            &all(
+                r#","consumers_total_count":1,"consumers":[{"type":"worker","script":"shop","dead_letter_queue":"jobs"}]"#,
+            ),
         );
         assert!(result.err().unwrap().2[0].contains("the dead letter queue of mail"));
         for consumers in [
@@ -1085,6 +1134,14 @@ mod tests {
                 r#",{"type":"kv_namespace","name":"OLD","namespace_id":""}"#,
             ),
             (r2, r#",{"type":"r2_bucket","name":"OLD"}"#),
+            (
+                r2,
+                r#",{"type":"r2_bucket","name":"OLD","bucket_name":"files","jurisdiction":""}"#,
+            ),
+            (
+                r2,
+                r#",{"type":"r2_bucket","name":"OLD","bucket_name":"files","jurisdiction":1}"#,
+            ),
             (limit, r#",{"type":"ratelimit","name":"OLD","simple":{}}"#),
             (queue, r#",{"type":"queue","name":"OLD"}"#),
         ] {
@@ -1173,6 +1230,68 @@ mod tests {
                 ],
             );
             assert_eq!(result.err().unwrap().0, "the Preview's last deployment");
+        }
+        // A binding whose type is not said could be a secret, and only `null` says that there was no deployment
+        let fix_a = |deployed: &str| {
+            format!(r#"{{"id":"p2","name":"fix/A","slug":"fix-a","urls":[]{deployed}}}"#)
+        };
+        for (preview, step) in [
+            (deployed.clone(), "the Preview's last deployment"),
+            (fix_a(""), "the Preview"),
+            (fix_a(r#","deployed_on":"""#), "the Preview"),
+            (fix_a(r#","deployed_on":true"#), "the Preview"),
+        ] {
+            let answers = [
+                (WORKER, good(base)),
+                (PREVIEWS, page(&[preview])),
+                (latest, good(r#"{"env":{"HERMET_SESSION_KEY_1":{}}}"#)),
+            ];
+            let (result, _) = planned(&site, &site, &answers);
+            assert_eq!(result.err().unwrap().0, step);
+        }
+        // Another Preview that is not read whole is not in the way
+        let answers = [
+            (WORKER, good(base)),
+            (PREVIEWS, page(&[r#"{"id":"p3","name":"b"}"#.to_string()])),
+        ];
+        assert!(planned(&site, &site, &answers).0.is_ok());
+        assert_eq!(
+            planned(
+                &site,
+                &site,
+                &[(WORKER, good(base)), (PREVIEWS, good("{}"))]
+            )
+            .0
+            .err()
+            .unwrap()
+            .0,
+            "the Worker's Previews"
+        );
+        // The same for the Worker and its Previews Base
+        let worker = |rest: &str| {
+            good(&format!(
+                r#"{{"subdomain":{{"previews_enabled":true}}{rest}}}"#
+            ))
+        };
+        let never = r#","deployed_on":null"#;
+        for (rest, read) in [
+            (never.to_string(), true),
+            (format!(r#"{never},"previews_base_config":{{}}"#), true),
+            (String::new(), false),
+            (r#","deployed_on":1"#.to_string(), false),
+            (format!(r#"{never},"previews_base_config":[]"#), false),
+            (
+                format!(r#"{never},"previews_base_config":{{"env":null}}"#),
+                false,
+            ),
+            (
+                format!(r#"{never},"previews_base_config":{{"env":{{"KEY":{{}}}}}}"#),
+                false,
+            ),
+        ] {
+            let answers = [(WORKER, worker(&rest)), (PREVIEWS, good("[]"))];
+            let (result, _) = planned(&site, &site, &answers);
+            assert_eq!(result.is_ok(), read, "{rest}");
         }
         // Made before, and its deployment failed: it starts with the Previews Base, as a new one
         let (result, _) = planned(

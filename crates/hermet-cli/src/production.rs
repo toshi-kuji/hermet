@@ -178,25 +178,30 @@ fn receivers(api: &Api) -> Result<Vec<Receiver>, String> {
         let queue = item
             .get("queue_name")
             .and_then(Json::str)
+            .filter(|name| !name.is_empty())
             .ok_or_else(|| unexpected("the queues"))?;
         let unexpected = || unexpected(&format!("the consumers of the queue {queue}"));
         let Some(Json::Arr(consumers)) = item.get("consumers") else {
             return Err(unexpected());
         };
+        // Without the number, whether the list has all of them is not known
         let total = item.get("consumers_total_count").and_then(Json::number);
-        if total.is_some_and(|total| total != consumers.len() as f64) {
+        if total != Some(consumers.len() as f64) {
             return Err(unexpected());
         }
         for consumer in consumers {
             let kind = consumer.get("type").and_then(Json::str);
+            let worker = deploy::consumer_worker(consumer);
             // Pulled from outside over HTTP: no Worker receives
-            if kind.ok_or_else(unexpected)? == "http_pull" {
+            if kind.ok_or_else(unexpected)? == "http_pull" && worker.is_none() {
                 continue;
             }
-            let worker = deploy::consumer_worker(consumer).ok_or_else(unexpected)?;
+            let worker = worker
+                .filter(|name| !name.is_empty())
+                .ok_or_else(unexpected)?;
             let dead_letters = match consumer.get("dead_letter_queue") {
                 None | Some(Json::Null) => None,
-                Some(Json::Str(name)) => Some(name.clone()),
+                Some(Json::Str(name)) if !name.is_empty() => Some(name.clone()),
                 Some(_) => return Err(unexpected()),
             };
             found.push(Receiver {
@@ -243,6 +248,14 @@ fn connections_of(
             let Some(kind) = Kind::of(kind).filter(|kind| kinds.contains(kind)) else {
                 continue;
             };
+            // Left out, or `null`, it is the default. Anything else that is not a name would be taken for another bucket
+            let jurisdiction = binding.get("jurisdiction").unwrap_or(&Json::Null);
+            if *jurisdiction != Json::Null && jurisdiction.str().is_none_or(str::is_empty) {
+                return Err(unexpected(&format!(
+                    "{} of the version {version}",
+                    kind.words()
+                )));
+            }
             let connection = text("name")
                 .and_then(|name| Connection::of(kind, name, text))
                 .ok_or_else(|| unexpected(&format!("{} of the version {version}", kind.words())))?;
