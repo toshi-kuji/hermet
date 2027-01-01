@@ -13,8 +13,6 @@ pub(crate) const REFUSED: i64 = crate::access::REFUSED;
 /// The code for a Worker whose top-level code failed when Cloudflare loaded it to check the upload: an error thrown
 /// there, more than 1 second of CPU time, or more than 128 MB of memory, as Cloudflare names them ("Validation Errors").
 pub(crate) const STARTUP_FAILED: i64 = 10021;
-/// The same code: metadata it does not take. Nothing is made
-pub(crate) const INVALID: i64 = STARTUP_FAILED;
 /// The code for a Worker larger than Cloudflare takes: 64 MiB uncompressed, on every plan.
 pub(crate) const TOO_LARGE: i64 = 10027;
 /// The code for a change of a resource while another change of it runs.

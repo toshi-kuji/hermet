@@ -120,7 +120,7 @@ pub(crate) fn shared(
     }
     let production = connections_of(api, name, &versions, &kinds)?;
     let queues = if kinds.contains(&Kind::Queue) {
-        deploy::list_queues(api)?
+        receivers(api)?
     } else {
         Vec::new()
     };
@@ -146,26 +146,64 @@ pub(crate) fn shared(
             continue;
         }
         // A message to one of these would be handled by production, or wait among the ones it could not handle
-        let of_production = |queue: &deploy::QueueAt, test: &dyn Fn(Option<&str>) -> bool| {
-            queue.2.iter().any(|(_, worker, dead_letters)| {
-                worker.as_deref() == Some(name) && test(dead_letters.as_deref())
-            })
-        };
-        if queues
-            .iter()
-            .any(|queue| queue.0 == c.id && of_production(queue, &|_| true))
-        {
+        let of_production = || queues.iter().filter(|receiver| receiver.worker == name);
+        if of_production().any(|receiver| receiver.queue == c.id) {
             found.push(format!(
                 "{about}, which the deployed Worker {name} receives from"
             ));
-        } else if let Some(queue) = queues
-            .iter()
-            .find(|queue| of_production(queue, &|dead| dead == Some(c.id.as_str())))
+        } else if let Some(receiver) =
+            of_production().find(|receiver| receiver.dead_letters.as_deref() == Some(&c.id))
         {
             found.push(format!(
                 "{about}, which is the dead letter queue of {} for the deployed Worker {name}",
-                display_text(&queue.0)
+                display_text(&receiver.queue)
             ));
+        }
+    }
+    Ok(found)
+}
+
+/// A Worker that receives from a queue of the account.
+struct Receiver {
+    queue: String,
+    worker: String,
+    dead_letters: Option<String>,
+}
+
+/// The Workers that receive from the queues of the account. A consumer that is not read whole could be production's, so it
+/// is an error and not left out.
+fn receivers(api: &Api) -> Result<Vec<Receiver>, String> {
+    let mut found = Vec::new();
+    for item in deploy::queue_items(api)? {
+        let queue = item
+            .get("queue_name")
+            .and_then(Json::str)
+            .ok_or_else(|| unexpected("the queues"))?;
+        let unexpected = || unexpected(&format!("the consumers of the queue {queue}"));
+        let Some(Json::Arr(consumers)) = item.get("consumers") else {
+            return Err(unexpected());
+        };
+        let total = item.get("consumers_total_count").and_then(Json::number);
+        if total.is_some_and(|total| total != consumers.len() as f64) {
+            return Err(unexpected());
+        }
+        for consumer in consumers {
+            let kind = consumer.get("type").and_then(Json::str);
+            // Pulled from outside over HTTP: no Worker receives
+            if kind.ok_or_else(unexpected)? == "http_pull" {
+                continue;
+            }
+            let worker = deploy::consumer_worker(consumer).ok_or_else(unexpected)?;
+            let dead_letters = match consumer.get("dead_letter_queue") {
+                None | Some(Json::Null) => None,
+                Some(Json::Str(name)) => Some(name.clone()),
+                Some(_) => return Err(unexpected()),
+            };
+            found.push(Receiver {
+                queue: queue.to_string(),
+                worker: worker.to_string(),
+                dead_letters,
+            });
         }
     }
     Ok(found)

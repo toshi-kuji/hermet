@@ -2033,12 +2033,8 @@ struct QueuePlan {
 }
 
 /// A queue of the account: its name, its ID, and each consumer on it as (the consumer's ID, the Worker's name for a
-/// consumer that is a Worker, the name of its dead letter queue).
-pub(crate) type QueueAt = (
-    String,
-    String,
-    Vec<(String, Option<String>, Option<String>)>,
-);
+/// consumer that is a Worker).
+type QueueAt = (String, String, Vec<(String, Option<String>)>);
 
 /// Total number of pages reported by Cloudflare's `result_info`, if present.
 /// Uses `total_pages` when available, or computes `ceil(total_count / per_page)` (defaulting `per_page` to
@@ -2060,12 +2056,12 @@ fn queue_total_pages(reply: &Reply, default_per_page: usize) -> Option<usize> {
     Some(usize::try_from(total_count.div_ceil(per_page)).unwrap_or(usize::MAX))
 }
 
-/// Fetches and parses a single page of `GET /queues`.
+/// Fetches a single page of `GET /queues`.
 fn fetch_queues_page(
     api: &Api,
     page: usize,
     per_page: usize,
-) -> Result<(Vec<QueueAt>, Option<usize>), String> {
+) -> Result<(Vec<Json>, Option<usize>), String> {
     let reply = api.call(
         "GET",
         &format!("/queues?page={page}&per_page={per_page}"),
@@ -2081,40 +2077,45 @@ fn fetch_queues_page(
     let Some(Json::Arr(items)) = reply.result() else {
         return Err("Cloudflare's answer about the queues was not a list".to_string());
     };
-    let mut queues = Vec::with_capacity(items.len());
-    for item in items {
-        let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
-        let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
-            return Err(
-                "Cloudflare's answer about the queues has a queue without its name or its ID"
-                    .to_string(),
-            );
-        };
-        let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
-        let consumers = consumers
-            .iter()
-            .filter_map(|c| {
-                // The Worker of a consumer is named `script` in a list of queues and `script_name` in what is sent
-                let worker = ["script", "script_name", "service"]
-                    .iter()
-                    .find_map(|key| c.get(key).and_then(Json::str))
-                    .map(str::to_string);
-                Some((
-                    c.get("consumer_id").and_then(Json::str)?.to_string(),
-                    worker,
-                    c.get("dead_letter_queue")
-                        .and_then(Json::str)
-                        .map(str::to_string),
-                ))
-            })
-            .collect();
-        queues.push((name, id, consumers));
-    }
-    Ok((queues, queue_total_pages(&reply, per_page)))
+    Ok((items.clone(), queue_total_pages(&reply, per_page)))
 }
 
-/// The queues of the account (`GET /queues`, every page). `Err` when a page cannot be read or is not in the expected form.
-pub(crate) fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
+/// A queue of Cloudflare's list, without the consumers that cannot be told by an ID.
+fn queue_at(item: &Json) -> Result<QueueAt, String> {
+    let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
+    let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
+        return Err(
+            "Cloudflare's answer about the queues has a queue without its name or its ID"
+                .to_string(),
+        );
+    };
+    let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
+    let consumers = consumers
+        .iter()
+        .filter_map(|c| {
+            Some((
+                c.get("consumer_id").and_then(Json::str)?.to_string(),
+                consumer_worker(c).map(str::to_string),
+            ))
+        })
+        .collect();
+    Ok((name, id, consumers))
+}
+
+/// The Worker of a queue's consumer. It is named `script` in a list of queues and `script_name` in what is sent.
+pub(crate) fn consumer_worker(consumer: &Json) -> Option<&str> {
+    ["script", "script_name", "service"]
+        .iter()
+        .find_map(|key| consumer.get(key).and_then(Json::str))
+}
+
+/// The queues of the account. `Err` when they cannot be read or are not in the expected form.
+fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
+    queue_items(api)?.iter().map(queue_at).collect()
+}
+
+/// The queues of the account as Cloudflare lists them (`GET /queues`, every page).
+pub(crate) fn queue_items(api: &Api) -> Result<Vec<Json>, String> {
     const PER_PAGE: usize = 100;
     const MAX_PAGES: usize = 100;
     const TOO_MANY: &str = "the account has more queues than hermet deploy reads (10000)";
@@ -2216,9 +2217,9 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         };
         let own = consumers
             .iter()
-            .find(|(_, worker, _)| worker.as_deref() == Some(name));
+            .find(|(_, worker)| worker.as_deref() == Some(name));
         if own.is_none() {
-            if let Some((_, other, _)) = consumers.first() {
+            if let Some((_, other)) = consumers.first() {
                 taken.push(match other {
                     Some(other) => {
                         format!("{} has the Worker {other} as its consumer", consumer.queue)
@@ -2230,7 +2231,7 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         }
         plan.attach.push(Attach {
             queue_id: queue_id.clone(),
-            consumer_id: own.map(|(id, _, _)| id.clone()),
+            consumer_id: own.map(|(id, _)| id.clone()),
             consumer,
             settings,
         });
@@ -2244,7 +2245,7 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         .filter(|(queue, queue_id, consumers)| {
             consumers
                 .iter()
-                .any(|(_, worker, _)| worker.as_deref() == Some(name))
+                .any(|(_, worker)| worker.as_deref() == Some(name))
                 && !plan.attach.iter().any(|a| a.queue_id == *queue_id)
                 && !detached.contains(queue)
         })
@@ -2267,8 +2268,8 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
             .flat_map(|(_, queue_id, consumers)| {
                 consumers
                     .iter()
-                    .filter(|(_, worker, _)| worker.as_deref() == Some(name))
-                    .map(move |(consumer_id, _, _)| (queue_id, consumer_id))
+                    .filter(|(_, worker)| worker.as_deref() == Some(name))
+                    .map(move |(consumer_id, _)| (queue_id, consumer_id))
             })
             .map(|(queue_id, consumer_id)| Detach {
                 queue: queue.clone(),

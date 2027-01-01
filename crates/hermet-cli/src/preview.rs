@@ -30,7 +30,7 @@ use hermet_syntax::display_text;
 use crate::{
     access,
     api::{Api, Authentication, Body, Reply},
-    assets, codes,
+    assets, codes, d1,
     deploy::{self, Checked, Options},
     json::Json,
     production, record, workerd, Args,
@@ -396,43 +396,21 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
     };
-    let session_key = |name: &str| hermet_syntax::session_key_number(name).is_some();
-    // The Previews Base can hold a key, but each Preview has one of its own: made for the first deployment with sessions
     let updates = plan
         .preview
         .as_ref()
         .is_some_and(|preview| preview.deployed_on.is_some());
-    let has_key = updates && plan.before.iter().any(|(name, _)| session_key(name));
+    let own = me.sent_bindings();
+    let secrets = Secrets::of(&plan.before, updates, sessions, &own);
     let key_name = hermet_syntax::session_key_name(1);
-    let key = match sessions && !has_key {
+    let key = match secrets.needs_key {
         true => Some(deploy::new_session_key()?),
         false => None,
     };
+    let Secrets { kept, removed, .. } = secrets;
     let secrets: Vec<(&str, &str)> = key
         .iter()
         .map(|key| (key_name.as_str(), key.as_str()))
-        .collect();
-    let own = me.sent_bindings();
-    let is_own = |name: &str| own.iter().any(|(own, _)| own == name);
-    let removed: Vec<String> = plan
-        .before
-        .iter()
-        .filter(|(name, binding)| {
-            let other_key = key.is_some() && session_key(name) && *name != key_name;
-            !is_own(name) && (!is_secret(binding) || other_key)
-        })
-        .map(|(name, _)| name.clone())
-        .collect();
-    // An update has to name each secret it keeps: Cloudflare drops the others, unless the Preview was made while the
-    // Worker had a Previews Base. They come from the Preview's last deployment, never from production
-    let kept: Vec<String> = plan
-        .before
-        .iter()
-        .filter(|(name, binding)| {
-            updates && !is_own(name) && is_secret(binding) && !removed.contains(name)
-        })
-        .map(|(name, _)| name.clone())
-        .filter(|name| key.is_none() || *name != key_name)
         .collect();
 
     // From here on, things are written
@@ -544,8 +522,8 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
     };
     let deployed = match send(&removed) {
         // A Preview that was made without a Previews Base refuses to be told what to remove: there, what is not sent is
-        // gone by itself. The API does not say which kind a Preview is
-        Ok(reply) if !removed.is_empty() && reply.codes().contains(&codes::INVALID) => send(&[]),
+        // gone by itself. The API does not say which kind a Preview is. Any other refusal is the command's result
+        Ok(reply) if refuses_removal(reply.json.as_ref(), &removed) => send(&[]),
         other => other,
     };
     let reply = match deployed {
@@ -580,23 +558,42 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
         }
     };
     let deployment = reply.result().cloned().unwrap_or(Json::Null);
-    let left: Vec<String> = bindings(&deployment)
-        .into_iter()
-        .map(|(name, _)| name)
-        .filter(|name| removed.contains(name))
-        .collect();
+    if !removed.is_empty() {
+        // The deployment is there by now, so what it connects to is said as Cloudflare answers it
+        let left: Option<Vec<String>> = match deployment.get("env") {
+            Some(Json::Obj(env)) => Some(
+                env.iter()
+                    .map(|(name, _)| name.clone())
+                    .filter(|name| removed.contains(name))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        let why = match left {
+            Some(left) if left.is_empty() => None,
+            Some(left) => Some(format!("it still has {}", left.join(", "))),
+            None => Some(format!(
+                "Cloudflare's answer does not say whether it still has {}",
+                removed.join(", ")
+            )),
+        };
+        if let Some(why) = why {
+            println!(
+                "Failed: bindings that {} does not give were to be taken off the Preview {shown}, and {why}. The Preview was deployed and may use them. {UNCHANGED}",
+                hermet_build::CONFIG_RS
+            );
+            println!(
+                "  delete the Preview, then make it again: hermet preview delete{}",
+                d1::target_options(&format!(" --name {}", d1::shell_word(&shown)), None, &dir)
+            );
+            return Ok(ExitCode::from(1));
+        }
+    }
 
     println!(
         "{} the Preview {shown}",
         if updates { "Updated" } else { "Created" }
     );
-    if !left.is_empty() {
-        println!(
-            "  Cloudflare kept bindings that {} does not name: {}. To take them off, delete the Preview and make it again",
-            hermet_build::CONFIG_RS,
-            left.join(", ")
-        );
-    }
     if key.is_some() {
         println!(
             "  session key: made for this Preview. Updates keep it, and production's is not used"
@@ -611,7 +608,7 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
         }
     }
     let has = |name: &String| {
-        is_own(name)
+        own.iter().any(|(own, _)| own == name)
             || plan
                 .before
                 .iter()
@@ -645,6 +642,78 @@ fn create(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// What an upload says about the bindings that `cloudflare.rs` does not give.
+struct Secrets {
+    /// The Preview gets a session key of its own with this deployment
+    needs_key: bool,
+    /// The secrets taken over from the Preview's last deployment
+    kept: Vec<String>,
+    /// What the Preview is not to have
+    removed: Vec<String>,
+}
+
+impl Secrets {
+    /// `before`: the bindings of the Preview's last deployment (`updates`), or of the Previews Base. `own`: what
+    /// `cloudflare.rs` gives.
+    fn of(
+        before: &[(String, Json)],
+        updates: bool,
+        sessions: bool,
+        own: &[(String, Json)],
+    ) -> Secrets {
+        // A key of the Previews Base is the key of every Preview that starts with it, so it is never taken over, also not
+        // by a site without sessions: an update that adds them would take it for the Preview's own
+        let own_key = |(name, binding): &&(String, Json)| {
+            updates
+                && hermet_syntax::session_key_number(name).is_some()
+                && binding.get("type").and_then(Json::str) == Some("secret_text")
+        };
+        let needs_key = sessions && !before.iter().any(|b| own_key(&b));
+        let sent = hermet_syntax::session_key_name(1);
+        let (mut kept, mut removed) = (Vec::new(), Vec::new());
+        for binding in before {
+            let name = &binding.0;
+            if own.iter().any(|(own, _)| own == name) || (needs_key && *name == sent) {
+                continue;
+            }
+            let keep = match hermet_syntax::session_key_number(name) {
+                Some(_) => own_key(&binding),
+                None => is_secret(&binding.1),
+            };
+            match (keep, updates) {
+                (false, _) => removed.push(name.clone()),
+                // An update has to name each secret it keeps: Cloudflare drops the others, unless the Preview was made
+                // while the Worker had a Previews Base. They come from the last deployment, never from production
+                (true, true) => kept.push(name.clone()),
+                // A first deployment starts with those of the Previews Base by itself
+                (true, false) => {}
+            }
+        }
+        Secrets {
+            needs_key,
+            kept,
+            removed,
+        }
+    }
+}
+
+/// Whether Cloudflare refused the deployment for naming a binding to remove, and for nothing else. The code alone does not
+/// say it: a Worker that does not start has the same one.
+fn refuses_removal(answer: Option<&Json>, removed: &[String]) -> bool {
+    let errors = answer
+        .and_then(|json| json.get("errors"))
+        .map(Json::list)
+        .unwrap_or_default();
+    !errors.is_empty()
+        && errors.iter().all(|error| {
+            let message = error.get("message").and_then(Json::str);
+            error.get("code").and_then(Json::number) == Some(codes::STARTUP_FAILED as f64)
+                && removed
+                    .iter()
+                    .any(|name| message == Some(format!("'env.{name}' must be an object").as_str()))
+        })
+}
+
 /// Where the site is at an address of Cloudflare's answer: under its base path.
 fn address(url: &str, base_path: &str) -> String {
     match base_path {
@@ -653,8 +722,8 @@ fn address(url: &str, base_path: &str) -> String {
     }
 }
 
-/// A connection to the account, the Worker's name and the site's base path, for a command that builds nothing.
-fn connected(options: Options) -> Result<Option<(Api, String, String)>, String> {
+/// A connection to the account and the Worker's name, for a command that builds nothing.
+fn connected(options: Options) -> Result<Option<(Api, String)>, String> {
     let auth = Authentication::prepare(&options.dir, options.input)?;
     let Some(Checked { me, words, .. }) =
         deploy::guard(&options.dir, Some("default"), false, false, deploy::NO_API)?
@@ -662,8 +731,7 @@ fn connected(options: Options) -> Result<Option<(Api, String, String)>, String> 
         return Ok(None);
     };
     let name = deploy::worker_name(&me)?;
-    Ok(deploy::connect(auth.acquire(me.account_id())?, &me, &words)
-        .map(|api| (api, name, me.base_path.clone())))
+    Ok(deploy::connect(auth.acquire(me.account_id())?, &me, &words).map(|api| (api, name)))
 }
 
 fn list(args: &[String]) -> Result<ExitCode, String> {
@@ -672,13 +740,14 @@ fn list(args: &[String]) -> Result<ExitCode, String> {
     if name.is_some() {
         return Err("preview list: unknown argument: --name".to_string());
     }
-    let Some((api, worker, base_path)) = connected(options)? else {
+    let Some((api, worker)) = connected(options)? else {
         return Ok(ExitCode::from(1));
     };
     let previews = match previews(&api, &worker) {
         Ok(previews) => previews,
         Err(why) => return failed("the list of Previews", &why, "Nothing was changed"),
     };
+    // The addresses as Cloudflare gives them: the base path of this checkout need not be the one of each Preview
     println!("Previews of the Worker {worker}: {}", previews.len());
     for preview in previews {
         println!(
@@ -690,7 +759,7 @@ fn list(args: &[String]) -> Result<ExitCode, String> {
             }
         );
         for url in preview.urls {
-            println!("    {}", address(&url, &base_path));
+            println!("    {url}");
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -703,7 +772,7 @@ fn delete(args: &[String]) -> Result<ExitCode, String> {
     let name = name
         .ok_or("preview delete: --name <name> is missing (hermet preview list shows the names)")?;
     let shown = display_text(name);
-    let Some((api, worker, _)) = connected(options)? else {
+    let Some((api, worker)) = connected(options)? else {
         return Ok(ExitCode::from(1));
     };
     const NOTHING: &str = "Nothing was deleted";
@@ -976,6 +1045,38 @@ mod tests {
                 (result, _) => panic!("{queues}: {}", result.is_ok()),
             }
         }
+        // A consumer that is read by half could be production's
+        let all =
+            |consumers: &str| format!(r#"[{{"queue_id":"q","queue_name":"mail"{consumers}}}]"#);
+        for consumers in [
+            "",
+            r#","consumers":null"#,
+            r#","consumers_total_count":1,"consumers":[]"#,
+            r#","consumers":[{"consumer_id":"c","script":"other"}]"#,
+            r#","consumers":[{"consumer_id":"c","type":"worker"}]"#,
+            r#","consumers":[{"type":"worker","script":"other","dead_letter_queue":{}}]"#,
+        ] {
+            let (_, why, lines) = run(queue, "", &all(consumers)).0.err().unwrap();
+            assert!(
+                why.contains("is not known")
+                    && why.contains("the consumers of the queue mail")
+                    && lines.is_empty(),
+                "{why}"
+            );
+        }
+        // Without an ID it is read all the same, and one that is pulled over HTTP is no Worker
+        let (result, _) = run(
+            queue,
+            "",
+            &all(r#","consumers":[{"type":"worker","script":"shop","dead_letter_queue":"jobs"}]"#),
+        );
+        assert!(result.err().unwrap().2[0].contains("the dead letter queue of mail"));
+        for consumers in [
+            r#","consumers_total_count":0,"consumers":[]"#,
+            r#","consumers_total_count":1,"consumers":[{"type":"http_pull","dead_letter_queue":"jobs"}]"#,
+        ] {
+            assert!(run(queue, "", &all(consumers)).0.is_ok(), "{consumers}");
+        }
         // Not known is not "no"
         for (mine, live) in [
             (d1.as_str(), r#",{"type":"d1","name":"OLD"}"#),
@@ -1105,6 +1206,82 @@ mod tests {
             ];
             let plan = planned(&site, &site, &answers).0.ok().unwrap();
             assert_eq!(plan.production_secrets, names);
+        }
+    }
+
+    /// What an upload says about secrets and about bindings that are gone. A key of the Previews Base is never taken over.
+    #[test]
+    fn a_session_key_is_one_of_the_preview_alone() {
+        const KEY: &str = "HERMET_SESSION_KEY_1";
+        let env = |names: &[(&str, &str)]| -> Vec<(String, Json)> {
+            names
+                .iter()
+                .map(|(name, kind)| {
+                    let binding = Json::parse(&format!("{{\"type\":\"{kind}\"}}")).unwrap();
+                    (name.to_string(), binding)
+                })
+                .collect()
+        };
+        let base = env(&[
+            (KEY, "secret_text"),
+            ("HERMET_SESSION_KEY_2", "secret_text"),
+            ("TOKEN", "secret_text"),
+            ("OLD", "d1"),
+            ("DB", "d1"),
+        ]);
+        let own = env(&[("DB", "d1")]);
+        let said = |before: &[(String, Json)], updates, sessions| {
+            let s = Secrets::of(before, updates, sessions, &own);
+            (s.needs_key, s.kept.join(" "), s.removed.join(" "))
+        };
+        let of = |key, kept: &str, removed: &str| (key, kept.to_string(), removed.to_string());
+        // Made from the base: without sessions the keys are taken off, and with them one of its own is sent in the place
+        assert_eq!(
+            said(&base, false, false),
+            of(false, "", "HERMET_SESSION_KEY_1 HERMET_SESSION_KEY_2 OLD")
+        );
+        assert_eq!(
+            said(&base, false, true),
+            of(true, "", "HERMET_SESSION_KEY_2 OLD")
+        );
+        // Sessions are added later: the last deployment has no key
+        let without = env(&[("TOKEN", "secret_text"), ("DB", "d1")]);
+        assert_eq!(said(&without, true, true), of(true, "TOKEN", ""));
+        // An update keeps its key, and a site that has no sessions for a while too
+        let with = env(&[(KEY, "secret_text"), ("TOKEN", "secret_text"), ("DB", "d1")]);
+        for sessions in [true, false] {
+            assert_eq!(
+                said(&with, true, sessions),
+                of(false, "HERMET_SESSION_KEY_1 TOKEN", "")
+            );
+        }
+        // The name alone is no key
+        for kind in ["plain_text", "secrets_store_secret"] {
+            let named = env(&[(KEY, kind)]);
+            assert_eq!(said(&named, true, true), of(true, "", ""));
+            assert_eq!(said(&named, true, false), of(false, "", KEY));
+        }
+    }
+
+    /// Sent again only when what was refused is the removal.
+    #[test]
+    fn a_refused_removal_is_told_apart() {
+        let removed = ["OLD".to_string()];
+        let reply =
+            |errors: &str| Json::parse(&format!("{{\"success\":false,\"errors\":[{errors}]}}"));
+        let refusal = r#"{"code":10021,"message":"'env.OLD' must be an object"}"#;
+        assert!(refuses_removal(reply(refusal).as_ref(), &removed));
+        assert!(!refuses_removal(reply(refusal).as_ref(), &[]));
+        for other in [
+            "",
+            r#"{"code":10021,"message":"Script startup exceeded CPU time limit."}"#,
+            r#"{"code":10021,"message":"'env.DB' must be an object"}"#,
+            r#"{"code":10021,"message":"Uncaught Error: 'env.OLD' must be an object"}"#,
+            r#"{"code":10000,"message":"'env.OLD' must be an object"}"#,
+            r#"{"code":10021}"#,
+            &format!(r#"{refusal},{{"code":10021,"message":"x"}}"#),
+        ] {
+            assert!(!refuses_removal(reply(other).as_ref(), &removed), "{other}");
         }
     }
 

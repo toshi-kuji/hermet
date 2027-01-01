@@ -34,6 +34,8 @@ struct Account {
     refuse: bool,
     /// The Preview was made while the Worker had a Previews Base
     based: bool,
+    /// `env` in the answer to a deployment
+    env: Option<&'static str>,
 }
 
 fn answer(account: &mut Account, route: &str, body: &str) -> (u16, String) {
@@ -107,9 +109,10 @@ fn answer(account: &mut Account, route: &str, body: &str) -> (u16, String) {
         "POST /workers/workers/hermet-login/previews/p1/deployments" if !account.based && body.contains(":null") => {
             bad(10021, "'env.OLD' must be an object")
         }
-        "POST /workers/workers/hermet-login/previews/p1/deployments" => good(
-            "{\"id\":\"d1\",\"urls\":[\"https://d1-hermet-login.x.workers.dev\"]}".to_string(),
-        ),
+        "POST /workers/workers/hermet-login/previews/p1/deployments" => good(format!(
+            "{{\"id\":\"d1\",\"urls\":[\"https://d1-hermet-login.x.workers.dev\"]{}}}",
+            account.env.map(|env| format!(",\"env\":{env}")).unwrap_or_default()
+        )),
         "DELETE /workers/workers/hermet-login/previews/p1" => {
             account.preview = false;
             good("null".to_string())
@@ -379,6 +382,7 @@ fn a_preview_is_made_kept_and_deleted_without_a_change_to_production() {
     {
         let mut account = account.lock().unwrap();
         account.deployed = true;
+        account.env = Some(r#"{"DB":{"type":"d1"}}"#);
         account.latest = Some(
             r#"{"DB":{"type":"d1","id":"x"},"OLD":{"type":"kv_namespace","namespace_id":"y"},"HERMET_SESSION_KEY_1":{"type":"secret_text"},"API_TOKEN":{"type":"secret_text"}}"#,
         );
@@ -407,6 +411,28 @@ fn a_preview_is_made_kept_and_deleted_without_a_change_to_production() {
             && !out.contains("session key: made"),
         "{out}"
     );
+    // A binding that is still there, or an answer that does not say it: not a success. And a deployment that is refused for
+    // another reason, with the same code, is not sent again without the removal
+    for (env, refuse, said) in [
+        (
+            Some(r#"{"OLD":{"type":"kv_namespace"}}"#),
+            false,
+            "it still has OLD",
+        ),
+        (None, false, "does not say whether it still has OLD"),
+        (None, true, "the Preview's deployment (HTTP 400"),
+    ] {
+        {
+            let mut account = account.lock().unwrap();
+            (account.env, account.refuse) = (env, refuse);
+        }
+        let (ok, out, log) = hermet(&["preview", "--name", "fix/Login"]);
+        assert!(
+            !ok && out.contains(said) && !out.contains("Updated the Preview"),
+            "{out}"
+        );
+        assert_eq!(writes(&log), [ASSETS, DEPLOY]);
+    }
 
     // 3. A first deployment that is refused: the key is not shown, and production is as it was
     {
