@@ -1104,7 +1104,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         );
         return Ok(ExitCode::from(1));
     }
-    let addresses = me.addresses(now);
+    let mut addresses = me.addresses(now);
     let queue_plan = match queue_res {
         Ok(plan) => plan,
         Err(why) => {
@@ -1344,7 +1344,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // workers.dev and preview URLs. On a new Worker that gets them by default, they are set here and not as the last
     // step: Cloudflare makes a Worker with both off, and the next deploy could not tell that from an owner's choice if a
     // step between failed. There is no domain and no route to wait for then
-    let set_addresses = || {
+    let set_addresses = |addresses: Addresses| {
         step(api.call(
             "POST",
             &format!("{script}/subdomain"),
@@ -1355,7 +1355,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let addresses_first =
         is_new && (me.keeps_workers_dev() || (me.keeps_preview_urls() && addresses.preview_urls));
     if addresses_first {
-        if let Err(why) = set_addresses() {
+        if let Err(why) = set_addresses(addresses) {
             print_failure("workers.dev settings", &why, &done, &[]);
             println!("  the Worker exists now, and a deploy does not turn on what is off on a Worker that exists. If the next one says \"disabled\", write {} on the Worker in {}", unwritten_calls(&me, "true"), hermet_build::CONFIG_RS);
             return Ok(ExitCode::from(1));
@@ -1426,9 +1426,41 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         done.push("routes");
     }
 
-    // Step 4: workers.dev and preview URLs
-    if !addresses_first {
-        if let Err(why) = set_addresses() {
+    // Step 4: workers.dev and preview URLs. On a Worker that exists, what cloudflare.rs leaves out is read again here:
+    // the steps before can take minutes, and the owner may have changed it in the dashboard since the first read.
+    // Cloudflare has no call that sets one of the two and keeps the other, so nothing is sent when nothing would change
+    let (keeps_workers_dev, keeps_preview_urls) = (me.keeps_workers_dev(), me.keeps_preview_urls());
+    let mut unread = None;
+    if !is_new && (keeps_workers_dev || keeps_preview_urls) {
+        let again = match access::worker(&api, &name) {
+            Ok(access::Worker::Exists(Some(now))) => Ok(now),
+            Ok(_) => Err(
+                "Cloudflare did not say whether the two are on when asked again at the end"
+                    .to_string(),
+            ),
+            Err(why) => Err(why),
+        };
+        match again {
+            Ok(now) => {
+                addresses = me.addresses(Some(now));
+                if addresses != now {
+                    if let Err(why) = set_addresses(addresses) {
+                        return fail_with_removed("workers.dev settings", why, &done);
+                    }
+                }
+            }
+            // Both stay as they are, so there is nothing to set: only the result is less sure
+            Err(why) if keeps_workers_dev && keeps_preview_urls => unread = Some(why),
+            Err(why) => {
+                return fail_with_removed(
+                    "workers.dev settings",
+                    format!("{why}. What to keep is not known, so neither was changed"),
+                    &done,
+                )
+            }
+        }
+    } else if !addresses_first {
+        if let Err(why) = set_addresses(addresses) {
             return fail_with_removed("workers.dev settings", why, &done);
         }
     }
@@ -1446,6 +1478,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         &queue_plan,
         &route_plan,
     );
+    if let Some(why) = unread {
+        println!("  warning: workers.dev and the preview URLs were left as they are, and are shown as they were when the deploy began ({why})");
+    }
     // The address without the slash at its end, on the hosts where only a route brings requests here
     if !me.base_path.is_empty() {
         let mut hosts: Vec<&str> = declared_routes

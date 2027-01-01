@@ -117,6 +117,9 @@ struct Mock {
     addresses: Arc<Mutex<(bool, bool)>>,
     /// While set, reading the two gets a 500 (1), an answer without them (2), or setting them a 500 (3)
     fail_addresses: Arc<std::sync::atomic::AtomicU8>,
+    /// What the owner does in the dashboard during the next deploy: the two settings, and what fails of them, from the
+    /// Worker upload on
+    during_deploy: Arc<Mutex<Option<((bool, bool), u8)>>>,
     /// The Worker's custom domains, as GET /workers/domains lists them (the JSON of `result`), or "refused" for a 403
     attached: Arc<Mutex<&'static str>>,
     /// The routes of the zone example.com, as GET /zones/z1/workers/routes lists them. `None`: the token sees no zone
@@ -202,6 +205,8 @@ impl Mock {
         let set_addresses = addresses.clone();
         let fail_addresses = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let addresses_fail = fail_addresses.clone();
+        let during_deploy = Arc::new(Mutex::new(None::<((bool, bool), u8)>));
+        let owner_changes = during_deploy.clone();
         let attached = Arc::new(Mutex::new("[]"));
         let attached_domains = attached.clone();
         let zone_routes = Arc::new(Mutex::new(None));
@@ -650,6 +655,10 @@ impl Mock {
                     if !all.contains_key(&worker) && classes.is_empty() {
                         *set_addresses.lock().unwrap() = (false, false);
                     }
+                    if let Some((changed, fail)) = owner_changes.lock().unwrap().take() {
+                        *set_addresses.lock().unwrap() = changed;
+                        addresses_fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+                    }
                     let names = all.entry(worker.clone()).or_default();
                     for (name, _) in secret_bindings(&metadata(&req)) {
                         names.retain(|n| *n != name);
@@ -684,6 +693,7 @@ impl Mock {
             secrets,
             addresses,
             fail_addresses,
+            during_deploy,
             attached,
             zone_routes,
         }
@@ -2224,7 +2234,49 @@ fn addresses_are_kept_against_a_mock_api() {
         assert_eq!(has(&mock), (true, previews));
     }
 
-    // 6. The last route is taken off: workers.dev was off with it and stays off, and the result says that no address is left
+    // 6. The owner changes the two in the dashboard while the deploy runs: what cloudflare.rs leaves out is as the owner
+    // left it, and nothing is sent when nothing is to change
+    let changed = |calls: &str, before, during, fail| {
+        let mock = exists(before);
+        *mock.during_deploy.lock().unwrap() = Some((during, fail));
+        let (ok, out) = run(calls, &mock);
+        (ok, out, has(&mock), mock.find(&post).len())
+    };
+    let open = (true, true);
+    let (ok, out, after, posts) = changed("", open, (false, false), 0);
+    assert!(
+        ok && out.contains(&format!("  workers.dev URL: {KEPT}  preview URLs: {KEPT}")),
+        "{out}"
+    );
+    assert_eq!((after, posts), ((false, false), 0));
+    // ... also when they cannot be read again: there is nothing to set
+    let (ok, out, after, posts) = changed("", open, (false, false), 1);
+    assert!(
+        ok && out.contains("are shown as they were when the deploy began ("),
+        "{out}"
+    );
+    assert_eq!((after, posts), ((false, false), 0));
+    // One is written, the other is kept
+    let on = ".workers_dev(true)";
+    let (ok, out, after, posts) = changed(on, (false, true), (false, false), 0);
+    assert!(ok, "{out}");
+    assert_eq!((after, posts), ((true, false), 1));
+    let (ok, out, after, posts) = changed(on, open, (true, false), 0);
+    assert!(ok, "{out}");
+    assert_eq!((after, posts), ((true, false), 0));
+    // ... and is not guessed when it cannot be read again
+    let (ok, out, after, posts) = changed(on, (false, true), (false, false), 1);
+    assert!(
+        !ok && out.contains("What to keep is not known, so neither was changed)\n  steps already applied: Worker upload, cron triggers"),
+        "{out}"
+    );
+    assert_eq!((after, posts), ((false, false), 0));
+    let closed = ".preview_urls(false)";
+    let (ok, out, after, posts) = changed(closed, open, (false, true), 0);
+    assert!(ok, "{out}");
+    assert_eq!((after, posts), ((false, false), 1));
+
+    // 7. The last route is taken off: workers.dev was off with it and stays off, and the result says that no address is left
     let detached = ".triggers([triggers::fetch_detached(\"example.com/api/*\")])";
     let mock = exists((false, false));
     *mock.zone_routes.lock().unwrap() =
@@ -2333,7 +2385,10 @@ fn queue_consumers_against_a_mock_api() {
         ],
         &routes,
     );
-    assert_eq!(routes[5], format!("POST {script}/subdomain"), "{routes:?}");
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
+    );
     assert!(
         metadata(&mock.find(&format!("PUT {script}"))[0])
             .contains(r#"{"name":"JOBS","type":"queue","queue_name":"hermet-queue-jobs"}"#),
@@ -2401,7 +2456,10 @@ fn queue_consumers_against_a_mock_api() {
         ],
         &routes,
     );
-    assert_eq!(routes[5], format!("POST {script}/subdomain"), "{routes:?}");
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
+    );
     assert_eq!(
         mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(),
         r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#
@@ -2473,7 +2531,10 @@ fn queue_consumers_against_a_mock_api() {
         ],
         &routes,
     );
-    assert_eq!(routes[6], format!("POST {script}/subdomain"), "{routes:?}");
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
+    );
     assert_eq!(
         all.iter().filter(|r| r.starts_with("DELETE ")).count(),
         1,
@@ -2665,13 +2726,13 @@ fn a_mode_without_queues_is_checked_too() {
     let routes = mock.routes();
     assert_eq!(routes[0], read, "{routes:?}");
     assert_eq!(
-        routes[1..4],
-        [
-            format!("PUT {script}"),
-            format!("PUT {script}/schedules"),
-            format!("POST {script}/subdomain")
-        ],
+        routes[1..3],
+        [format!("PUT {script}"), format!("PUT {script}/schedules")],
         "{routes:?}"
+    );
+    assert!(
+        mock.find(&format!("POST {script}/subdomain")).is_empty(),
+        "nothing to change: {routes:?}"
     );
     assert!(out.contains("  queues: the account's queues could not be read (HTTP 403: Authentication error") && out.contains("This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at\n"), "{out}");
 
@@ -2722,12 +2783,8 @@ fn a_mode_without_queues_is_checked_too() {
         "{routes:?}"
     );
     assert_eq!(
-        routes[3..6],
-        [
-            format!("PUT {script}"),
-            format!("PUT {script}/schedules"),
-            format!("POST {script}/subdomain")
-        ],
+        routes[3..5],
+        [format!("PUT {script}"), format!("PUT {script}/schedules")],
         "{routes:?}"
     );
     assert_eq!(

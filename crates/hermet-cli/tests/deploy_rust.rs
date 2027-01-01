@@ -409,11 +409,7 @@ fn deploy_sends_to_the_chosen_modes_target() {
     let script = "/accounts/accountdev/workers/scripts/deploy-site-dev";
     assert_eq!(
         mock.writes(),
-        [
-            format!("PUT {script}"),
-            format!("PUT {script}/schedules"),
-            format!("POST {script}/subdomain")
-        ],
+        [format!("PUT {script}"), format!("PUT {script}/schedules")],
         "{out}"
     );
     // The metadata is dev's too (the main file and the date both modes share)
@@ -447,11 +443,7 @@ fn deploy_sends_to_the_chosen_modes_target() {
     let script = "/accounts/accountdefault/workers/scripts/deploy-site";
     assert_eq!(
         mock.writes(),
-        [
-            format!("PUT {script}"),
-            format!("PUT {script}/schedules"),
-            format!("POST {script}/subdomain")
-        ],
+        [format!("PUT {script}"), format!("PUT {script}/schedules")],
         "{out}"
     );
 }
@@ -1760,8 +1752,7 @@ fn static_generation_runs_with_the_chosen_mode_and_goes_to_its_target() {
             [
                 format!("POST {script}/assets-upload-session"),
                 format!("PUT {script}"),
-                format!("PUT {script}/schedules"),
-                format!("POST {script}/subdomain")
+                format!("PUT {script}/schedules")
             ],
             "{label}: {out}"
         );
@@ -3937,8 +3928,7 @@ fn the_guide_is_built_without_a_token_and_deployed_from_a_clean_checkout() {
         [
             format!("POST {script}/assets-upload-session"),
             format!("PUT {script}"),
-            format!("PUT {script}/schedules"),
-            format!("POST {script}/subdomain")
+            format!("PUT {script}/schedules")
         ],
         "{out}"
     );
@@ -4278,8 +4268,7 @@ fn static_generation_needs_no_node_wrangler_or_token_and_its_output_deploys() {
             [
                 format!("POST {script}/assets-upload-session"),
                 format!("PUT {script}"),
-                format!("PUT {script}/schedules"),
-                format!("POST {script}/subdomain")
+                format!("PUT {script}/schedules")
             ],
             "{sample}: {out}"
         );
