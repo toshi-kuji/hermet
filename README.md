@@ -5112,6 +5112,18 @@ Workers AI and Images are taken from production's configuration without being na
 | Workers AI | No model is called: the answers are those of `dev/ai.json`. Nothing is billed | The real model. Billed on a paid plan, beyond what is free |
 | Cloudflare Images | Not resized: every width is the original. Nothing is billed | Resized. Billed on a paid plan of Images, beyond what is free |
 
+#### Finding what uses CPU time in a Preview
+
+Cloudflare can record which functions of a Preview use CPU time, in the dashboard (as a flamegraph or a table) or with its own CLI, `cf`. The steps are in [Profile a Preview](https://developers.cloudflare.com/workers/previews/test-and-debug/#profile-a-preview). Hermet has no command for it.
+
+- **Send requests before and during the capture.** Capturing sends none. Use requests that run the work you want to measure: on a cache hit, the Gate and the Server Islands still run, but the shared part is not rendered.
+- **Right after `hermet preview`, a capture can fail** with "No recent executions were found for this Worker". Keep sending requests and try again after a minute or two.
+- **Look for the heavy route first.** In a check with an API that searched 1,500 products, every capture showed that API's route, under the name of its function in `manifest.rs`, with 82–93% of the CPU time. The functions of the standard library it used (searching strings, hashing, sorting) were there too.
+- **Functions of your own may be missing.** In a release build, optimization can inline a function into its caller. The profile then does not show its name, and its time counts as the caller's. For light work, the name of the route may be missing too.
+- **Heap profiles:** in our check, they did not show the memory that Rust allocated. They were empty, or had JavaScript alone.
+
+What was measured, and a way to keep the names while you look into one function, are in [docs/verification.md](docs/verification.md#cpu-and-heap-profiles-of-a-preview).
+
 ### Canonical URLs and `sitemap.xml`
 
 A canonical URL and a sitemap are written with absolute URLs. One Worker answers on its `workers.dev` address and on each custom domain, and only the site can say which address is the one to show. Declare it once, in the mode's configuration:
