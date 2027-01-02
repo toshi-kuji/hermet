@@ -396,7 +396,18 @@ pub struct Sessions {
     pub(crate) kv: &'static str,
     ttl_days: u32,
     members: Vec<Member>,
+    /// [`load_declared_session`]. Reached through the declaration, so that it is in the Worker of a site with sessions alone
+    load: LoadSession,
 }
+
+/// What [`load_session`] answers: the cookie's ID, and the session.
+type LoadedSession = (Option<std::rc::Rc<CookieId>>, Option<Session>);
+
+type LoadSession = for<'a> fn(
+    &'a Sessions,
+    &'a Env,
+    Option<&'a str>,
+) -> futures_util::future::LocalBoxFuture<'a, Result<LoadedSession>>;
 
 impl Sessions {
     /// The name of the KV binding. Only Hermet uses this KV; `Deps::bindings` and middleware cannot reach it.
@@ -406,6 +417,9 @@ impl Sessions {
             kv: binding.into().name(),
             ttl_days: 30,
             members: Vec::new(),
+            load: |sessions, env, cookie_header| {
+                Box::pin(load_declared_session(sessions, env, cookie_header))
+            },
         }
     }
 
@@ -552,14 +566,26 @@ fn extract_session_kv_values(
 /// for it (`stored`) and whether it has its logout marker (`logged_out`; the session is then `None`, and KV is not looked at for it any
 /// further). `SessionCtl::start` retires only a stored one; `end` retires a stored one, asks the record about a logged-out one, and deletes
 /// the others.
+///
+/// On a site without `App::sessions` everyone is a guest, and the code that reads a session is not in its Worker
+/// ([`Sessions::load`]).
 pub(crate) async fn load_session(
     sessions: Option<&Sessions>,
     env: &Env,
     cookie_header: Option<&str>,
-) -> Result<(Option<std::rc::Rc<CookieId>>, Option<Session>)> {
-    let Some(cfg) = sessions else {
-        return Ok((None, None));
-    };
+) -> Result<LoadedSession> {
+    match sessions {
+        Some(sessions) => (sessions.load)(sessions, env, cookie_header).await,
+        None => Ok((None, None)),
+    }
+}
+
+/// [`load_session`] on a site that declares its sessions.
+async fn load_declared_session(
+    cfg: &Sessions,
+    env: &Env,
+    cookie_header: Option<&str>,
+) -> Result<LoadedSession> {
     let Some(parsed) = cookie_header
         .and_then(|h| cookie_value(h, &crate::session::session_cookie()))
         .and_then(crate::parse_session_cookie)
@@ -12698,7 +12724,42 @@ async fn exact_passes_at(
 /// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too), and `route` its path
 /// as it is registered (`/audio/{id}`), which the count is kept under: never the path of the request. `user` is who a count
 /// per client is kept for: the session's user, or at `cloudflare_access(…)` the person's subject.
+///
+/// The code that counts is reached through the limits themselves ([`crate::Limit::refuse`]): a site that declares none has
+/// nothing of it in its Worker.
 pub(crate) async fn refuse_by_limit(
+    env: &Env,
+    method: &str,
+    route: &str,
+    limits: &[crate::Limit],
+    user: Option<&str>,
+    ip: Option<&str>,
+) -> Result<Option<Response>> {
+    match limits.first() {
+        Some(limit) => (limit.refuse)(env, method, route, limits, user, ip).await,
+        None => Ok(None),
+    }
+}
+
+/// [`refuse_by_limit`] for a route's limits, as [`crate::Limit`] holds it.
+pub(crate) type RefuseByLimit =
+    for<'a> fn(
+        &'a Env,
+        &'a str,
+        &'a str,
+        &'a [crate::Limit],
+        Option<&'a str>,
+        Option<&'a str>,
+    ) -> futures_util::future::LocalBoxFuture<'a, Result<Option<Response>>>;
+
+pub(crate) const REFUSE_BY_LIMIT: RefuseByLimit = |env, method, route, limits, user, ip| {
+    Box::pin(refuse_by_declared_limits(
+        env, method, route, limits, user, ip,
+    ))
+};
+
+/// [`refuse_by_limit`] on a route that has limits.
+async fn refuse_by_declared_limits(
     env: &Env,
     method: &str,
     route: &str,

@@ -863,6 +863,18 @@ jobs:
           for marker in HERMET_PRERENDER_WORKER_FRAME: HERMET_PRERENDER_WORKER_ON_REQUEST; do
             grep -q -a "$marker" build/index_bg.wasm || { echo "$marker is not in build/index_bg.wasm: the Worker lost the layout or the page it renders on request" >&2; exit 1; }
           done
+      # A site's Worker has the code that reads sessions and applies limits only when its manifest has them (Issue #773). This
+      # sample has neither. Each text is of a log line of that code, and is looked for in the source first: a line written
+      # anew would make the check look for nothing
+      - name: The Worker of examples/prerender-worker has no code for sessions and limits
+        working-directory: examples/prerender-worker
+        run: |
+          for text in "treating a session with undeclared member type" "the declared limit cannot be applied"; do
+            grep -q "$text" ../../crates/hermet/src/runtime.rs || { echo "\"$text\" is not in runtime.rs: give this check another line of that code" >&2; exit 1; }
+            if grep -q -a "$text" build/index_bg.wasm; then
+              echo "\"$text\" is in build/index_bg.wasm: the Worker carries code for what its manifest does not have" >&2; exit 1
+            fi
+          done
       # hermet dev serves a copy of the public files of the build it started with: a generated page still answers after
       # its file is gone from .hermet/public, as it is while the next build runs. One test of deploy_rust.rs, by name
       # (the others of that file are not run here)
