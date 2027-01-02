@@ -118,7 +118,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust (stable)
-        run: rustup toolchain install stable --profile minimal --component rustfmt --target wasm32-unknown-unknown && rustup default stable
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown && rustup default stable
       # website/ is a workspace of its own, and website.yml checks it
       - name: cargo fmt --check (the root workspace and the CLI)
         run: |
@@ -146,6 +146,21 @@ jobs:
             cargo test --locked -p hermet ${features:+--features "$features"}
             echo "::endgroup::"
           done
+      # What stops the job: the lints Clippy denies by default (clippy::correctness) and the ones named in `deny`. Every
+      # other warning is printed and stops nothing: a new Rust adds warnings, and would fail pull requests that did not
+      # cause them. To forbid another lint, add it to `deny`.
+      # hermet is read in each combination of its features, as in the tests above
+      - name: cargo clippy (the lints that stop a pull request)
+        run: |
+          deny=(-D unused_must_use)
+          cargo clippy --locked --all-targets -- "${deny[@]}"
+          for features in "" markdown locales markdown,locales; do
+            echo "::group::features: ${features:-none}"
+            cargo clippy --locked -p hermet ${features:+--features "$features"} --all-targets -- "${deny[@]}"
+            echo "::endgroup::"
+          done
+          cargo clippy --locked -p hermet-build --features experimental-island-bundle --all-targets -- "${deny[@]}"
+          cargo clippy --locked --manifest-path crates/hermet-cli/Cargo.toml --all-targets -- "${deny[@]}"
       # The sitemap static generation writes, with every form of date it accepts, against the schema of the sitemap protocol.
       # The schema is the copy in this repository (.github/schemas/sitemap-0.9, with its source and license), not a download
       - name: sitemap.xml against the sitemap schema (xmllint)
