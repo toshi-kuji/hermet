@@ -149,7 +149,7 @@ jobs:
       - name: sitemap.xml against the sitemap schema (xmllint)
         run: |
           command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
-          HERMET_SITEMAP_XSD="$GITHUB_WORKSPACE/.github/schemas/sitemap-0.9/sitemap.xsd" cargo test --locked -p hermet-syntax --lib -- --exact tests::a_sitemap_with_dates_is_valid_against_the_sitemap_schema
+          HERMET_SITEMAP_XSD="$GITHUB_WORKSPACE/.github/schemas/sitemap-0.9/sitemap.xsd" bash scripts/named-tests.sh tests::a_sitemap_with_dates_is_valid_against_the_sitemap_schema -- -p hermet-syntax --lib
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -909,7 +909,7 @@ jobs:
       - name: hermet dev keeps serving a generated page while .hermet/public is rewritten (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_dev_serves_the_public_files_of_the_build_it_started_with --nocapture
+        run: bash scripts/named-tests.sh hermet_dev_serves_the_public_files_of_the_build_it_started_with -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # How hermet dev answers public files (crates/hermet-cli/src/dev/front.js: _redirects, a page's index.html under its
       # folder's URL, _headers), against the answers Wrangler 4.177.0 gave for the same files: 97 URLs, GET, HEAD and POST.
       # Uses the workerd the step above made hermet dev download; no Wrangler here (its answers are recorded in the folder)
@@ -957,13 +957,13 @@ jobs:
       - name: A new site runs by the steps hermet new prints, and shows its first change (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_runs_by_following_the_printed_steps --nocapture
+        run: bash scripts/named-tests.sh a_new_site_runs_by_following_the_printed_steps -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # The same site, in a folder of its own, with nothing changed: `hermet check --full` and `hermet build` pass, and
       # the one page is the only public file. One test of deploy_rust.rs, by name
       - name: A new site checks and builds as hermet new makes it (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_checks_and_builds_as_it_is_made --nocapture
+        run: bash scripts/named-tests.sh a_new_site_checks_and_builds_as_it_is_made -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # The site `hermet new . --template docs` writes (Issues #348, #415 and #419; made in the current folder, which has
       # a .git/): `hermet check --full` and `hermet build` pass on it with nothing changed, and its two pages are there,
       # the first at `/`, each with its title, the list of pages and the link to the other. Then what its second page says
@@ -972,7 +972,7 @@ jobs:
       - name: The docs template builds as hermet new --template docs makes it (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_docs_template_builds_as_it_is_made --nocapture
+        run: bash scripts/named-tests.sh the_docs_template_builds_as_it_is_made -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # The site `hermet new . --template blog` writes (Issues #415 and #419): `hermet check --full` and `hermet build`
       # pass on it with nothing changed, the home page links to the blog, and the blog's pages (its first page and two
       # posts) have the links to the pages before and after. Then a post is added and "Next" is changed in the page
@@ -980,7 +980,7 @@ jobs:
       - name: The blog template builds as hermet new --template blog makes it (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_blog_template_builds_as_it_is_made --nocapture
+        run: bash scripts/named-tests.sh the_blog_template_builds_as_it_is_made -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # The site `hermet new . --template i18n` writes (Issues #415 and #419): `hermet check --full` and `hermet build`
       # pass on it with nothing changed. The English pages are at /… and the Japanese ones at /ja/…, each with its
       # `lang` and `dir`, the names of its lists and the words of its links in its language, links to the pages before
@@ -990,7 +990,7 @@ jobs:
       - name: The i18n template builds as hermet new --template i18n makes it (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_i18n_template_builds_as_it_is_made --nocapture
+        run: bash scripts/named-tests.sh the_i18n_template_builds_as_it_is_made -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # The site `hermet new . --template todo` writes (Issues #415 and #419): `hermet check --full` and `hermet build`
       # pass on it with nothing changed, and its page holds the list of tasks (a Client Island), with the component's
       # CSS and its JavaScript as a public file the page loads by hash. Then the look of a task that is done is
@@ -999,14 +999,14 @@ jobs:
       - name: The todo template builds as hermet new --template todo makes it (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_todo_template_builds_as_it_is_made --nocapture
+        run: bash scripts/named-tests.sh the_todo_template_builds_as_it_is_made -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # hermet check --full on a new site with a problem the checks find and one only the compiler finds: one run names
       # both, a configuration that cannot be read is said once, and the build after it is a build of the site. One test
       # of deploy_rust.rs, by name
       - name: hermet check --full lists what the checks and the compiler find in one run (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact check_full_lists_what_the_checks_and_the_compiler_find_in_one_run --nocapture
+        run: bash scripts/named-tests.sh check_full_lists_what_the_checks_and_the_compiler_find_in_one_run -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # hermet build starts the Worker it has made once in workerd and asks its Shared Renderer whether it completed its manifest
       # (Issue #398): a route declared twice only in the Worker's code passes hermet check --full and stops hermet build,
       # with no build record; a middleware that stops when it is built does not stop the check. One test of
@@ -1014,14 +1014,14 @@ jobs:
       - name: hermet build checks the manifest of the Worker it has built (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_build_runs_the_built_worker_once_to_check_its_manifest --nocapture
+        run: bash scripts/named-tests.sh hermet_build_runs_the_built_worker_once_to_check_its_manifest -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # A site built with the feature locales that declares no languages, whose page's load renders a part with
       # {hermet:lang-field} (Issue #302): on hermet dev, the page is a 500 that the Shared Renderer does not let be stored, on
       # each request, and the other pages answer as before. One test of deploy_rust.rs, by name
       - name: A page with the language field on a site without languages is a 500 that is not cached (crates/hermet-cli/tests/deploy_rust.rs)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_page_with_the_language_field_and_no_language_is_a_500_that_is_not_cached --nocapture
+        run: bash scripts/named-tests.sh a_page_with_the_language_field_and_no_language_is_a_500_that_is_not_cached -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
 
   deploy_mock:
     name: hermet deploy against a mock of Cloudflare's API (nothing is sent to a real account)
@@ -1053,14 +1053,14 @@ jobs:
       - name: Run non-Wrangler deploy_rust tests against the mock API (crates/hermet-cli/tests/deploy_rust.rs; nothing is sent to a real account)
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
-        # Run one at a time so parallel worker-build calls do not evict wasm-bindgen versions.
         run: |
-          cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact --nocapture --test-threads=1 \
+          bash scripts/named-tests.sh \
             hermet_dev_checks_a_build_that_a_deploy_may_send \
             static_generation_runs_with_the_chosen_mode_and_goes_to_its_target \
             the_guide_is_built_without_a_token_and_deployed_from_a_clean_checkout \
             the_shop_is_built_without_a_token_and_deployed_from_a_clean_checkout_in_each_mode \
-            static_generation_needs_no_node_wrangler_or_token_and_its_output_deploys
+            static_generation_needs_no_node_wrangler_or_token_and_its_output_deploys \
+            -- --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust
       # A Worker Preview of the login sample: made, updated, refused and deleted. What is sent and in which order, and that
       # no request changes production
       - name: Run hermet preview against the mock API (crates/hermet-cli/tests/preview.rs; nothing is sent to a real account)

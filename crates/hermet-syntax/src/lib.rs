@@ -6934,6 +6934,7 @@ mod tests {
     #[test]
     fn a_sitemap_with_dates_is_valid_against_the_sitemap_schema() {
         let Ok(xsd) = std::env::var("HERMET_SITEMAP_XSD") else {
+            eprintln!("skipped: set HERMET_SITEMAP_XSD to the path of sitemap.xsd (needs xmllint)");
             return;
         };
         let dir =
