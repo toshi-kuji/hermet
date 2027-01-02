@@ -1045,7 +1045,7 @@ impl Resolved {
     /// the Durable Object classes, which Cloudflare creates, renames and deletes from it; checked on Cloudflare 2026-12-11),
     /// `keep_bindings` = keep Secrets. `main_module` is the name of the entry point among the modules sent.
     pub fn upload_metadata(&self, main_module: &str, assets: Option<&AssetsUpload>) -> String {
-        self.upload_metadata_with_secrets(main_module, assets, &[])
+        self.upload_metadata_with(main_module, assets, &[], &[])
     }
 
     /// The text variables (`vars`) the Worker upload sends, each with the size of its value as sent (bytes of UTF-8:
@@ -1069,11 +1069,15 @@ impl Resolved {
     /// `secret_text` binding of the Worker in the same step as its code, and the Worker's other Secrets are kept
     /// (`keep_bindings`). `hermet deploy` sends a Worker's first session key this way, so no version of the Worker
     /// runs without one. The text this returns holds the values: it is sent, and written nowhere.
-    pub fn upload_metadata_with_secrets(
+    ///
+    /// `kept`: settings of the Worker that `cloudflare.rs` does not set, each as its name and its JSON text. An upload
+    /// removes what it leaves out, so `hermet deploy` reads them first and sends them back here.
+    pub fn upload_metadata_with(
         &self,
         main_module: &str,
         assets: Option<&AssetsUpload>,
         secrets: &[(&str, &str)],
+        kept: &[(&str, String)],
     ) -> String {
         let bindings: Vec<String> = self
             .upload_bindings(assets.is_some(), secrets)
@@ -1085,6 +1089,9 @@ impl Resolved {
         // Previously it was "not applied, with a warning", so the deployed Worker's logging settings differed from wrangler.toml)
         if let Some(v) = self.observability_json() {
             fields.push(format!("\"observability\":{v}"));
+        }
+        for (name, value) in kept {
+            fields.push(format!("{}:{value}", json_string(name)));
         }
         fields.push(format!("\"bindings\":[{}]", bindings.join(",")));
         fields.push("\"keep_bindings\":[\"secret_text\",\"secret_key\"]".to_string());
@@ -2585,15 +2592,26 @@ id = "kv-alice"
         // A secret the upload itself sets: one more binding, before the others, and the Worker's other secrets are
         // still kept. Without one, the metadata is the same text as above
         let with_key =
-            me.upload_metadata_with_secrets("index.js", None, &[("HERMET_SESSION_KEY_1", "k\"1")]);
+            me.upload_metadata_with("index.js", None, &[("HERMET_SESSION_KEY_1", "k\"1")], &[]);
         assert!(with_key.contains(r#""bindings":[{"name":"HERMET_SESSION_KEY_1","type":"secret_text","text":"k\"1"},{"name":"GREETING","#), "{with_key}");
         assert!(
             with_key.ends_with(r#""keep_bindings":["secret_text","secret_key"]}"#),
             "{with_key}"
         );
         assert_eq!(
-            me.upload_metadata_with_secrets("index.js", None, &[]),
+            me.upload_metadata_with("index.js", None, &[], &[]),
             me.upload_metadata("index.js", None)
+        );
+        // A setting of the Worker that is kept is a field of its own
+        let kept = me.upload_metadata_with(
+            "index.js",
+            None,
+            &[],
+            &[("limits", r#"{"cpu_ms":50}"#.to_string())],
+        );
+        assert!(
+            kept.contains(r#","limits":{"cpu_ms":50},"bindings":["#),
+            "{kept}"
         );
         assert_eq!(me.schedules_json().unwrap(), r#"[{"cron":"*/5 * * * *"}]"#);
         assert_eq!(

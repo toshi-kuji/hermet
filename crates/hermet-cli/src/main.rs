@@ -31,6 +31,7 @@ mod dev;
 mod domains;
 mod help;
 mod json;
+mod kept;
 mod manifest_check;
 mod mime_table;
 mod new;
