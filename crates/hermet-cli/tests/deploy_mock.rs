@@ -2696,7 +2696,7 @@ fn settings_are_kept_against_a_mock_api() {
     // A gradual deployment that starts during the deploy: the Worker that is live keeps its queue
     let mock = start();
     mock.has_settings("settings", all());
-    *mock.settings_during_deploy.lock().unwrap() = Some(gradual);
+    *mock.settings_during_deploy.lock().unwrap() = Some(gradual.clone());
     let (ok, out) = run(&mock);
     assert!(
         !ok && out.contains("before the upload (no new Worker was published)")
@@ -2813,6 +2813,48 @@ fn settings_are_kept_against_a_mock_api() {
         "{out}"
     );
     assert_eq!(mock.find(&format!("PUT {script}/schedules")).len(), 1);
+
+    // 7. The CPU limit in cloudflare.rs: on a new Worker, in place of the Worker's with the other limits kept, and where
+    // the versions differ in it. Cloudflare's default takes the limit away
+    for (calls, new, limits, to) in [
+        (
+            ".cpu_ms(100)",
+            Some(r#"{"cpu_ms":100}"#),
+            r#"{"cpu_ms":100,"subrequests":40}"#,
+            "100 ms (.cpu_ms in cloudflare.rs)",
+        ),
+        (
+            ".cpu_ms_default()",
+            None,
+            r#"{"subrequests":40}"#,
+            "Cloudflare's default (.cpu_ms_default in cloudflare.rs)",
+        ),
+    ] {
+        build(calls);
+        let mock = start();
+        let (ok, out) = run(&mock);
+        assert!(ok && !out.contains("CPU limit"), "{out}");
+        let sent = metadata(&mock.find(&upload)[0]);
+        match new {
+            Some(new) => assert!(sent.contains(&format!("\"limits\":{new}")), "{sent}"),
+            None => assert!(!sent.contains("limits"), "{sent}"),
+        }
+        for (settings, from) in [
+            (all(), "50 ms"),
+            (gradual.clone(), "50 ms in aaaa-1, 200 ms in aaaa-2"),
+        ] {
+            let mock = start();
+            mock.has_settings("settings", settings);
+            let (ok, out) = run(&mock);
+            let said = format!("CPU limit: {from} → {to}\nsubrequest limit: 40 (preserved)\n");
+            assert!(ok && out.contains(&said), "{out}");
+            let sent = metadata(&mock.find(&upload)[0]);
+            assert!(sent.contains(&format!("\"limits\":{limits}")), "{sent}");
+            // The next deploy has nothing to say of it
+            let (ok, out) = run(&mock);
+            assert!(ok && !out.contains("CPU limit"), "{out}");
+        }
+    }
     let _ = fs::remove_dir_all(&base);
 }
 

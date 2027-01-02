@@ -1207,6 +1207,17 @@ enum Storage {
     Images,
 }
 
+/// What a mode says of the Worker's CPU limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CpuLimit {
+    Ms(u32),
+    /// The Worker has no limit of its own, and Cloudflare's default applies
+    Default,
+}
+
+/// The highest CPU limit Cloudflare takes: five minutes.
+const MAX_CPU_MS: u32 = 300_000;
+
 /// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
 /// is published (`domains`). The settings and their names are those of `worker` in Cloudflare's `cloudflare.config.ts`.
 #[derive(Debug, Clone, PartialEq)]
@@ -1215,6 +1226,8 @@ pub struct Worker {
     compatibility_date: Option<String>,
     compatibility_flags: Vec<String>,
     observability: Option<Json>,
+    /// The CPU time of one invocation (`Worker::cpu_ms`, `Worker::cpu_ms_default`); `None` when the mode does not say
+    cpu_limit: Option<CpuLimit>,
     assets: Assets,
     assets_bindings: Vec<String>,
     /// What a storage binding needs and was not given (its ID or name), in words
@@ -1257,6 +1270,7 @@ impl Worker {
             compatibility_date: None,
             compatibility_flags: Vec::new(),
             observability: None,
+            cpu_limit: None,
             assets: Assets::default(),
             assets_bindings: Vec::new(),
             not_given: Vec::new(),
@@ -1404,6 +1418,25 @@ impl Worker {
     /// Observability settings, as a JSON object in the shape of Wrangler's `[observability]`. It goes into the Worker upload as is.
     pub fn observability(mut self, settings: Json) -> Self {
         self.observability = Some(settings);
+        self
+    }
+    /// The most CPU time one invocation of the Worker may use, in milliseconds: `.cpu_ms(50)`, from 1 to 300,000. Time
+    /// spent waiting (for a `fetch`, a database, a KV read) is not CPU time.
+    ///
+    /// It limits one invocation, not what the account spends. The limits of the account's Cloudflare plan hold beside
+    /// it, and Cloudflare allows a Worker to go over it now and then. `hermet dev` does not apply it.
+    ///
+    /// Without this and [`Worker::cpu_ms_default`], `hermet deploy` keeps the limit of a Worker that exists. The last
+    /// of the two that is written holds. Neither changes the limit on subrequests. Worker Previews get the limit
+    /// written here too.
+    pub fn cpu_ms(mut self, ms: u32) -> Self {
+        self.cpu_limit = Some(CpuLimit::Ms(ms));
+        self
+    }
+    /// Takes away the CPU limit set on the Worker, here ([`Worker::cpu_ms`]) or in the Cloudflare dashboard, so that the
+    /// default of Cloudflare's plan applies. Taking `.cpu_ms(…)` out is not enough: what is not written stays as it is.
+    pub fn cpu_ms_default(mut self) -> Self {
+        self.cpu_limit = Some(CpuLimit::Default);
         self
     }
     /// Settings of the public files.
@@ -2630,6 +2663,11 @@ fn resolve(mode: &str, mut config: Config) -> Result<Resolved, ConfigError> {
             ));
         }
     }
+    if let Some(CpuLimit::Ms(ms)) = worker.cpu_limit {
+        if !(1..=MAX_CPU_MS).contains(&ms) {
+            return Err(ConfigError::Invalid(format!("Worker::cpu_ms is {ms}. It must be from 1 to {MAX_CPU_MS} (milliseconds). For Cloudflare's default, write .cpu_ms_default()")));
+        }
+    }
     // Binding names: vars, storage, and the assets binding share one namespace in the Worker, with the one Hermet adds
     if worker
         .vars
@@ -3567,6 +3605,9 @@ impl Resolved {
         if let Some(observability) = &self.config.observability {
             top.push(("observability", observability.clone()));
         }
+        if let Some(CpuLimit::Ms(ms)) = self.worker.cpu_limit {
+            top.push(("limits", obj(vec![("cpu_ms", Json::Int(ms.into()))])));
+        }
         let mut out = String::new();
         obj(top).write(&mut out);
         out
@@ -3637,6 +3678,12 @@ impl Resolved {
             .websockets
             .map(|state| format!(",\"websockets\":{}", json_string(state.as_str())))
             .unwrap_or_default();
+        // "cpu_ms_default" likewise. A limit in milliseconds is a setting of Wrangler's, and in "wrangler"
+        let cpu_ms_default = if self.worker.cpu_limit == Some(CpuLimit::Default) {
+            ",\"cpu_ms_default\":true"
+        } else {
+            ""
+        };
         // "routes_detached" and "shared_session_hosts" likewise: only when the mode names any. Wrangler has neither
         let list = |key: &str, items: &[String]| {
             if items.is_empty() {
@@ -3671,7 +3718,7 @@ impl Resolved {
             )
         );
         // The record of revocations has no key here: its class and its binding in "wrangler" say all of it
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{base_path}{service_worker}{websockets}{routes}{preview_domains}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{base_path}{service_worker}{websockets}{cpu_ms_default}{routes}{preview_domains}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -5371,6 +5418,41 @@ mod tests {
             )),
             "the binding name MAIL is used twice"
         );
+    }
+
+    /// Not written, a value, and Cloudflare's default are three states, and the last call decides.
+    #[test]
+    fn the_cpu_limit_is_a_value_the_default_or_not_written() {
+        let of = |worker: Worker| check(worker, "2026-11-13");
+        let w = || Worker::new("w");
+        let value = |ms: u32| (format!(r#","limits":{{"cpu_ms":{ms}}}"#), false);
+        let default = (String::new(), true);
+        for (worker, (limits, is_default)) in [
+            (w(), (String::new(), false)),
+            (w().cpu_ms(1), value(1)),
+            (w().cpu_ms(300_000), value(300_000)),
+            (w().cpu_ms_default(), default.clone()),
+            (w().cpu_ms(50).cpu_ms(100), value(100)),
+            (w().cpu_ms(50).cpu_ms_default(), default),
+            (w().cpu_ms_default().cpu_ms(50), value(50)),
+        ] {
+            let resolved = of(worker).unwrap();
+            let (wrangler, json) = (resolved.wrangler_json(), resolved.to_json());
+            assert_eq!(wrangler.contains("limits"), !limits.is_empty(), "{json}");
+            assert!(wrangler.contains(&limits), "{json}");
+            assert_eq!(
+                json.contains(r#","cpu_ms_default":true"#),
+                is_default,
+                "{json}"
+            );
+            assert!(!wrangler.contains("cpu_ms_default"), "{json}");
+        }
+        for ms in [0, 300_001] {
+            assert_eq!(
+                why(of(w().cpu_ms(ms))),
+                format!("Worker::cpu_ms is {ms}. It must be from 1 to 300000 (milliseconds). For Cloudflare's default, write .cpu_ms_default()")
+            );
+        }
     }
 
     #[test]

@@ -1155,9 +1155,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     }
     let mut addresses = me.addresses(now);
     // The settings an upload would remove (`kept`), read before anything is written and again before the upload
-    let observability = me.observability_json();
+    let (cpu, observability) = (me.cpu_limit(), me.observability_json());
     let settings = match settings_res.map_err(kept::Stop::from).and_then(|settings| {
-        settings.kept(observability.is_some())?;
+        settings.kept(cpu, observability.is_some())?;
         Ok(settings)
     }) {
         Ok(settings) => settings,
@@ -1274,7 +1274,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let (settings, kept) = match kept::read(&api, &name, Some(&settings))
         .map_err(kept::Stop::from)
         .and_then(|settings| {
-            let kept = settings.kept(observability.is_some())?;
+            let kept = settings.kept(cpu, observability.is_some())?;
             Ok((settings, kept))
         }) {
         Ok(read) => read,
@@ -1418,7 +1418,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     if first_key.is_some() {
         println!("Session key: this Worker had none, so {first_key_name} was made and set with this upload (a secret: Cloudflare keeps the value, and it is written nowhere else). Later deploys leave it as it is");
     }
-    // The settings that stayed, and what the Observability in cloudflare.rs changed. Said here, as they are in effect from
+    // The settings that stayed, and what the CPU limit and the Observability in cloudflare.rs changed. Said here, as they are in effect from
     // the upload on, also if a later step fails. The upload was taken, so a read that fails now ends nothing
     for line in &kept.lines {
         println!("{line}");

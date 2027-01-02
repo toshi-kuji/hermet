@@ -295,6 +295,11 @@ fn config_text(me: &Resolved) -> String {
             text.push_str("\nservice_worker removed")
         }
     }
+    // Not in the build's output. A deploy takes the Worker's CPU limit away with it and keeps the limit without it, so
+    // deploy --no-build tells the two apart, as it does a limit in milliseconds (one of Wrangler's settings, above)
+    if me.cpu_ms_default {
+        text.push_str("\ncpu_ms_default=true");
+    }
     text
 }
 
@@ -359,6 +364,35 @@ mod tests {
             .difference(&now_on)
             .is_some_and(|why| why.contains("configuration of mode default")));
         assert!(now_on.difference(&built_off).is_some());
+    }
+
+    /// What cloudflare.rs says of the CPU limit decides what a deploy does to the Worker's, so a build made with one of the
+    /// three states is not deployed with another.
+    #[test]
+    fn a_build_is_not_deployed_with_another_cpu_limit() {
+        let of = |limits: &str, extra: &str| {
+            let json = format!("{{\"mode\":\"default\",\"wrangler\":{{\"name\":\"x\",\"main\":\"build/index.js\"{limits}}},\"assets\":{{}}{extra}}}");
+            let me = Resolved::from_config_json(&json, false).unwrap();
+            Record::of("default", &me, &BTreeMap::new(), None)
+        };
+        let states = [
+            of("", ""),
+            of(",\"limits\":{\"cpu_ms\":50}", ""),
+            of("", ",\"cpu_ms_default\":true"),
+        ];
+        let dir = std::env::temp_dir().join(format!("hermet-record-cpu-{}", std::process::id()));
+        fs::create_dir_all(dir.join(".hermet")).unwrap();
+        for (i, built) in states.iter().enumerate() {
+            built.write(&dir, BUILT).unwrap();
+            for (j, now) in states.iter().enumerate() {
+                let checked = now.check_for_deploy(&dir);
+                assert_eq!(checked.is_ok(), i == j, "{i} {j}: {checked:?}");
+                if let Err(why) = checked {
+                    assert!(why.contains("configuration of mode default"), "{why}");
+                }
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     const BUILT: Facts = Facts {

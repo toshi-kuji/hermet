@@ -260,7 +260,7 @@ fn site(repo: &Path, name: &str) -> PathBuf {
     fs::write(dir.join("Cargo.toml"), toml).unwrap();
     let config = fs::read_to_string(from.join("cloudflare.rs")).unwrap();
     let mut edited = config
-        .replace(".preview_urls(false)", ".preview_urls(true)")
+        .replace(".preview_urls(false)", ".preview_urls(true).cpu_ms(50)")
         .replace(
             "Site::new(default)",
             "Site::new(default).preview(for_previews)",
@@ -378,6 +378,8 @@ fn a_preview_is_made_kept_and_deleted_without_a_change_to_production() {
     let first = sent(&log, DEPLOY);
     for part in [
         r#""main_module":"hermet-preview.js""#,
+        // The CPU limit of cloudflare.rs is that of the Previews too
+        r#""limits":{"cpu_ms":50}"#,
         &format!(r#""DB":{{"type":"d1","id":"{PREVIEW_DB}"}}"#),
         &format!(r#""SESSIONS":{{"type":"kv_namespace","namespace_id":"{PREVIEW_KV}"}}"#),
         r#""LOGIN_FROM":{"type":"plain_text","text":"preview@example.com"}"#,
