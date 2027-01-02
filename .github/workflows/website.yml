@@ -50,6 +50,8 @@ on:
       - ".github/actions/hermet-tools/**"
       - ".github/scripts/stage-deploy.mjs"
       - ".github/scripts/stage-deploy.test.mjs"
+      - ".github/scripts/smoke-website.mjs"
+      - ".github/scripts/smoke-website.test.mjs"
   pull_request:
     paths:
       - "website/**"
@@ -63,6 +65,8 @@ on:
       - ".github/actions/hermet-tools/**"
       - ".github/scripts/stage-deploy.mjs"
       - ".github/scripts/stage-deploy.test.mjs"
+      - ".github/scripts/smoke-website.mjs"
+      - ".github/scripts/smoke-website.test.mjs"
   workflow_dispatch:
   # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch).
   # Release must pass the secret by name. Both entry points use the website-production
@@ -153,6 +157,8 @@ jobs:
           package-manager-cache: false
       - name: Test the transfer of build outputs to a fresh checkout
         run: node --test .github/scripts/stage-deploy.test.mjs
+      - name: Test the post-deploy website smoke check
+        run: node --test .github/scripts/smoke-website.test.mjs
       - name: Rust (stable) and wasm32
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --target wasm32-unknown-unknown
@@ -304,3 +310,16 @@ jobs:
             echo "Built by run: ${BUILT_RUN:-$GITHUB_RUN_ID}"
             grep -E "Account: |Uploaded public files|Deployed: |workers.dev URL" "$RUNNER_TEMP/deploy.log" || true
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Smoke-check https://hermet.build
+        shell: bash
+        run: |
+          status=0
+          node "$GITHUB_WORKSPACE/.github/scripts/smoke-website.mjs" 2>&1 | tee "$RUNNER_TEMP/smoke.log" || status=$?
+          {
+            echo ""
+            echo "### Post-deploy smoke check"
+            echo '```'
+            cat "$RUNNER_TEMP/smoke.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
