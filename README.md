@@ -411,7 +411,7 @@ You choose when and where HTML is rendered for each page. Static generation is a
 
 ### Optional features
 
-Hermet builds into a site only what the site uses. A feature that a site turns on in its `Cargo.toml` adds its code to that site's build, and a site that does not turn it on has none of it, in its Worker's Wasm or anywhere else. A small site stays small as Hermet gains features.
+Hermet builds into a site only what the site uses. A feature that a site turns on in its `Cargo.toml` adds its code to that site's build, and a site that does not turn it on has none of it, in its Worker's Wasm or anywhere else. Forms, APIs, sessions and rate limits need no feature: their code is in the Worker when the site's manifest has them. A small site stays small as Hermet gains features.
 
 | Feature | For | Default |
 |---|---|---|

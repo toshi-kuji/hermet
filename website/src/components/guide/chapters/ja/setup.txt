@@ -70,8 +70,8 @@ The standard steps, `hermet check`, `hermet build`, `hermet dev` and `hermet dep
 Optional features
 オプションの機能
 
-Hermet builds into a site only what the site uses. A feature that you turn on in the site's `Cargo.toml` adds its code to that site's build. A site that does not turn it on has none of it in its Worker, so a small site stays small as Hermet gains features.
-Hermetは、サイトが使うものだけをサイトに組み込みます。サイトの`Cargo.toml`で機能を有効にすると、そのサイトのビルドにだけ、機能のコードが加わります。有効にしていないサイトのWorkerには、まったく入りません。そのため、Hermetの機能が増えても、小さなサイトは小さいままです。
+Hermet builds into a site only what the site uses. A feature that you turn on in the site's `Cargo.toml` adds its code to that site's build. A site that does not turn it on has none of it in its Worker, so a small site stays small as Hermet gains features. Forms, APIs, sessions and rate limits need no feature: their code is in the Worker when the site's manifest has them.
+Hermetは、サイトが使うものだけをサイトに組み込みます。サイトの`Cargo.toml`で機能を有効にすると、そのサイトのビルドにだけ、機能のコードが加わります。有効にしていないサイトのWorkerには、まったく入りません。そのため、Hermetの機能が増えても、小さなサイトは小さいままです。フォーム、API、セッション、レート制限は、有効にする必要がありません。サイトのマニフェストに書けば、そのコードがWorkerに入ります。
 
 Feature
 機能
