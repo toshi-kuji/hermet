@@ -217,12 +217,16 @@ out=$(VERSION=v9.9.9 bash "$here/publish-crates.sh" publish hermet 2>&1); rc=$?
 workflow="$here/../workflows/release.yml"
 one="$here/../workflows/publish-crate.yml"
 job() { awk -v id="$2:" '/^  [a-z_]+:$/ {show=($1==id)} show' "$1"; }
-# Compare the entire secrets block so extra credentials and "inherit" fail too.
+# Compare the entire secrets and permissions blocks so extra credentials, "inherit", or broad scopes fail too.
 secrets_block() {
   awk '/^    secrets:/ {show=1; print; next} !/^      / {show=0} show {print}'
 }
-cargo_secret='    secrets:
-      CRATES_IO_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}'
+permissions_block() {
+  awk '/^    permissions:/ {show=1; print; next} !/^      / {show=0} show {print}'
+}
+oidc_permissions='    permissions:
+      contents: read
+      id-token: write'
 website_secret='    secrets:
       WEBSITE_CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}'
 previous=release
@@ -234,7 +238,8 @@ for name in syntax config build cli; do
      ! grep -Fxq "    uses: ./.github/workflows/publish-crate.yml" <<< "$call" ||
      ! grep -Fxq "      crate: hermet-$name" <<< "$call" ||
      ! grep -Fxq '      version: ${{ needs.release.outputs.version }}' <<< "$call" ||
-     [ "$(secrets_block <<< "$call")" != "$cargo_secret" ]; then
+     [ -n "$(secrets_block <<< "$call")" ] ||
+     [ "$(permissions_block <<< "$call")" != "$oidc_permissions" ]; then
     echo "FAIL  release chain at hermet-$name"; failed=1
   fi
   previous=$name
@@ -244,6 +249,8 @@ checks=$(job "$workflow" checks)
 release=$(job "$workflow" release)
 verify=$(job "$one" verify)
 publish=$(job "$one" publish)
+smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
+site_call=$(job "$workflow" website)
 if grep -Fq 'release-checks.sh package' <<< "$checks" &&
    grep -Fxq '  contents: read' "$workflow" &&
    grep -Fxq '  contents: read' "$one" &&
@@ -252,6 +259,12 @@ if grep -Fq 'release-checks.sh package' <<< "$checks" &&
    grep -Fq 'gh release create' <<< "$release" &&
    [ "$(grep -c 'contents: write' "$workflow")" = 1 ] &&
    grep -Fq 'contents: write' <<< "$release" &&
+   [ "$(grep -c 'id-token: write' "$workflow")" = 4 ] &&
+   [ "$(grep -c 'id-token: write' "$one")" = 1 ] &&
+   [ "$(permissions_block <<< "$publish")" = "$oidc_permissions" ] &&
+   ! grep -Eq 'id-token:' <<< "$checks$release$verify$smoke$site_call" &&
+   ! grep -Eq 'environment:|secrets(\.|\[)|CRATES_IO_PUBLISH_TOKEN' <<< "$release" &&
+   ! grep -Eq 'CRATES_IO_PUBLISH_TOKEN' "$workflow" "$one" &&
    ! grep -Eq 'secrets\.|contents: write|github.token' <<< "$checks$verify" &&
    ! grep -Eq 'cargo |release-checks.sh (package|locks)' <<< "$release" &&
    ! grep -Eq 'actions/(cache|download-artifact)|contents: write' "$one" &&
@@ -260,14 +273,18 @@ if grep -Fq 'release-checks.sh package' <<< "$checks" &&
    grep -Fq 'publish-crates.sh verify "$CRATE"' <<< "$verify" &&
    grep -Fxq '    needs: verify' <<< "$publish" &&
    grep -Fq 'VERIFIED_SHA256: ${{ needs.verify.outputs.checksum }}' <<< "$publish" &&
-   [ "$(grep -c 'secrets\.' "$one")" = 1 ] &&
+   grep -Eq 'uses: rust-lang/crates-io-auth-action@[0-9a-f]{40}([[:space:]]|$)' <<< "$publish" &&
+   grep -Fxq '        id: auth' <<< "$publish" &&
+   [ "$(grep -c 'CARGO_REGISTRY_TOKEN:' "$one")" = 1 ] &&
+   grep -Fxq '          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}' <<< "$publish" &&
+   [ "$(grep -Ec 'secrets(\.|\[)' "$one")" = 0 ] &&
    grep -Fq 'publish-crates.sh publish "$CRATE"' <<< "$publish"; then
   echo "ok    separate runners for builds, tagging and uploads"
 else
   echo "FAIL  check the release jobs, permissions and checksum handoff"; failed=1
 fi
 
-# Each caller passes its one secret by name and each callee requires it.
+# Each caller passes only the secrets its callee requires; crate uploads use OIDC instead of static secrets.
 # Deployment branch policies themselves are configured in GitHub Settings.
 website="$here/../workflows/website.yml"
 deploy=$(job "$website" deploy)
@@ -280,18 +297,17 @@ else
   echo "FAIL  check the website plan and deploy branch checks"; failed=1
 fi
 
-site_call=$(job "$workflow" website)
 if grep -Fxq '    uses: ./.github/workflows/website.yml' <<< "$site_call" &&
    [ "$(secrets_block <<< "$site_call")" = "$website_secret" ] &&
-   [ "$(job "$one" workflow_call | secrets_block)" = '    secrets:
-      CRATES_IO_PUBLISH_TOKEN:
-        required: true' ] &&
+   [ -z "$(job "$one" workflow_call | secrets_block)" ] &&
    [ "$(job "$website" workflow_call | secrets_block)" = '    secrets:
       WEBSITE_CLOUDFLARE_API_TOKEN:
         required: true' ] &&
+   [ "$(grep -c '^    environment:' "$workflow")" = 0 ] &&
+   [ "$(grep -Ec 'secrets(\.|\[)' "$workflow")" = 1 ] &&
    grep -Fq "github.event_name == 'workflow_dispatch'" <<< "$deploy" &&
    grep -Fq "github.event_name == 'workflow_dispatch'" <<< "$publish"; then
-  echo "ok    reusable workflows require and receive only their named secret on dispatch"
+  echo "ok    reusable workflows enforce OIDC for crates.io and named secrets for website on dispatch"
 else
   echo "FAIL  check the reusable workflow secrets and triggers"; failed=1
 fi
@@ -309,14 +325,10 @@ check_environment() {
     echo "FAIL  check the environment and token mapping for $id in $file"; failed=1
   fi
 }
-cargo_mapping='CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}'
-# Release has the pre-tag check and five named forwards. Each callee has one use.
-check_environment "$workflow" release crates-io "$cargo_mapping" 6
-check_environment "$one" publish crates-io "$cargo_mapping" 1
+check_environment "$one" publish crates-io 'CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}' 0
 check_environment "$website" deploy website-production 'CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}' 1
 
 # Re-running a failed smoke check must leave publication alone and unblock the website only on success.
-smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
 fresh="$here/../workflows/fresh-sites.yml"
 if grep -qFx '    needs: [release, cli]' <<< "$smoke" &&
    grep -qFx '    permissions: {}' <<< "$smoke" &&
