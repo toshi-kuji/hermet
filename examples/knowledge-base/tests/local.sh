@@ -24,8 +24,6 @@ if [ "${KB_MODE:-default}" = default ]; then
   export KB_FRESH_BASE="$KB_BASE"
 fi
 if [ "$#" -eq 0 ]; then
-  # $1 is expanded by the inner sh -c, not this shell.
-  # shellcheck disable=SC2016
-  set -- sh -c 'node tests/posting.mjs "$1" && node tests/publishing.mjs "$1" && node tests/posting-browser.mjs "$1"' _ "$KB_BASE"
+  set -- sh -c 'node tests/posting.mjs "$KB_BASE" && node tests/publishing.mjs "$KB_BASE" && node tests/posting-browser.mjs "$KB_BASE"'
 fi
 exec sh ../../scripts/with-hermet-dev.sh "$port" / "${KB_MODE:-default}" "$@"

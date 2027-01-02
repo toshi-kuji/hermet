@@ -8,7 +8,7 @@
 # no URL with raw non-ASCII characters or spaces (the percent-encoded forms are there). A request that fails stops the run.
 # gen.mjs writes the workerd configuration with FILES and HEADERS as hermet dev's Rust code writes them.
 set -u
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")"
 work=$(mktemp -d)
 # On Windows (Git Bash) the programs started below are not MSYS programs: give them a path they can open
 command -v cygpath >/dev/null 2>&1 && work=$(cygpath -m "$work")
@@ -19,23 +19,18 @@ if [ "${1:-}" = record ]; then
   port=8797
   "${WRANGLER:-wrangler}" dev --config wrangler.json --port $port --ip 127.0.0.1 >"$work/log" 2>&1 &
   pid=$!
-  for _ in $(seq 60); do curl -s -m 30 -o /dev/null "http://127.0.0.1:$port/a.txt" && break; sleep 1; done
+  for i in $(seq 60); do curl -s -m 30 -o /dev/null "http://127.0.0.1:$port/a.txt" && break; sleep 1; done
   answers $port > expected.txt || exit 1
   echo "recorded $(wc -l < expected.txt) answers"
   exit 0
 fi
-bin=${HERMET_WORKERD_BIN:-}
-if [ -z "$bin" ]; then
-  for cand in "${XDG_CACHE_HOME:-$HOME/.cache}"/hermet/workerd/*/workerd*; do
-    [ -x "$cand" ] && { [ -z "$bin" ] || [ "$cand" -nt "$bin" ]; } && bin=$cand
-  done
-fi
+bin=${HERMET_WORKERD_BIN:-$(ls -t "${XDG_CACHE_HOME:-$HOME/.cache}"/hermet/workerd/*/workerd* 2>/dev/null | head -1)}
 [ -x "$bin" ] || { echo "no workerd: run hermet dev once, or set HERMET_WORKERD_BIN"; exit 1; }
 port=8796
 cp -r pub worker.js "$work/" && cp ../../src/dev/front.js "$work/front.js" && node gen.mjs "$work" $port || exit 1
 "$bin" serve "$work/config.capnp" >"$work/log" 2>&1 &
 pid=$!
-for _ in $(seq 30); do curl -s -m 30 -o /dev/null -X POST -H "x-hermet-dev-token: t" "http://127.0.0.1:$port/__hermet_dev/ready" && break; sleep 0.5; done
+for i in $(seq 30); do curl -s -m 30 -o /dev/null -X POST -H "x-hermet-dev-token: t" "http://127.0.0.1:$port/__hermet_dev/ready" && break; sleep 0.5; done
 # Which host names are answered (not Wrangler's: hermet dev's own rule). gen.mjs gives HOSTS one name, as --allow-host
 # does. The URL's host is the Host header; curl still connects to 127.0.0.1
 host() { curl -s -m 30 -o /dev/null -w "%{http_code}" -H "Host: $1" "http://127.0.0.1:$port/docs/b.txt"; }

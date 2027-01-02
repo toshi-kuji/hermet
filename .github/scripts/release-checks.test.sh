@@ -34,14 +34,14 @@ number=${version#v}
 other=9.9.9
 
 out=$(ROOT="$work/site" bash "$checks" version "$version" 2>&1); rc=$?
-if [ "$rc" = 0 ] && [ "$out" = "$version" ]; then echo "ok    the same version, given, is accepted"; else echo "FAIL  version given: exit $rc: $out"; failed=1; fi
+[ "$rc" = 0 ] && [ "$out" = "$version" ] && echo "ok    the same version, given, is accepted" || { echo "FAIL  version given: exit $rc: $out"; failed=1; }
 out=$(ROOT="$work/site" bash "$checks" version "v$other" 2>&1); rc=$?
-if [ "$rc" != 0 ] && grep -q -F "The version given is v$other" <<< "$out"; then echo "ok    another version, given, is refused"; else echo "FAIL  another version given: exit $rc: $out"; failed=1; fi
+[ "$rc" != 0 ] && grep -q -F "The version given is v$other" <<< "$out" && echo "ok    another version, given, is refused" || { echo "FAIL  another version given: exit $rc: $out"; failed=1; }
 out=$(ROOT="$work/site" bash "$checks" version "$number" 2>&1); rc=$?
-if [ "$rc" != 0 ] && grep -q -F "must look like v1.2.3" <<< "$out"; then echo "ok    a version without the v is refused"; else echo "FAIL  version without v: exit $rc: $out"; failed=1; fi
+[ "$rc" != 0 ] && grep -q -F "must look like v1.2.3" <<< "$out" && echo "ok    a version without the v is refused" || { echo "FAIL  version without v: exit $rc: $out"; failed=1; }
 
 out=$(ROOT="$work/site" bash "$checks" places "$version" 2>&1); rc=$?
-if [ "$rc" = 0 ]; then echo "ok    every place of the repository names $number"; else echo "FAIL  places, the repository as it is: exit $rc: $out"; failed=1; fi
+[ "$rc" = 0 ] && echo "ok    every place of the repository names $number" || { echo "FAIL  places, the repository as it is: exit $rc: $out"; failed=1; }
 
 # One place at a time is left at another version: the check stops and names the file
 # $1: what the case is, $2: the file, $3: the sed script that changes it, $4: a part of the message
@@ -76,13 +76,13 @@ left_behind "(version …) in $guide/about.html" "$guide/about.html" "s/(version
 
 # The other checks stop before they do anything when they are called wrongly
 out=$(bash "$checks" tag "$number" 2>&1); rc=$?
-if [ "$rc" != 0 ] && grep -q -F "must look like v1.2.3" <<< "$out"; then echo "ok    tag refuses a version without the v"; else echo "FAIL  tag: exit $rc: $out"; failed=1; fi
+[ "$rc" != 0 ] && grep -q -F "must look like v1.2.3" <<< "$out" && echo "ok    tag refuses a version without the v" || { echo "FAIL  tag: exit $rc: $out"; failed=1; }
 out=$(ROOT="$work/site" bash "$checks" baseline "$version" 2>&1); rc=$?
-if [ "$rc" != 0 ] && grep -q -F ".github/cloudflare-baseline.json is missing" <<< "$out"; then echo "ok    a release without its Cloudflare versions is refused"; else echo "FAIL  baseline: exit $rc: $out"; failed=1; fi
+[ "$rc" != 0 ] && grep -q -F ".github/cloudflare-baseline.json is missing" <<< "$out" && echo "ok    a release without its Cloudflare versions is refused" || { echo "FAIL  baseline: exit $rc: $out"; failed=1; }
 out=$(CARGO_REGISTRY_TOKEN=a-token bash "$checks" package 2>&1); rc=$?
-if [ "$rc" != 0 ] && grep -q -F "packaged without the token" <<< "$out"; then echo "ok    package refuses to run with the crates.io token"; else echo "FAIL  package with the token: exit $rc: $out"; failed=1; fi
+[ "$rc" != 0 ] && grep -q -F "packaged without the token" <<< "$out" && echo "ok    package refuses to run with the crates.io token" || { echo "FAIL  package with the token: exit $rc: $out"; failed=1; }
 out=$(bash "$checks" 2>&1); rc=$?
-if [ "$rc" != 0 ] && grep -q -F "Usage:" <<< "$out"; then echo "ok    no check named: the usage"; else echo "FAIL  no check named: exit $rc: $out"; failed=1; fi
+[ "$rc" != 0 ] && grep -q -F "Usage:" <<< "$out" && echo "ok    no check named: the usage" || { echo "FAIL  no check named: exit $rc: $out"; failed=1; }
 
 # Both workflows run the same checks, from this one script: the release all of them before the tag, the pull request
 # the same ones
@@ -90,7 +90,7 @@ calls() { sed -n 's/^.*bash \.github\/scripts\/release-checks\.sh \([a-z]*\).*$/
 want="baseline locks package places tag version "
 for workflow in release.yml release-checks.yml; do
   got=$(calls "$here/../workflows/$workflow")
-  if [ "$got" = "$want" ]; then echo "ok    $workflow runs version, places, baseline, tag, locks and package"; else echo "FAIL  the checks $workflow runs: $got"; failed=1; fi
+  [ "$got" = "$want" ] && echo "ok    $workflow runs version, places, baseline, tag, locks and package" || { echo "FAIL  the checks $workflow runs: $got"; failed=1; }
 done
 # In the Release workflow they come before the tag is made
 release="$here/../workflows/release.yml"

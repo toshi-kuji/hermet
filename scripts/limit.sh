@@ -19,15 +19,13 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) limit_windows=1 ;; *) limit_wind
 # program starts (workerd under hermet)
 limit_table() {
   if [ -n "$limit_windows" ]; then
-    # PowerShell variables must not expand in bash.
-    # shellcheck disable=SC2016
     powershell.exe -NoProfile -NonInteractive -Command 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }' 2>/dev/null | tr -d '\r'
     local d w pp pw name
     for d in /proc/[0-9]*; do
       # These files may end without a newline: read then fails but has read the value
-      w=''; pp=''; pw=''; name=''
+      w= pp= pw= name=
       read -r w 2>/dev/null <"$d/winpid"; read -r pp 2>/dev/null <"$d/ppid"
-      if [ -z "$w" ] || [ -z "$pp" ]; then continue; fi
+      [ -n "$w" ] && [ -n "$pp" ] || continue
       read -r pw 2>/dev/null <"/proc/$pp/winpid"; [ -n "$pw" ] || continue
       read -r name 2>/dev/null <"$d/exename"
       echo "$w $pw ${name##*/}"
@@ -53,20 +51,18 @@ limit_id() {
 # Ends a process bash started ($!) and every process under it: TERM first on Linux and macOS (5 seconds to end), then KILL;
 # on Windows, taskkill /F. Twice, for a process started meanwhile
 limit_end() {
-  local id p
-  local -a pids
+  local id tree round p i
   id=$(limit_id "$1")
   [ -n "$id" ] || return 0
-  for _ in 1 2; do
-    pids=()
-    while read -r p; do [ -n "$p" ] && pids+=("$p"); done < <(limit_tree "$id" | awk '{ print $1 }')
-    [ "${#pids[@]}" -gt 0 ] || break
+  for round in 1 2; do
+    tree=$(limit_tree "$id" | awk '{ print $1 }')
+    [ -n "$tree" ] || break
     if [ -n "$limit_windows" ]; then
-      for p in "${pids[@]}"; do taskkill //F //PID "$p" >/dev/null 2>&1; done
+      for p in $tree; do taskkill //F //PID "$p" >/dev/null 2>&1; done
     else
-      kill -TERM "${pids[@]}" 2>/dev/null
-      for _ in $(seq 25); do kill -0 "${pids[@]}" 2>/dev/null || break; sleep 0.2; done
-      kill -KILL "${pids[@]}" 2>/dev/null
+      kill -TERM $tree 2>/dev/null
+      for i in $(seq 25); do kill -0 $tree 2>/dev/null || break; sleep 0.2; done
+      kill -KILL $tree 2>/dev/null
     fi
   done
   wait "$1" 2>/dev/null
@@ -93,7 +89,7 @@ limit() {
         id=$(limit_id "$cmd")
         still=$([ -n "$id" ] && limit_tree "$id")
         echo "  its processes still running (id, parent id, name):"
-        printf '%s\n' "${still:-    (none found)}" | sed 's/^ */    /'
+        echo "${still:-    (none found)}" | sed 's/^ */    /'
         echo "  its last output:"
         tail -n 20 "$out" | sed 's/^/    /'
         if [ -n "${LIMIT_LOG:-}" ] && [ -f "$LIMIT_LOG" ]; then echo "  the end of $LIMIT_LOG:"; tail -n 30 "$LIMIT_LOG" | sed 's/^/    /'; fi
