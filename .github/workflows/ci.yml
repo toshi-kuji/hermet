@@ -520,7 +520,8 @@ jobs:
       - name: Images - hermet build, and the image routes in a running Worker (tests/local.mjs)
         working-directory: examples/images
         run: |
-          export HERMET_TEST_IMAGES="$(mktemp -d)"
+          HERMET_TEST_IMAGES="$(mktemp -d)"
+          export HERMET_TEST_IMAGES
           hermet build
           hermet-check-public
           sh ../../scripts/with-hermet-dev.sh 8817 / default node tests/local.mjs 8817

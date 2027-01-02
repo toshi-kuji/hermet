@@ -135,9 +135,11 @@ jobs:
             git bundle create "$RUNNER_TEMP/update/commits.bundle" HEAD --not --remotes=origin "$GITHUB_SHA"
           fi
           # The commit the pull request has, or will have after the next job
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
-          echo "number=$number" >> "$GITHUB_OUTPUT"
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "branch=$branch"
+            echo "number=$number"
+          } >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'pull_request' && steps.update.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
