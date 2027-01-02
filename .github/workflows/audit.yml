@@ -1,15 +1,33 @@
 name: Dependency audit
 
-# Once a week, cargo audit compares the crates in the lock files with the RustSec list of known vulnerabilities
-# (https://rustsec.org). A known vulnerability fails the run. Warnings, such as a crate that is no longer maintained, are
-# printed and do not.
+# Compares the crates in the lock files with the RustSec list of known vulnerabilities (https://rustsec.org) on pull
+# requests and main pushes that touch a lock file or this workflow, as well as once a week and on manual runs. A known
+# vulnerability fails the run. Warnings, such as a crate that is no longer maintained, are printed and do not.
 on:
+  push:
+    branches: [main]
+    paths: &audit-paths
+      - "Cargo.lock"
+      - "crates/hermet-cli/Cargo.lock"
+      - "website/Cargo.lock"
+      - ".github/workflows/audit.yml"
+  pull_request:
+    paths: *audit-paths
   schedule:
     - cron: "23 2 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# As in ci.yml: a newer commit cancels the run of the commit before it on pull requests and pushes to main.
+# Manual runs, scheduled runs, and re-runs each get a group of their own so they are not cancelled.
+concurrency:
+  group: audit-${{ github.event_name }}-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' }}
+
+env:
+  CARGO_AUDIT_VERSION: "0.23.0"
 
 jobs:
   audit:
@@ -19,7 +37,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo install cargo-audit --locked
+      - name: Cache cargo-audit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargo-audit/${{ env.CARGO_AUDIT_VERSION }}
+          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_AUDIT_VERSION }}
+      - name: Install cargo-audit
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/cargo-audit/$CARGO_AUDIT_VERSION"
+          matches_pin() {
+            [[ -x "$root/bin/cargo-audit" && -f "$root/.crates2.json" ]] &&
+              jq -e --arg ver "$CARGO_AUDIT_VERSION" '
+                [.installs | to_entries[] | select(.value.bins | index("cargo-audit")) | .key] |
+                length == 1 and (.[0] | startswith("cargo-audit \($ver) ("))
+              ' "$root/.crates2.json" > /dev/null &&
+              PATH="$root/bin:$PATH" cargo audit --version > /dev/null
+          }
+          if ! matches_pin; then
+            rm -rf "$root"
+            cargo install --root "$root" --force --version "$CARGO_AUDIT_VERSION" --locked cargo-audit
+            matches_pin
+          fi
+          echo "$root/bin" >> "$GITHUB_PATH"
       - run: cargo audit
       - if: ${{ !cancelled() }}
         run: cargo audit --file crates/hermet-cli/Cargo.lock
