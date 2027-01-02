@@ -104,10 +104,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
         with:
-          tools: worker-build
+          tools: build
           fhl: "true"
-          # Leave the immutable build cache key for jobs that compile Hermet.
-          build-cache: "false"
+          build-cache: "true"
 
   test:
     name: cargo test and differential tests against a browser (V11)
@@ -132,6 +131,8 @@ jobs:
             target
             crates/hermet-cli/target
           key: test-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+          restore-keys: |
+            test-v2-${{ runner.os }}-
       - name: cargo test
         run: cargo test --locked
       # hermet alone (-p hermet), in each combination of its opt-in features: the workspace's cargo test builds hermet once,
