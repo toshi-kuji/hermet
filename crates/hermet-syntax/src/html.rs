@@ -168,6 +168,28 @@ pub(crate) fn find_end_tag(lower: &str, name: &str, from: usize) -> Option<usize
     None
 }
 
+/// Finds the first `</{lower_name}` (ASCII case-insensitive) at or after `from` where the name ends (`tag_name_ends`).
+pub(crate) fn find_end_tag_ci(b: &[u8], lower_name: &[u8], from: usize) -> Option<usize> {
+    let pat_len = 2 + lower_name.len();
+    let limit = b.len().checked_sub(pat_len)?;
+    let mut i = from;
+    while i <= limit {
+        let rel = b[i..].iter().position(|&c| c == b'<')?;
+        let pos = i + rel;
+        if pos > limit {
+            return None;
+        }
+        if b[pos + 1] == b'/'
+            && b[pos + 2..pos + pat_len].eq_ignore_ascii_case(lower_name)
+            && tag_name_ends(b.get(pos + pat_len))
+        {
+            return Some(pos);
+        }
+        i = pos + 1;
+    }
+    None
+}
+
 /// If the end tag at `at` (`</name`) has only HTML whitespace and `>` after the name, the position just after `>`.
 /// `None` if there is no `>` (cut off at the end of the file, or runs into the next tag) or if attributes follow the name.
 /// Browsers also read `</script x>` as an end tag, so this is not a hole in the defense, but the build stops on it as a typo (2026-11-21, added after review).
@@ -268,5 +290,49 @@ mod tests {
         assert!(is_dsd(dsd, &tag(dsd)));
         let not = "<template data-note=\"shadowrootmode\">";
         assert!(!is_dsd(not, &tag(not)));
+    }
+
+    #[test]
+    fn find_end_tag_ci_matches_case_insensitively_with_boundaries() {
+        // Mixed case with various tag-name terminators
+        let s = "alert(1)</SCRIPT>";
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"script", 0), Some(8));
+
+        let s = "body { color: red; }</Style\n><p>";
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"style", 0), Some(20));
+
+        let s = "x</ScRiPt\t>y";
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"script", 0), Some(1));
+
+        let s = "x</STYLE/>y";
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"style", 0), Some(1));
+
+        // Prefix false positives stay raw text until the real end tag
+        let s = "'</scripture></script-loader>'</SCRIPT >";
+        let pos = find_end_tag_ci(s.as_bytes(), b"script", 0).unwrap();
+        assert_eq!(&s[pos..], "</SCRIPT >");
+
+        let s = "content: '</stylesheet>';</Style\r\n>";
+        let pos = find_end_tag_ci(s.as_bytes(), b"style", 0).unwrap();
+        assert_eq!(&s[pos..], "</Style\r\n>");
+
+        // Non-ASCII UTF-8 bytes before and after: returned offset is a valid UTF-8 boundary
+        let s = "/* 見出し ☎️ */</ScRiPt><h2 id=\"節\">節</h2>";
+        let pos = find_end_tag_ci(s.as_bytes(), b"script", 0).unwrap();
+        assert!(s.is_char_boundary(pos));
+        assert_eq!(&s[pos..], "</ScRiPt><h2 id=\"節\">節</h2>");
+
+        // `from` offset skips earlier end tags
+        let s = "</script>mid</SCRIPT>";
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"script", 0), Some(0));
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"script", 1), Some(12));
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"script", s.len()), None);
+        assert_eq!(find_end_tag_ci(s.as_bytes(), b"script", s.len() + 5), None);
+
+        // Unclosed or truncated end tags at EOF return None
+        assert_eq!(find_end_tag_ci(b"no closing tag", b"script", 0), None);
+        assert_eq!(find_end_tag_ci(b"x</script", b"script", 0), None);
+        assert_eq!(find_end_tag_ci(b"x</SCRIPT", b"script", 0), None);
+        assert_eq!(find_end_tag_ci(b"x</style", b"style", 0), None);
     }
 }
