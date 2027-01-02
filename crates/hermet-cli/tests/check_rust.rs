@@ -101,8 +101,6 @@ impl Site {
             .env("PATH", path_with_worker_build())
             .env_remove("HERMET_CHECK_TEST_NEVER_SET")
             .env_remove("HERMET_MODE")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .output()
             .unwrap();
         let json = String::from_utf8(out.stdout).unwrap();
@@ -1273,8 +1271,6 @@ pub async fn api_get(_ctx: hermet::context::LoggedInApiGet) -> std::result::Resu
             .env("CARGO_TARGET_DIR", repo.join("target"))
             .env("PATH", path_with_worker_build())
             .env_remove("HERMET_MODE")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .output()
             .unwrap();
         (
@@ -1536,8 +1532,6 @@ pub fn paths() -> Vec<String> { vec!["/each/a".to_string()] }
             .env("CARGO_TARGET_DIR", repo.join("target"))
             .env("PATH", path_with_worker_build())
             .env_remove("HERMET_MODE")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .output()
             .unwrap();
         (

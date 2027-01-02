@@ -41,15 +41,6 @@ take on instead?
   the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
-- CI fails on compiler warnings (`RUSTFLAGS="-D warnings"`) and
-  `clippy::correctness` errors for both the root workspace and
-  `crates/hermet-cli` (as well as `hermet` with `markdown`/`locales` feature
-  combinations and `hermet-build` with `--features experimental-island-bundle`).
-  Run these locally before opening a pull request:
-  - `RUSTFLAGS="-D warnings" cargo test --locked`
-  - `RUSTFLAGS="-D warnings" cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml`
-  - `cargo clippy --locked --all-targets -- -D clippy::correctness`
-  - `cargo clippy --locked --manifest-path crates/hermet-cli/Cargo.toml --all-targets -- -D clippy::correctness`
 
 ## Releases
 

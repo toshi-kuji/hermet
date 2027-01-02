@@ -133,30 +133,32 @@ jobs:
             crates/hermet-cli/target
           key: test-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
       - name: cargo test
-        env:
-          RUSTFLAGS: "-D warnings"
         run: cargo test --locked
-      - name: cargo clippy (root workspace)
-        run: cargo clippy --locked --all-targets -- -D clippy::correctness
       # hermet alone (-p hermet), in each combination of its opt-in features: the workspace's cargo test builds hermet once,
       # with every feature a member turns on (examples/markdown turns on markdown), so it never builds hermet without
       # them. locales is the runtime of a site with languages (#302); without it, its code is not compiled at all
       - name: hermet with each combination of the features markdown and locales
-        env:
-          RUSTFLAGS: "-D warnings"
         run: |
           for features in "" markdown locales markdown,locales; do
             echo "::group::features: ${features:-none}"
             cargo test --locked -p hermet ${features:+--features "$features"}
             echo "::endgroup::"
           done
-      - name: cargo clippy (hermet with each combination of the features markdown and locales)
+      # What stops the job: the lints Clippy denies by default (clippy::correctness) and the ones named in `deny`. Every
+      # other warning is printed and stops nothing: a new Rust adds warnings, and would fail pull requests that did not
+      # cause them. To forbid another lint, add it to `deny`.
+      # hermet is read in each combination of its features, as in the tests above
+      - name: cargo clippy (the lints that stop a pull request)
         run: |
+          deny=(-D unused_must_use)
+          cargo clippy --locked --all-targets -- "${deny[@]}"
           for features in "" markdown locales markdown,locales; do
-            echo "::group::clippy features: ${features:-none}"
-            cargo clippy --locked -p hermet ${features:+--features "$features"} --all-targets -- -D clippy::correctness
+            echo "::group::features: ${features:-none}"
+            cargo clippy --locked -p hermet ${features:+--features "$features"} --all-targets -- "${deny[@]}"
             echo "::endgroup::"
           done
+          cargo clippy --locked -p hermet-build --features experimental-island-bundle --all-targets -- "${deny[@]}"
+          cargo clippy --locked --manifest-path crates/hermet-cli/Cargo.toml --all-targets -- "${deny[@]}"
       # The sitemap static generation writes, with every form of date it accepts, against the schema of the sitemap protocol.
       # The schema is the copy in this repository (.github/schemas/sitemap-0.9, with its source and license), not a download
       - name: sitemap.xml against the sitemap schema (xmllint)
@@ -180,17 +182,9 @@ jobs:
           bash .github/scripts/release-checks.test.sh
           node --test .github/scripts/cloudflare-baseline.test.mjs
       - name: cargo test (CLI, separate workspace)
-        env:
-          RUSTFLAGS: "-D warnings"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
-      - name: cargo clippy (CLI, separate workspace)
-        run: cargo clippy --locked --manifest-path crates/hermet-cli/Cargo.toml --all-targets -- -D clippy::correctness
       - name: cargo test (hermet-build with the experimental feature experimental-island-bundle; used by the shop in production; plan 9.2)
-        env:
-          RUSTFLAGS: "-D warnings"
         run: cargo test --locked -p hermet-build --features experimental-island-bundle
-      - name: cargo clippy (hermet-build with experimental-island-bundle)
-        run: cargo clippy --locked -p hermet-build --features experimental-island-bundle --all-targets -- -D clippy::correctness
       - name: Fuzzing (20,000 cases) and inputs for the differential tests against a browser
         run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
       - name: Dependency allowlist (plan 3.3)
