@@ -71,11 +71,20 @@ await test("a page generated at build time has the same pictures", async () => {
 
 await test("a photo that was sent is on the page at every width", async () => {
   const boundary = "----hermet";
-  const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`), PNG, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+  const caption = "A single dark pixel";
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n${caption}\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`),
+    PNG,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
   const sent = await request(`${base}/`, { body, headers: { "content-type": `multipart/form-data; boundary=${boundary}`, "sec-fetch-site": "same-origin", "cf-connecting-ip": "192.0.2.1" } });
   assert.equal(sent.status, 303);
-  const srcset = attribute((await request(`${base}/`)).body, "srcset").at(-1);
+  const page = await request(`${base}/`);
+  assert.equal(page.status, 200);
+  const srcset = attribute(page.body, "srcset").at(-1);
   assert.deepEqual(urls(srcset).map(([, width]) => width), ["400w", "800w", "1600w"]);
+  assert.equal(attribute(page.body, "alt").at(-1), caption);
   for (const [url] of urls(srcset)) {
     assert.match(url, new RegExp(`^${base}/photos/(400|800|1600)/photos/[0-9a-f]{32}$`));
     const shown = await get(url);
@@ -83,8 +92,19 @@ await test("a photo that was sent is on the page at every width", async () => {
     assert.ok(shown.bytes.equals(PNG));
   }
   const [first] = urls(srcset)[0];
+  const id = first.split("/").at(-1);
+  assert.equal((await get(`${base}/photos/400/captions/${id}`)).status, 404);
   const again = await get(first);
   assert.equal(again.headers["x-hermet-shared-renderer-cache"], "HIT");
+
+  // An upload without a caption is refused with 400
+  const missingCaption = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`),
+    PNG,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const refused = await request(`${base}/`, { body: missingCaption, headers: { "content-type": `multipart/form-data; boundary=${boundary}`, "sec-fetch-site": "same-origin", "cf-connecting-ip": "192.0.2.2" } });
+  assert.equal(refused.status, 400);
 });
 
 await test("only the originals that are shared, at the widths that are declared", async () => {
@@ -110,6 +130,10 @@ await test("only the originals that are shared, at the widths that are declared"
     assert.equal((await get(base + at)).status, status, at);
   }
   assert.equal((await request(`${base}/photos/400/${key}`, { method: "HEAD", headers: { accept: CHROME } })).status, 200);
+  // A seeded photo without a captions/ sidecar still renders without 500 and never falls back to the key
+  const page = await request(`${base}/`);
+  assert.equal(page.status, 200);
+  assert.ok(!attribute(page.body, "alt").some((alt) => alt.includes("写真")));
 });
 
 await test("a browser never gets a format it refuses", async () => {
