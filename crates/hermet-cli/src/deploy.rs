@@ -37,7 +37,7 @@
 //! Running the same command again completes every step (each step replaces its settings wholesale).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -2186,6 +2186,25 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         }
         Err(why) => return Err(why),
     };
+    plan_queues_from(&queues, &producers, declared, &detached, name)
+}
+
+/// Pure queue-planning logic over the fetched account queues.
+fn plan_queues_from(
+    queues: &[QueueAt],
+    producers: &[(String, String)],
+    declared: Vec<(QueueConsumer, QueueConsumerSettings)>,
+    detached: &[String],
+    name: &str,
+) -> Result<QueuePlan, String> {
+    let mut queues_by_name: HashMap<&str, Vec<usize>> = HashMap::with_capacity(queues.len());
+    for (idx, (queue_name, _, _)) in queues.iter().enumerate() {
+        queues_by_name
+            .entry(queue_name.as_str())
+            .or_default()
+            .push(idx);
+    }
+
     let mut named: Vec<&str> = producers
         .iter()
         .map(|(_, queue)| queue.as_str())
@@ -2197,7 +2216,7 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     named.dedup();
     let missing: Vec<&str> = named
         .into_iter()
-        .filter(|queue| !queues.iter().any(|(name, _, _)| name == queue))
+        .filter(|queue| !queues_by_name.contains_key(queue))
         .collect();
     if !missing.is_empty() {
         return Err(format!(
@@ -2208,13 +2227,16 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         ));
     }
     let mut plan = QueuePlan::default();
+    let mut attached_ids: HashSet<&str> = HashSet::with_capacity(declared.len());
     let mut taken = Vec::new();
     for (consumer, settings) in declared {
-        let Some((_, queue_id, consumers)) =
-            queues.iter().find(|(name, _, _)| *name == consumer.queue)
+        let Some(&first_idx) = queues_by_name
+            .get(consumer.queue.as_str())
+            .and_then(|indices| indices.first())
         else {
             continue;
         };
+        let (_, queue_id, consumers) = &queues[first_idx];
         let own = consumers
             .iter()
             .find(|(_, worker)| worker.as_deref() == Some(name));
@@ -2229,6 +2251,7 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
                 continue;
             }
         }
+        attached_ids.insert(queue_id.as_str());
         plan.attach.push(Attach {
             queue_id: queue_id.clone(),
             consumer_id: own.map(|(id, _)| id.clone()),
@@ -2240,14 +2263,15 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         return Err(format!("{}. A queue has one consumer, and hermet deploy does not take over another one's. Remove that consumer (in the Cloudflare dashboard), or receive from another queue", taken.join("; ")));
     }
     // A queue this Worker is the consumer of, named in neither way
+    let detached_set: HashSet<&str> = detached.iter().map(String::as_str).collect();
     let unnamed: Vec<&str> = queues
         .iter()
         .filter(|(queue, queue_id, consumers)| {
             consumers
                 .iter()
                 .any(|(_, worker)| worker.as_deref() == Some(name))
-                && !plan.attach.iter().any(|a| a.queue_id == *queue_id)
-                && !detached.contains(queue)
+                && !attached_ids.contains(queue_id.as_str())
+                && !detached_set.contains(queue.as_str())
         })
         .map(|(queue, _, _)| queue.as_str())
         .collect();
@@ -2261,11 +2285,13 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
         ));
     }
     // Removed: this Worker's own consumer, on the queues the mode names for it and on no other
-    for queue in &detached {
-        let own: Vec<Detach> = queues
-            .iter()
-            .filter(|(name, _, _)| name == queue)
-            .flat_map(|(_, queue_id, consumers)| {
+    for queue in detached {
+        let own: Vec<Detach> = queues_by_name
+            .get(queue.as_str())
+            .into_iter()
+            .flatten()
+            .flat_map(|&idx| {
+                let (_, queue_id, consumers) = &queues[idx];
                 consumers
                     .iter()
                     .filter(|(_, worker)| worker.as_deref() == Some(name))
@@ -4539,5 +4565,276 @@ pub(crate) mod tests {
         assert_eq!(queues[0].0, "q-0");
         assert_eq!(queues[202].0, "q-202");
         assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+    }
+
+    fn declared_consumer(
+        queue: &str,
+        dead_letter_queue: Option<&str>,
+    ) -> (QueueConsumer, QueueConsumerSettings) {
+        (
+            QueueConsumer {
+                consumer: String::new(),
+                queue: queue.to_string(),
+                max_batch_size: None,
+                max_batch_timeout: None,
+                max_retries: None,
+                dead_letter_queue: dead_letter_queue.map(str::to_string),
+            },
+            QueueConsumerSettings::default(),
+        )
+    }
+
+    #[test]
+    fn plan_queues_from_reports_missing_queues_sorted_and_deduped() {
+        let queues: Vec<QueueAt> = vec![("present".into(), "q-present".into(), vec![])];
+        let producers = vec![
+            ("P1".into(), "zeta".into()),
+            ("P2".into(), "present".into()),
+            ("P3".into(), "alpha".into()),
+        ];
+        let declared = vec![declared_consumer("alpha", Some("dlq-beta"))];
+
+        let err = match plan_queues_from(&queues, &producers, declared, &[], "app") {
+            Ok(_) => panic!("expected missing queues error"),
+            Err(e) => e,
+        };
+        assert!(
+            err.starts_with(
+                "queues this mode names are not in this account: alpha, dlq-beta, zeta."
+            ),
+            "{err}"
+        );
+        assert!(err.contains("Create them"), "{err}");
+
+        // Single missing queue uses singular phrasing.
+        let err = match plan_queues_from(
+            &queues,
+            &[("P1".into(), "only-one".into())],
+            vec![],
+            &[],
+            "app",
+        ) {
+            Ok(_) => panic!("expected single missing queue error"),
+            Err(e) => e,
+        };
+        assert!(
+            err.starts_with("a queue this mode names is not in this account: only-one."),
+            "{err}"
+        );
+        assert!(err.contains("Create it"), "{err}");
+    }
+
+    #[test]
+    fn plan_queues_from_reports_taken_consumers_in_declared_order() {
+        let queues: Vec<QueueAt> = vec![
+            (
+                "q-worker".into(),
+                "id-1".into(),
+                vec![("c-1".into(), Some("other-worker".into()))],
+            ),
+            ("q-http".into(), "id-2".into(), vec![("c-2".into(), None)]),
+            (
+                "q-own".into(),
+                "id-3".into(),
+                vec![("c-3".into(), Some("app".into()))],
+            ),
+        ];
+        let declared = vec![
+            declared_consumer("q-http", None),
+            declared_consumer("q-own", None),
+            declared_consumer("q-worker", None),
+        ];
+
+        let err = match plan_queues_from(&queues, &[], declared, &[], "app") {
+            Ok(_) => panic!("expected taken consumer error"),
+            Err(e) => e,
+        };
+        assert!(
+            err.starts_with(
+                "q-http has a consumer that is not a Worker; q-worker has the Worker other-worker as its consumer."
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn plan_queues_from_reports_unnamed_consumers_in_account_order() {
+        let queues: Vec<QueueAt> = vec![
+            (
+                "q-declared".into(),
+                "id-1".into(),
+                vec![("c-1".into(), Some("app".into()))],
+            ),
+            (
+                "q-orphan-z".into(),
+                "id-2".into(),
+                vec![("c-2".into(), Some("app".into()))],
+            ),
+            (
+                "q-detached".into(),
+                "id-3".into(),
+                vec![("c-3".into(), Some("app".into()))],
+            ),
+            (
+                "q-orphan-a".into(),
+                "id-4".into(),
+                vec![("c-4".into(), Some("app".into()))],
+            ),
+        ];
+        let declared = vec![declared_consumer("q-declared", None)];
+        let detached = vec!["q-detached".to_string()];
+
+        let err = match plan_queues_from(&queues, &[], declared, &detached, "app") {
+            Ok(_) => panic!("expected unnamed consumer error"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("the Worker app is the consumer of queues, which this mode does not name: q-orphan-z, q-orphan-a."),
+            "{err}"
+        );
+        assert!(err.contains(r#".name("q-orphan-z")"#), "{err}");
+        assert!(err.contains(" (one line for each queue)"), "{err}");
+    }
+
+    #[test]
+    fn plan_queues_from_handles_duplicate_queue_names_and_error_precedence() {
+        // Duplicate queue names: Pass 2 matches the first entry; Pass 4 detaches every matching entry.
+        let queues: Vec<QueueAt> = vec![
+            (
+                "dup-attach".into(),
+                "id-first".into(),
+                vec![("c-first".into(), Some("app".into()))],
+            ),
+            ("dup-attach".into(), "id-second".into(), vec![]),
+            (
+                "dup-detach".into(),
+                "id-d1".into(),
+                vec![("c-d1".into(), Some("app".into()))],
+            ),
+            (
+                "dup-detach".into(),
+                "id-d2".into(),
+                vec![
+                    ("c-other".into(), Some("other".into())),
+                    ("c-d2".into(), Some("app".into())),
+                ],
+            ),
+            ("not-mine".into(), "id-nm".into(), vec![]),
+        ];
+        let declared = vec![declared_consumer("dup-attach", None)];
+        let detached = vec![
+            "dup-detach".to_string(),
+            "not-mine".to_string(),
+            "absent".to_string(),
+        ];
+
+        let plan = plan_queues_from(&queues, &[], declared, &detached, "app")
+            .expect("duplicate queue names plan succeeds");
+        assert_eq!(plan.attach.len(), 1);
+        assert_eq!(plan.attach[0].queue_id, "id-first");
+        assert_eq!(plan.attach[0].consumer_id.as_deref(), Some("c-first"));
+
+        let detached_pairs: Vec<(&str, &str, &str)> = plan
+            .detach
+            .iter()
+            .map(|d| {
+                (
+                    d.queue.as_str(),
+                    d.queue_id.as_str(),
+                    d.consumer_id.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            detached_pairs,
+            vec![
+                ("dup-detach", "id-d1", "c-d1"),
+                ("dup-detach", "id-d2", "c-d2"),
+            ]
+        );
+        assert_eq!(plan.not_attached, vec!["not-mine", "absent"]);
+
+        // Error precedence: missing > taken > unnamed.
+        let queues_all_errors: Vec<QueueAt> = vec![
+            (
+                "taken-q".into(),
+                "id-t".into(),
+                vec![("c-t".into(), Some("other".into()))],
+            ),
+            (
+                "orphan-q".into(),
+                "id-o".into(),
+                vec![("c-o".into(), Some("app".into()))],
+            ),
+        ];
+        let err_missing = match plan_queues_from(
+            &queues_all_errors,
+            &[("P".into(), "missing-q".into())],
+            vec![declared_consumer("taken-q", None)],
+            &[],
+            "app",
+        ) {
+            Ok(_) => panic!("expected missing error first"),
+            Err(e) => e,
+        };
+        assert!(
+            err_missing.contains("not in this account: missing-q"),
+            "{err_missing}"
+        );
+
+        let err_taken = match plan_queues_from(
+            &queues_all_errors,
+            &[],
+            vec![declared_consumer("taken-q", None)],
+            &[],
+            "app",
+        ) {
+            Ok(_) => panic!("expected taken error before unnamed"),
+            Err(e) => e,
+        };
+        assert!(
+            err_taken.contains("taken-q has the Worker other"),
+            "{err_taken}"
+        );
+
+        let err_unnamed = match plan_queues_from(&queues_all_errors, &[], vec![], &[], "app") {
+            Ok(_) => panic!("expected unnamed error"),
+            Err(e) => e,
+        };
+        assert!(err_unnamed.contains("orphan-q"), "{err_unnamed}");
+    }
+
+    #[test]
+    fn plan_queues_from_scales_to_10000_queues() {
+        let total = 10_000usize;
+        let queues: Vec<QueueAt> = (0..total)
+            .map(|i| {
+                let consumers = if i < 200 || (5000..5200).contains(&i) {
+                    vec![(format!("cid-{i}"), Some("app".to_string()))]
+                } else {
+                    vec![]
+                };
+                (format!("queue-{i}"), format!("qid-{i}"), consumers)
+            })
+            .collect();
+        let producers: Vec<(String, String)> = (200..400)
+            .map(|i| (format!("BIND_{i}"), format!("queue-{i}")))
+            .collect();
+        let declared: Vec<(QueueConsumer, QueueConsumerSettings)> = (0..200)
+            .map(|i| declared_consumer(&format!("queue-{i}"), Some(&format!("queue-{}", i + 1000))))
+            .collect();
+        let detached: Vec<String> = (5000..5250).map(|i| format!("queue-{i}")).collect();
+
+        let plan = plan_queues_from(&queues, &producers, declared, &detached, "app")
+            .expect("10,000-queue plan succeeds");
+        assert_eq!(plan.attach.len(), 200);
+        assert_eq!(plan.attach[0].queue_id, "qid-0");
+        assert_eq!(plan.attach[199].queue_id, "qid-199");
+        assert_eq!(plan.detach.len(), 200);
+        assert_eq!(plan.detach[0].queue_id, "qid-5000");
+        assert_eq!(plan.detach[199].queue_id, "qid-5199");
+        assert_eq!(plan.not_attached.len(), 50);
+        assert_eq!(plan.not_attached[0], "queue-5200");
+        assert_eq!(plan.not_attached[49], "queue-5249");
     }
 }
