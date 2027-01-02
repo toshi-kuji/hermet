@@ -2277,14 +2277,24 @@ fn try_generate_parts_into(
         Err(found) => problems.extend(found),
     }
 
+    let mut pre_scoped = None;
+    let mut pre_global_css = None;
     if !uses_static {
-        match assets::named_in_css(root, &extracted_templates) {
+        let scoped = scope_extracted_templates(&extracted_templates);
+        let global_css = read_global_css(root);
+        match assets::named_in_css(
+            root,
+            scoped.scoped.iter().map(|(_, s)| s.css.as_str()),
+            global_css.as_ref().ok().and_then(|g| g.as_deref()),
+        ) {
             Ok(found) => {
                 static_hashes = found.iter().map(|f| sha256(&f.bytes)).collect();
                 statics = found;
             }
             Err(e) => problems.extend(split_problems("assets.invalid", assets::ASSETS_DIR, &e)),
         }
+        pre_scoped = Some(scoped);
+        pre_global_css = Some(global_css);
     }
     if site == Site::Static && !statics.is_empty() {
         let folder = assets::folder(root);
@@ -2412,6 +2422,8 @@ fn try_generate_parts_into(
     let site = match collect_site_css_from(
         root,
         &extracted_templates,
+        pre_scoped,
+        pre_global_css,
         &statics,
         font_css != FontCss::Inline,
         css_mode,
@@ -3227,41 +3239,24 @@ pub fn collect_site_css(root: &Path) -> Result<SiteCss, String> {
         build_counters::inc_html_parse();
         extracted_templates.push((rel, hermet_syntax::extract_scripts_mapped(&src)));
     }
-    collect_site_css_with(root, &extracted_templates, None, None, None, "")
+    collect_site_css_with(root, &extracted_templates, None, None, None, None, None, "")
 }
 
-fn collect_site_css_from(
-    root: &Path,
-    extracted_templates: &[(String, hermet_syntax::Extracted)],
-    statics: &[StaticFile],
-    font_css_external: bool,
-    css_mode: SiteCssMode,
-    base_path: &str,
-) -> Result<SiteCss, String> {
-    collect_site_css_with(
-        root,
-        extracted_templates,
-        Some(statics),
-        Some(font_css_external),
-        Some(css_mode),
-        base_path,
-    )
+struct ScopedTemplates {
+    scoped: Vec<(String, hermet_syntax::css::Scoped)>,
+    inline_styles: Vec<String>,
+    problems: Vec<String>,
 }
 
-fn collect_site_css_with(
-    root: &Path,
+fn scope_extracted_templates(
     extracted_templates: &[(String, hermet_syntax::Extracted)],
-    statics_in: Option<&[StaticFile]>,
-    font_css_external_in: Option<bool>,
-    css_mode_in: Option<SiteCssMode>,
-    base_path: &str,
-) -> Result<SiteCss, String> {
-    #[cfg(test)]
-    build_counters::inc_css_collect_pass();
-    let mut scoped = Vec::new();
+) -> ScopedTemplates {
+    let mut scoped = Vec::with_capacity(extracted_templates.len());
     let mut inline_styles = Vec::new();
     let mut problems = Vec::new();
     for (rel, extracted) in extracted_templates {
+        #[cfg(test)]
+        build_counters::inc_scope_file();
         match scope_file(rel, &extracted.html) {
             Ok(s) => {
                 inline_styles.extend(s.inline_styles.iter().cloned());
@@ -3274,6 +3269,65 @@ fn collect_site_css_with(
             )),
         }
     }
+    ScopedTemplates {
+        scoped,
+        inline_styles,
+        problems,
+    }
+}
+
+fn read_global_css(root: &Path) -> Result<Option<String>, String> {
+    let global_path = root.join("src").join("global.css");
+    #[cfg(test)]
+    build_counters::inc_global_css_read();
+    match fs::read_to_string(&global_path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", global_path.display())),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_site_css_from(
+    root: &Path,
+    extracted_templates: &[(String, hermet_syntax::Extracted)],
+    scoped_in: Option<ScopedTemplates>,
+    global_css_in: Option<Result<Option<String>, String>>,
+    statics: &[StaticFile],
+    font_css_external: bool,
+    css_mode: SiteCssMode,
+    base_path: &str,
+) -> Result<SiteCss, String> {
+    collect_site_css_with(
+        root,
+        extracted_templates,
+        scoped_in,
+        global_css_in,
+        Some(statics),
+        Some(font_css_external),
+        Some(css_mode),
+        base_path,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_site_css_with(
+    root: &Path,
+    extracted_templates: &[(String, hermet_syntax::Extracted)],
+    scoped_in: Option<ScopedTemplates>,
+    mut global_css_in: Option<Result<Option<String>, String>>,
+    statics_in: Option<&[StaticFile]>,
+    font_css_external_in: Option<bool>,
+    css_mode_in: Option<SiteCssMode>,
+    base_path: &str,
+) -> Result<SiteCss, String> {
+    #[cfg(test)]
+    build_counters::inc_css_collect_pass();
+    let ScopedTemplates {
+        mut scoped,
+        inline_styles,
+        problems,
+    } = scoped_in.unwrap_or_else(|| scope_extracted_templates(extracted_templates));
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
@@ -3281,22 +3335,22 @@ fn collect_site_css_with(
     // anywhere else. Rewrite it to the served path (plan 11.2; images since 2026-12-07). The CSP allows the images of the
     // same site when a file is named here
     let folder = assets::folder(root);
-    let global_path = root.join("src").join("global.css");
     let loaded_statics;
     let statics: &[StaticFile] = match statics_in {
         Some(s) => s,
         None => {
-            if global_path.exists()
-                || scoped
-                    .iter()
-                    .any(|(_, s): &(String, hermet_syntax::css::Scoped)| {
-                        s.css.to_ascii_lowercase().contains("url(")
-                    })
+            let global_css_res = global_css_in.get_or_insert_with(|| read_global_css(root));
+            if !matches!(global_css_res, Ok(None))
+                || scoped.iter().any(|(_, s)| assets::has_css_url(&s.css))
             {
                 loaded_statics = if folder == assets::STATIC_DIR {
                     collect_static(root)?
                 } else {
-                    assets::named_in_css(root, extracted_templates)?
+                    assets::named_in_css(
+                        root,
+                        scoped.iter().map(|(_, s)| s.css.as_str()),
+                        global_css_res.as_ref().ok().and_then(|g| g.as_deref()),
+                    )?
                 };
                 &loaded_statics
             } else {
@@ -3318,7 +3372,7 @@ fn collect_site_css_with(
     // Where every file a url() names is served, once it is rewritten
     let served = format!("{base_path}/static/");
     for (rel, s) in &mut scoped {
-        if s.css.to_ascii_lowercase().contains("url(") {
+        if assets::has_css_url(&s.css) {
             // The line is one of the collected CSS, not of the file: leave it out
             s.css =
                 hermet_syntax::css::rewrite_static_urls(&s.css, folder, &resolve).map_err(|e| {
@@ -3331,13 +3385,12 @@ fn collect_site_css_with(
     }
     // global.css is optional. Skip it only when it does not exist (NotFound); any other read failure (not UTF-8, read error) stops the build
     // (2026-11-18, fixed after review feedback. Previously everything was treated as "missing", so a build could ship with the reset and shared classes silently gone)
-    let global = match fs::read_to_string(&global_path) {
-        Ok(text) => Some(
+    let global = match global_css_in.unwrap_or_else(|| read_global_css(root))? {
+        Some(text) => Some(
             hermet_syntax::css::rewrite_static_urls(&text, folder, &resolve)
                 .map_err(|e| format!("global.css: {e}"))?,
         ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("cannot read {}: {e}", global_path.display())),
+        None => None,
     };
     // Even on a site with only Declarative Shadow DOM <style>, return the hashes of the kept <style> (the CSP needs them)
     // If @font-face is set to go in a separate file, extract it from global.css (ordinary styles stay inline as in 11.1)
@@ -3422,6 +3475,8 @@ mod build_counters {
         pub static_sha256_hashes: usize,
         pub html_parses: usize,
         pub css_collect_passes: usize,
+        pub scope_file_calls: usize,
+        pub global_css_reads: usize,
     }
 
     thread_local! {
@@ -3431,6 +3486,8 @@ mod build_counters {
         static STATIC_SHA256_HASHES: Cell<usize> = const { Cell::new(0) };
         static HTML_PARSES: Cell<usize> = const { Cell::new(0) };
         static CSS_COLLECT_PASSES: Cell<usize> = const { Cell::new(0) };
+        static SCOPE_FILE_CALLS: Cell<usize> = const { Cell::new(0) };
+        static GLOBAL_CSS_READS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn reset() {
@@ -3440,6 +3497,8 @@ mod build_counters {
         STATIC_SHA256_HASHES.with(|c| c.set(0));
         HTML_PARSES.with(|c| c.set(0));
         CSS_COLLECT_PASSES.with(|c| c.set(0));
+        SCOPE_FILE_CALLS.with(|c| c.set(0));
+        GLOBAL_CSS_READS.with(|c| c.set(0));
     }
 
     pub fn snapshot() -> Counts {
@@ -3450,6 +3509,8 @@ mod build_counters {
             static_sha256_hashes: STATIC_SHA256_HASHES.with(|c| c.get()),
             html_parses: HTML_PARSES.with(|c| c.get()),
             css_collect_passes: CSS_COLLECT_PASSES.with(|c| c.get()),
+            scope_file_calls: SCOPE_FILE_CALLS.with(|c| c.get()),
+            global_css_reads: GLOBAL_CSS_READS.with(|c| c.get()),
         }
     }
 
@@ -3475,6 +3536,14 @@ mod build_counters {
 
     pub fn inc_css_collect_pass() {
         CSS_COLLECT_PASSES.with(|c| c.set(c.get() + 1));
+    }
+
+    pub fn inc_scope_file() {
+        SCOPE_FILE_CALLS.with(|c| c.set(c.get() + 1));
+    }
+
+    pub fn inc_global_css_read() {
+        GLOBAL_CSS_READS.with(|c| c.set(c.get() + 1));
     }
 }
 
@@ -7413,6 +7482,8 @@ binding = "HERMET_WORKER_VERSION"
                 static_sha256_hashes: 3,
                 html_parses: expected_templates,
                 css_collect_passes: 1,
+                scope_file_calls: expected_templates,
+                global_css_reads: 1,
             },
             "expected a single pass per resource during Worker build"
         );
@@ -7608,9 +7679,214 @@ binding = "HERMET_WORKER_VERSION"
                 counts.public_read_passes,
                 counts.static_sha256_hashes,
                 counts.html_parses,
-                counts.css_collect_passes
+                counts.css_collect_passes,
+                counts.scope_file_calls,
+                counts.global_css_reads,
             ),
-            (1, 1, 1, 1, 1, 1)
+            (1, 1, 1, 1, 1, 1, 1, 1)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Regression test: default `assets/` builds and `collect_site_css` scope each template once and read
+    /// `src/global.css` once, including when templates contain CSS `url()` / `URL()` references.
+    #[test]
+    fn assets_build_and_collect_site_css_scope_templates_and_read_global_css_once() {
+        let root =
+            std::env::temp_dir().join(format!("hermet-assets-single-scope-{}", std::process::id()));
+        let out = root.join("out");
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, bytes).unwrap();
+        };
+
+        put("Cargo.toml", b"[package]\nname = \"x\"\n");
+        put("assets/img/hero.png", b"\x89PNG\r\n\x1a\nhero-bytes");
+        put("assets/img/icon.png", b"\x89PNG\r\n\x1a\nicon-bytes");
+        put("assets/img/unused.png", b"\x89PNG\r\n\x1a\nunused-bytes");
+        put("assets/fonts/body.woff2", b"wOF2body-font-bytes");
+        put(
+            "src/global.css",
+            b"@font-face { font-family: \"Body\"; src: url(\"fonts/body.woff2\") format(\"woff2\"); font-display: swap; }\nbody { margin: 0; background: url(\"img/hero.png\"); }\n",
+        );
+        put(
+            "src/pages/home.html",
+            b"<!doctype html><html><head>{hermet:head}</head><body><style>.banner { background: url(\"img/hero.png\"); }</style><div class=\"banner\">hi</div></body></html>",
+        );
+        put(
+            "src/components/badge.html",
+            b"<style>.badge { background: URL(\"img/icon.png\"); }</style><span class=\"badge\">new</span>",
+        );
+        put(
+            "src/components/plain.html",
+            b"<style>.plain { color: navy; }</style><p class=\"plain\">plain</p>",
+        );
+        fs::create_dir_all(&out).unwrap();
+
+        let expected_templates = 3;
+        let config = test_config();
+
+        // 1. Worker build on default assets/ site
+        build_counters::reset();
+        let resolved = build(&root, &out, ConfigSource::Resolved(&config), Some("wasm32"))
+            .unwrap()
+            .expect("resolved env");
+        assert_eq!(
+            resolved.table.get("name").and_then(|v| v.as_str()),
+            Some("x")
+        );
+        let counts = build_counters::snapshot();
+        assert_eq!(
+            (
+                counts.html_parses,
+                counts.css_collect_passes,
+                counts.scope_file_calls,
+                counts.global_css_reads,
+            ),
+            (expected_templates, 1, expected_templates, 1),
+            "expected each template to be scoped once and src/global.css read once during assets/ build"
+        );
+
+        let hero_url = hermet_syntax::static_url("img/hero.png", b"\x89PNG\r\n\x1a\nhero-bytes");
+        let icon_url = hermet_syntax::static_url("img/icon.png", b"\x89PNG\r\n\x1a\nicon-bytes");
+        let font_url = hermet_syntax::static_url("fonts/body.woff2", b"wOF2body-font-bytes");
+        let gen = fs::read_to_string(out.join("hermet_gen.rs")).unwrap();
+        assert!(gen.contains(&hero_url), "{gen}");
+        assert!(gen.contains(&icon_url), "{gen}");
+        assert!(gen.contains(&font_url), "{gen}");
+
+        // 2. Direct collect_site_css call on the same assets/ site
+        build_counters::reset();
+        let site_css = collect_site_css(&root).unwrap();
+        let counts = build_counters::snapshot();
+        assert_eq!(
+            (
+                counts.html_parses,
+                counts.css_collect_passes,
+                counts.scope_file_calls,
+                counts.global_css_reads,
+            ),
+            (expected_templates, 1, expected_templates, 1),
+            "expected each template to be scoped once and src/global.css read once during collect_site_css"
+        );
+        let css = site_css.css.expect("site CSS");
+        assert!(css.contains(&hero_url), "{css}");
+        assert!(css.contains(&icon_url), "{css}");
+        assert!(css.contains(&font_url), "{css}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Edge cases for pre-scoped CSS and `src/global.css` reuse:
+    /// - A failing `scope_file` is ignored by `assets::named_in_css` and reported in `collect_site_css_from` after `assets.invalid`.
+    /// - Non-UTF-8 `src/global.css` is ignored by `assets::named_in_css` and reported in `collect_site_css_with`, reading it once.
+    /// - `site.unreadable` returns early before CSS collection, and `uses_static` sites skip pre-scoping so `site.unreadable`
+    ///   exits with zero `scope_file` calls and zero `src/global.css` reads.
+    #[test]
+    fn assets_css_reuse_preserves_error_order_and_unreadable_short_circuit() {
+        let root =
+            std::env::temp_dir().join(format!("hermet-assets-reuse-edges-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, bytes).unwrap();
+        };
+
+        // 1. Failing template scope_file + invalid asset in global.css: both reported in order, scoped once and read once
+        put("Cargo.toml", b"[package]\nname = \"x\"\n");
+        put("assets/img/a.png", b"\x89PNG\r\n\x1a\na");
+        put("assets/work.psd", b"not-an-image");
+        put("src/global.css", b"p { background: url(\"work.psd\"); }\n");
+        put(
+            "src/pages/good.html",
+            b"<style>.ok { background: url(\"img/a.png\"); }</style><div class=\"ok\">ok</div>",
+        );
+        put(
+            "src/pages/bad.html",
+            b"<style>div { color: red; }</style><div>bad</div>",
+        );
+        build_counters::reset();
+        let problems = try_generate_parts(&root, Site::Worker, ConfigSource::Unavailable)
+            .err()
+            .unwrap_or_default();
+        let counts = build_counters::snapshot();
+        assert_eq!((counts.scope_file_calls, counts.global_css_reads), (2, 1));
+        let codes: Vec<&str> = problems.iter().map(|d| d.code).collect();
+        let assets_idx = codes
+            .iter()
+            .position(|&c| c == "assets.invalid")
+            .unwrap_or_else(|| panic!("missing assets.invalid in {problems:?}"));
+        let css_idx = codes
+            .iter()
+            .position(|&c| c == "css.invalid")
+            .unwrap_or_else(|| panic!("missing css.invalid in {problems:?}"));
+        assert!(
+            assets_idx < css_idx,
+            "expected assets.invalid before css.invalid, got {codes:?}"
+        );
+
+        // 2. Non-UTF-8 src/global.css: read once in both try_generate_parts and collect_site_css
+        let _ = fs::remove_dir_all(&root);
+        put("Cargo.toml", b"[package]\nname = \"x\"\n");
+        put("assets/img/a.png", b"\x89PNG\r\n\x1a\na");
+        put("src/global.css", &[0x82u8, 0xa0, b'{', b'}']);
+        put(
+            "src/pages/home.html",
+            b"<style>.a { background: url(\"img/a.png\"); }</style><div class=\"a\">ok</div>",
+        );
+        build_counters::reset();
+        let problems = try_generate_parts(&root, Site::Worker, ConfigSource::Unavailable)
+            .err()
+            .unwrap_or_default();
+        let counts = build_counters::snapshot();
+        assert_eq!((counts.scope_file_calls, counts.global_css_reads), (1, 1));
+        assert!(
+            problems
+                .iter()
+                .any(|d| d.code == "css.invalid" && d.message.contains("global.css")),
+            "{problems:?}"
+        );
+
+        build_counters::reset();
+        let err = collect_site_css(&root).unwrap_err();
+        let counts = build_counters::snapshot();
+        assert_eq!((counts.scope_file_calls, counts.global_css_reads), (1, 1));
+        assert!(err.contains("global.css"), "{err}");
+
+        // 3. site.unreadable on a !uses_static site returns early without reporting scope_file or global.css errors
+        put("src/pages/unreadable.html", &[0xffu8, 0xfe]);
+        build_counters::reset();
+        let problems = try_generate_parts(&root, Site::Worker, ConfigSource::Unavailable)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            problems.iter().any(|d| d.code == "site.unreadable"),
+            "{problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|d| d.code == "css.invalid"),
+            "site.unreadable should return before CSS errors: {problems:?}"
+        );
+
+        // 4. uses_static site with site.unreadable skips pre-scoping and exits with 0 scope_file calls and 0 global.css reads
+        put("static/img/a.png", b"\x89PNG\r\n\x1a\na");
+        build_counters::reset();
+        let problems = try_generate_parts(&root, Site::Worker, ConfigSource::Unavailable)
+            .err()
+            .unwrap_or_default();
+        let counts = build_counters::snapshot();
+        assert!(
+            problems.iter().any(|d| d.code == "site.unreadable"),
+            "{problems:?}"
+        );
+        assert_eq!(
+            (counts.scope_file_calls, counts.global_css_reads),
+            (0, 0),
+            "uses_static site should exit on site.unreadable without scoping templates or reading global.css"
         );
 
         let _ = fs::remove_dir_all(&root);
