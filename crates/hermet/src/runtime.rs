@@ -569,14 +569,17 @@ fn extract_session_kv_values(
 ///
 /// On a site without `App::sessions` everyone is a guest, and the code that reads a session is not in its Worker
 /// ([`Sessions::load`]).
-pub(crate) async fn load_session(
-    sessions: Option<&Sessions>,
-    env: &Env,
-    cookie_header: Option<&str>,
-) -> Result<LoadedSession> {
+///
+/// Not an `async fn`: its code would be put into each of its callers (up to 2 KB of Wasm in one).
+#[inline(never)]
+pub(crate) fn load_session<'a>(
+    sessions: Option<&'a Sessions>,
+    env: &'a Env,
+    cookie_header: Option<&'a str>,
+) -> futures_util::future::LocalBoxFuture<'a, Result<LoadedSession>> {
     match sessions {
-        Some(sessions) => (sessions.load)(sessions, env, cookie_header).await,
-        None => Ok((None, None)),
+        Some(sessions) => (sessions.load)(sessions, env, cookie_header),
+        None => Box::pin(std::future::ready(Ok((None, None)))),
     }
 }
 
@@ -12726,18 +12729,19 @@ async fn exact_passes_at(
 /// per client is kept for: the session's user, or at `cloudflare_access(…)` the person's subject.
 ///
 /// The code that counts is reached through the limits themselves ([`crate::Limit::refuse`]): a site that declares none has
-/// nothing of it in its Worker.
-pub(crate) async fn refuse_by_limit(
-    env: &Env,
-    method: &str,
-    route: &str,
-    limits: &[crate::Limit],
-    user: Option<&str>,
-    ip: Option<&str>,
-) -> Result<Option<Response>> {
+/// nothing of it in its Worker. Not an `async fn`, as [`load_session`].
+#[inline(never)]
+pub(crate) fn refuse_by_limit<'a>(
+    env: &'a Env,
+    method: &'a str,
+    route: &'a str,
+    limits: &'a [crate::Limit],
+    user: Option<&'a str>,
+    ip: Option<&'a str>,
+) -> futures_util::future::LocalBoxFuture<'a, Result<Option<Response>>> {
     match limits.first() {
-        Some(limit) => (limit.refuse)(env, method, route, limits, user, ip).await,
-        None => Ok(None),
+        Some(limit) => (limit.refuse)(env, method, route, limits, user, ip),
+        None => Box::pin(std::future::ready(Ok(None))),
     }
 }
 
