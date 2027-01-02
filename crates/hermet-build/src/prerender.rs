@@ -910,10 +910,8 @@ fn build_worker(
         if !out.status.success() {
             return Ok((named, out.status));
         }
-        made = inputs
-            .zip(kept_build::compiled(root, &out.stdout))
-            .map(|(inputs, compiled)| (inputs, compiled, out.stdout));
-        if let Some((inputs, compiled, _)) = &made {
+        made = inputs.zip(kept_build::compiled(root, &out.stdout));
+        if let Some((inputs, compiled)) = &made {
             if inputs.put_back(root, &build, compiled) {
                 (opts.progress)("worker-build is not needed: the Wasm is the same as in the build before, and what worker-build made of it was kept");
                 return Ok((named, out.status));
@@ -921,14 +919,14 @@ fn build_worker(
         }
     }
     let named = argv(&build);
-    if let Some((inputs, compiled, messages)) = made {
+    if let Some((inputs, compiled)) = made {
         if let Some(folder) = kept_build::fresh(root, &build) {
             // Before the others: worker-build gives Cargo what follows the options it knows
             let mut apart = like(root, &build, build.get_program());
             apart.arg("--out-dir").arg(folder).args(build.get_args());
             ready(&mut apart);
             let status = apart.status().map_err(|e| cannot(&named, e))?;
-            if !status.success() || inputs.take(root, &build, &compiled, &messages) {
+            if !status.success() || inputs.take(root, &build, &compiled) {
                 return Ok((named, status));
             }
         }

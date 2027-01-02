@@ -34,14 +34,96 @@ const BUILD: &str = "build";
 /// Files beside the Wasm that worker-build takes away when it did not write them.
 const SIDECARS: &str = "index_bg.wasm.";
 
-/// What decides the files of worker-build, apart from what Cargo read and wrote ([`compiled`]), and whether the kept ones are as they were written.
-/// Read while Cargo runs: with the
-/// tools named in the environment it takes a few tenths of a second.
+/// What decides the files of worker-build, apart from what Cargo read and wrote ([`compiled`]), and what the kept files
+/// were made from. Read while Cargo runs: with the tools named in the environment it takes a few tenths of a second.
 pub(crate) struct Inputs {
     /// One line for each
     text: String,
-    /// What the kept files were made from. `None`: there are none, or not as they were written
+    /// Metadata stamps of the tool binaries hashed into `text`
+    stamps: Vec<FileStamp>,
+    /// What the kept files were made from, if `made-from` exists. Verified against `files` only on a key match
     kept: Option<String>,
+}
+
+/// What Cargo compiled for the site, together with metadata stamps of every file hashed into `text`.
+pub(crate) struct Compiled {
+    text: String,
+    stamps: Vec<FileStamp>,
+}
+
+/// Metadata identifying a file's contents without re-reading it: if any field changes (or the file cannot be stat'd),
+/// it may have been modified while worker-build ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl Stamp {
+    fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
+        let modified = meta.modified().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                len: meta.len(),
+                modified,
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                len: meta.len(),
+                modified,
+            })
+        }
+    }
+
+    fn of(path: &Path) -> Option<Self> {
+        Self::from_metadata(&fs::metadata(path).ok()?)
+    }
+}
+
+struct FileStamp {
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+impl FileStamp {
+    fn unchanged(&self) -> bool {
+        Stamp::of(&self.path).as_ref() == Some(&self.stamp)
+    }
+}
+
+/// Reads `path` and returns its bytes together with a metadata stamp verified before and after reading.
+fn read_stamped(path: &Path) -> Option<(Vec<u8>, FileStamp)> {
+    let mut file = fs::File::open(path).ok()?;
+    let before = Stamp::from_metadata(&file.metadata().ok()?)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+    let after = Stamp::of(path)?;
+    if before != after {
+        return None;
+    }
+    Some((
+        bytes,
+        FileStamp {
+            path: path.to_path_buf(),
+            stamp: after,
+        },
+    ))
 }
 
 /// Where the files of a build are kept: for development and for a deploy apart, so that one does not take the place of
@@ -55,18 +137,21 @@ fn folder(root: &Path, worker_build: &Command) -> PathBuf {
 impl Inputs {
     /// `None` when they cannot be told.
     pub(crate) fn of(root: &Path, worker_build: &Command) -> Option<Inputs> {
-        let text = Inputs::text(root, worker_build)?;
-        let kept = folder(root, worker_build);
-        let read = |name: &str| fs::read_to_string(kept.join(name)).ok();
-        let intact = read("files").is_some_and(|was| hashes(&kept.join(BUILD)).ok() == Some(was));
-        let kept = read("made-from").filter(|_| intact);
-        Some(Inputs { text, kept })
+        let (text, stamps) = Inputs::text(root, worker_build)?;
+        let kept = fs::read_to_string(folder(root, worker_build).join("made-from")).ok();
+        Some(Inputs { text, stamps, kept })
     }
 
-    fn text(root: &Path, worker_build: &Command) -> Option<String> {
+    fn text(root: &Path, worker_build: &Command) -> Option<(String, Vec<FileStamp>)> {
+        #[cfg(test)]
+        counters::inc_inputs_text(root);
+        let mut stamps = Vec::new();
         // A script can start any other program, which this does not see
-        let tool = |path: &Path| {
-            let bytes = fs::read(path).ok().filter(|b| !b.starts_with(b"#!"))?;
+        let mut tool = |path: &Path| {
+            let (bytes, stamp) = read_stamped(path).filter(|(b, _)| !b.starts_with(b"#!"))?;
+            stamps.push(stamp);
+            #[cfg(test)]
+            counters::inc_file_hash(root);
             Some(hex(&sha256(&bytes)))
         };
         let mut text = format!("hermet {}\n", env!("CARGO_PKG_VERSION"));
@@ -97,7 +182,7 @@ impl Inputs {
                 let _ = writeln!(text, "{name:?} is {}", tool(&named)?);
             }
         }
-        Some(text)
+        Some((text, stamps))
     }
 
     fn with(&self, compiled: &str) -> String {
@@ -105,25 +190,33 @@ impl Inputs {
     }
 
     /// Puts the kept files into `build/` if they were made from `compiled` and the rest. `false`: worker-build is needed.
-    pub(crate) fn put_back(&self, root: &Path, worker_build: &Command, compiled: &str) -> bool {
-        self.kept.as_ref() == Some(&self.with(compiled))
-            && !is_locked(root)
-            && put(&folder(root, worker_build).join(BUILD), &root.join(BUILD)).is_ok()
+    pub(crate) fn put_back(
+        &self,
+        root: &Path,
+        worker_build: &Command,
+        compiled: &Compiled,
+    ) -> bool {
+        if self.kept.as_ref() != Some(&self.with(&compiled.text)) || is_locked(root) {
+            return false;
+        }
+        let kept = folder(root, worker_build);
+        let intact = fs::read_to_string(kept.join("files"))
+            .ok()
+            .is_some_and(|was| {
+                #[cfg(test)]
+                counters::inc_kept_hash(root);
+                hashes(&kept.join(BUILD)).ok() == Some(was)
+            });
+        intact && put(&kept.join(BUILD), &root.join(BUILD)).is_ok()
     }
 
     /// Puts what worker-build wrote into the folder of [`fresh`] into `build/`, and keeps it. `false`: it is not in
     /// `build/`, and worker-build has to write there itself.
     ///
-    /// `messages` is what Cargo printed ([`compiled`]), to look at its files again: a file saved while worker-build ran can
-    /// have given it another Wasm than the one this build began with. Then, and when it cannot be kept, the next build
-    /// starts worker-build.
-    pub(crate) fn take(
-        &self,
-        root: &Path,
-        worker_build: &Command,
-        compiled: &str,
-        messages: &[u8],
-    ) -> bool {
+    /// Verifies recorded metadata stamps for all tracked inputs: a file saved while worker-build ran can have given it
+    /// another input than the one this build began with. Then, and when it cannot be kept, the next build starts
+    /// worker-build.
+    pub(crate) fn take(&self, root: &Path, worker_build: &Command, compiled: &Compiled) -> bool {
         let kept = folder(root, worker_build);
         let new = kept.with_extension("new");
         let written = new.join(BUILD);
@@ -135,16 +228,18 @@ impl Inputs {
             let _ = fs::remove_dir_all(&new);
             return false;
         }
-        let (recorded, same) = std::thread::scope(|threads| {
-            let text = threads.spawn(|| Inputs::text(root, worker_build));
-            let now = threads.spawn(|| self::compiled(root, messages));
-            let recorded = hashes(&written)
+        let same = self
+            .stamps
+            .iter()
+            .chain(&compiled.stamps)
+            .all(FileStamp::unchanged);
+        let recorded = if same {
+            hashes(&written)
                 .and_then(|files| fs::write(new.join("files"), files))
-                .and_then(|()| fs::write(new.join("made-from"), self.with(compiled)));
-            let same = now.join().expect("reading does not panic").as_deref() == Some(compiled)
-                && text.join().expect("reading does not panic").as_ref() == Some(&self.text);
-            (recorded, same)
-        });
+                .and_then(|()| fs::write(new.join("made-from"), self.with(&compiled.text)))
+        } else {
+            Ok(())
+        };
         let keep = || -> std::io::Result<()> {
             if kept.exists() {
                 fs::remove_dir_all(&kept)?;
@@ -205,14 +300,27 @@ fn put(from: &Path, build: &Path) -> std::io::Result<()> {
 /// What a finished `cargo build --message-format=json-render-diagnostics` (`messages`) compiled, or found compiled, for the
 /// package in `root`, one line for each: the Wasm, the `package.json` beside a crate's `Cargo.toml` (wasm-bindgen reads the
 /// npm packages of a crate from it, and only its path is in the Wasm), the `Cargo.toml` files and `Cargo.lock`.
-pub(crate) fn compiled(root: &Path, messages: &[u8]) -> Option<String> {
-    let file = |path: &Path| fs::read(path).ok().map(|bytes| hex(&sha256(&bytes)));
+pub(crate) fn compiled(root: &Path, messages: &[u8]) -> Option<Compiled> {
+    #[cfg(test)]
+    counters::inc_compiled(root);
+    let mut stamps = Vec::new();
+    let mut file = |path: &Path| {
+        let (bytes, stamp) = read_stamped(path)?;
+        stamps.push(stamp);
+        #[cfg(test)]
+        counters::inc_file_hash(root);
+        Some(hex(&sha256(&bytes)))
+    };
     let site = fs::canonicalize(root.join("Cargo.toml")).ok()?;
     let mut wasm = Vec::new();
     let mut packages = Vec::new();
     for line in std::str::from_utf8(messages).ok()?.lines() {
-        // A build script or a macro can print lines of its own
-        let Some(message) = Json::parse(line) else {
+        // A build script or a macro can print lines of its own; skip lines that cannot be compiler-artifact JSON
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with('{') || !trimmed.contains("\"compiler-artifact\"") {
+            continue;
+        }
+        let Some(message) = Json::parse(trimmed) else {
             continue;
         };
         if message.get("reason").and_then(Json::str) != Some("compiler-artifact") {
@@ -223,14 +331,23 @@ pub(crate) fn compiled(root: &Path, messages: &[u8]) -> Option<String> {
         if package.exists() {
             packages.push(format!("{package:?} {}\n", file(&package)?));
         }
-        if fs::canonicalize(manifest).ok()? == site {
-            let files = message.get("filenames")?.list().iter();
-            wasm.extend(
-                files
-                    .filter_map(Json::str)
-                    .filter(|f| f.ends_with(".wasm"))
-                    .map(PathBuf::from),
-            );
+        let files = message.get("filenames")?.list();
+        let has_wasm = files
+            .iter()
+            .filter_map(Json::str)
+            .any(|f| f.ends_with(".wasm"));
+        if has_wasm {
+            #[cfg(test)]
+            counters::inc_manifest_canonicalize(root);
+            if fs::canonicalize(manifest).ok()? == site {
+                wasm.extend(
+                    files
+                        .iter()
+                        .filter_map(Json::str)
+                        .filter(|f| f.ends_with(".wasm"))
+                        .map(PathBuf::from),
+                );
+            }
         }
     }
     let [wasm] = wasm.as_slice() else {
@@ -253,7 +370,7 @@ pub(crate) fn compiled(root: &Path, messages: &[u8]) -> Option<String> {
             break;
         }
     }
-    Some(text)
+    Some(Compiled { text, stamps })
 }
 
 /// The name `PATH` has in `env` (`Path` on Windows).
@@ -329,6 +446,86 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod counters {
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{Mutex, OnceLock},
+    };
+
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct Counts {
+        pub(super) kept_hash_calls: usize,
+        pub(super) inputs_text_calls: usize,
+        pub(super) compiled_calls: usize,
+        pub(super) manifest_canonicalize_calls: usize,
+        pub(super) file_hash_calls: usize,
+    }
+
+    static BY_ROOT: OnceLock<Mutex<HashMap<PathBuf, Counts>>> = OnceLock::new();
+
+    fn map() -> &'static Mutex<HashMap<PathBuf, Counts>> {
+        BY_ROOT.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn reset(root: &Path) {
+        map()
+            .lock()
+            .unwrap()
+            .insert(root.to_path_buf(), Counts::default());
+    }
+
+    pub(super) fn get(root: &Path) -> Counts {
+        map().lock().unwrap().get(root).copied().unwrap_or_default()
+    }
+
+    pub(super) fn inc_kept_hash(root: &Path) {
+        map()
+            .lock()
+            .unwrap()
+            .entry(root.to_path_buf())
+            .or_default()
+            .kept_hash_calls += 1;
+    }
+
+    pub(super) fn inc_inputs_text(root: &Path) {
+        map()
+            .lock()
+            .unwrap()
+            .entry(root.to_path_buf())
+            .or_default()
+            .inputs_text_calls += 1;
+    }
+
+    pub(super) fn inc_compiled(root: &Path) {
+        map()
+            .lock()
+            .unwrap()
+            .entry(root.to_path_buf())
+            .or_default()
+            .compiled_calls += 1;
+    }
+
+    pub(super) fn inc_manifest_canonicalize(root: &Path) {
+        map()
+            .lock()
+            .unwrap()
+            .entry(root.to_path_buf())
+            .or_default()
+            .manifest_canonicalize_calls += 1;
+    }
+
+    pub(super) fn inc_file_hash(root: &Path) {
+        map()
+            .lock()
+            .unwrap()
+            .entry(root.to_path_buf())
+            .or_default()
+            .file_hash_calls += 1;
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -347,7 +544,8 @@ fn main() {
     fs::create_dir_all(format!("{out}/snippets/a")).unwrap();
     let value = env::var("WASM_BINDGEN_MULTI_VALUE").unwrap_or_default();
     fs::write(format!("{out}/index.js"), value + VERSION).unwrap();
-    for file in ["site.wasm", "Cargo.toml"] { let _ = fs::rename(format!("saved/{file}"), file); }
+    for file in ["site.wasm", "Cargo.toml", "Cargo.lock"] { let _ = fs::rename(format!("saved/{file}"), file); }
+    if let Ok(bytes) = fs::read("saved/opt") { let _ = fs::write("bin/opt", bytes); let _ = fs::remove_file("saved/opt"); }
     if fs::metadata("stops").is_ok() { std::process::exit(1); }
     for entry in fs::read_dir(out).unwrap() {
         let entry = entry.unwrap();
@@ -602,5 +800,123 @@ fn main() {
         }
         fs::remove_dir_all(site.0.join("build/index_bg.wasm.notes")).unwrap();
         assert!(site.started() && !site.started());
+    }
+
+    #[test]
+    fn cache_miss_skips_kept_hashing_and_redundant_passes() {
+        let site = Site::new("counters");
+        let opt_tool = site.0.join("bin/opt");
+        executable_file(&opt_tool, "opt-binary");
+
+        // Emit 200 non-Wasm dependency compiler-artifact lines, 50 non-artifact JSON lines,
+        // and non-JSON lines alongside the site's single .wasm artifact.
+        let deps_dir = site.0.join("deps");
+        fs::create_dir_all(&deps_dir).unwrap();
+        let mut cargo_lines = String::from("plain stdout line from build script\n");
+        for i in 0..200 {
+            let dep_dir = deps_dir.join(format!("dep_{i}"));
+            fs::create_dir_all(&dep_dir).unwrap();
+            let manifest = dep_dir.join("Cargo.toml");
+            fs::write(&manifest, format!("[package]\nname = \"dep_{i}\"\n")).unwrap();
+            let _ = writeln!(
+                cargo_lines,
+                r#"{{"reason":"compiler-artifact","package_id":"dep_{i} 0.1.0","manifest_path":"{}","filenames":["{}/libdep_{i}.rlib"]}}"#,
+                manifest.display(),
+                dep_dir.display()
+            );
+        }
+        for i in 0..50 {
+            let _ = writeln!(
+                cargo_lines,
+                r#"{{"reason":"build-script-executed","package_id":"dep_{i} 0.1.0","linked_libs":[]}}"#
+            );
+        }
+        let at = site.0.display();
+        let _ = writeln!(
+            cargo_lines,
+            r#"{{"reason":"compiler-artifact","manifest_path":"{at}/Cargo.toml","filenames":["{at}/site.wasm"]}}"#
+        );
+        site.write("cargo_messages.jsonl", &cargo_lines);
+        executable_file(
+            &site.0.join("bin/cargo"),
+            &format!("#!/bin/sh\ncat '{at}/cargo_messages.jsonl'\n"),
+        );
+
+        let env = [("WASM_OPT_BIN", "opt")];
+        // Prime the cache so kept outputs exist on disk
+        assert_eq!(site.build_with("--release", &env), (true, true));
+
+        // Cache hit: kept outputs are hashed once to verify integrity before restoring
+        counters::reset(&site.0);
+        assert_eq!(site.build_with("--release", &env), (false, true));
+        let hit = counters::get(&site.0);
+        assert_eq!(hit.kept_hash_calls, 1);
+        assert_eq!(hit.inputs_text_calls, 1);
+        assert_eq!(hit.compiled_calls, 1);
+        assert!(hit.manifest_canonicalize_calls <= 1);
+
+        // Cache miss with kept outputs present: zero kept-output hashing, single Inputs::text
+        // and compiled passes, single per-file hash pass, and at most one manifest canonicalize
+        site.write("site.wasm", "changed");
+        counters::reset(&site.0);
+        assert_eq!(site.build_with("--release", &env), (true, true));
+        let miss = counters::get(&site.0);
+        assert_eq!(miss.kept_hash_calls, 0);
+        assert_eq!(miss.inputs_text_calls, 1);
+        assert_eq!(miss.compiled_calls, 1);
+        assert!(miss.manifest_canonicalize_calls <= 1);
+        // 5 tracked input files: worker-build, opt, site.wasm, Cargo.lock, Cargo.toml
+        assert_eq!(miss.file_hash_calls, 5);
+    }
+
+    #[test]
+    fn concurrent_edits_invalidate_metadata_stamp_and_prevent_caching() {
+        let site = Site::new("concurrent-stamps");
+        let opt_tool = site.0.join("bin/opt");
+        executable_file(&opt_tool, "opt-v1");
+        let env = [("WASM_OPT_BIN", "opt")];
+        assert_eq!(site.build_with("--release", &env), (true, true));
+        assert_eq!(site.build_with("--release", &env), (false, true));
+
+        fs::create_dir_all(site.0.join("saved")).unwrap();
+        for (target, staged) in [
+            ("site.wasm", "saved/site.wasm"),
+            ("Cargo.toml", "saved/Cargo.toml"),
+            ("Cargo.lock", "saved/Cargo.lock"),
+            ("bin/opt", "saved/opt"),
+        ] {
+            // Force a cache miss so worker-build runs and applies the concurrent edit
+            site.write("site.wasm", &format!("before-{target}"));
+            let before = fs::read(site.0.join(target)).unwrap();
+            let mut mutated = before.clone();
+            mutated.extend_from_slice(b"\nconcurrent-edit");
+            fs::write(site.0.join(staged), &mutated).unwrap();
+            if target == "bin/opt" {
+                fs::set_permissions(
+                    site.0.join(staged),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
+            }
+
+            // Build runs worker-build, detects stamp mismatch in Inputs::take, and skips caching
+            assert_eq!(site.build_with("--release", &env), (true, true), "{target}");
+
+            // Restore the pre-build contents: if the previous build had been cached, this would hit
+            fs::write(site.0.join(target), &before).unwrap();
+            if target == "bin/opt" {
+                fs::set_permissions(
+                    site.0.join(target),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
+            }
+            assert_eq!(site.build_with("--release", &env), (true, true), "{target}");
+            assert_eq!(
+                site.build_with("--release", &env),
+                (false, true),
+                "{target}"
+            );
+        }
     }
 }
