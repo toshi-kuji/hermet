@@ -93,6 +93,31 @@ pub const GROUPS: &[Group] = &[
                 },
             },
             Question {
+                id: "framework",
+                en: Text {
+                    question: "Why use a framework when workers-rs is already available?",
+                    answer: &[
+                        P("Sometimes workers-rs is enough on its own. For example, you can build a small API or a webhook receiver with workers-rs alone. Hermet itself is built on workers-rs."),
+                        P("A website with login and forms also needs things like HTML templates, session management, checks on where a form was sent from, and cache control. You can write these yourself or combine other crates."),
+                        P("However, even when each part works correctly, combining them in the wrong way can cause problems. For example, HTML that contains one visitor's information could be cached and returned to another visitor."),
+                        P("As a framework, Hermet makes these problems less likely by design. It manages the entire flow from receiving a request to returning HTML, so the code that renders a shared page never receives the visitor's session. If a page has no cache setting, the build fails."),
+                        P("The trade-off is that you need to learn concepts specific to Hermet, such as the Gate and Server Islands."),
+                    ],
+                    more: "",
+                },
+                ja: Text {
+                    question: "workers-rsがあるのに、なぜフレームワークが必要なのですか？",
+                    answer: &[
+                        P("workers-rsだけで十分な場合もあります。たとえば、小さなAPIやWebhookの受信だけなら、workers-rsだけで作れます。Hermetも、workers-rsの上に作られています。"),
+                        P("ログインやフォームのあるWebサイトでは、HTMLテンプレート、セッション管理、フォームの送信元の確認、キャッシュの制御なども必要になります。これらは、自分で書いたり、ほかのクレートを組み合わせたりしても実現できます。"),
+                        P("ただし、それぞれの機能が正しく動いていても、組み合わせ方によっては問題が起きます。たとえば、ある訪問者の情報を含むHTMLをキャッシュして、別の訪問者に返してしまうかもしれません。"),
+                        P("Hermetは、フレームワークとしてアプリケーションの構造を定めることで、こうした問題を起きにくくしています。リクエストを受け取ってからHTMLを返すまでの流れをフレームワークが管理することで、共有ページを描画するコードには訪問者のセッションが渡りません。キャッシュの設定を書き忘れたページがあれば、ビルドが止まります。"),
+                        P("その代わり、GateやServer Islandなど、Hermet固有の考え方を覚える必要があります。"),
+                    ],
+                    more: "",
+                },
+            },
+            Question {
                 id: "rust-v8",
                 en: Text {
                     question: "Can Rust still be fast if Cloudflare Workers runs on V8?",
