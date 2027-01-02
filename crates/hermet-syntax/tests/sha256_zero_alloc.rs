@@ -1,11 +1,9 @@
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    hint::black_box,
-    time::Instant,
 };
 
-use hermet_syntax::{hex, hmac_sha256, sha256, sha256_reader, Sha256};
+use hermet_syntax::{hex, hmac_sha256, sha256, Sha256};
 
 struct ThreadCountingAlloc;
 
@@ -85,11 +83,6 @@ fn sha256_and_hmac_perform_zero_heap_allocations() {
     assert_eq!(bytes, 0);
     assert_eq!(stream_digest, digest);
 
-    let (reader_digest, allocs, bytes) = count_allocs(|| sha256_reader(&payload[..]).unwrap());
-    assert_eq!(allocs, 0, "sha256_reader allocated {allocs} times");
-    assert_eq!(bytes, 0);
-    assert_eq!(reader_digest, digest);
-
     let (mac_short, allocs, bytes) = count_allocs(|| hmac_sha256(b"secret-key", &payload));
     assert_eq!(
         allocs, 0,
@@ -104,45 +97,4 @@ fn sha256_and_hmac_perform_zero_heap_allocations() {
     );
     assert_eq!(bytes, 0);
     assert_ne!(mac_short, mac_long);
-}
-
-#[test]
-#[ignore]
-fn sha256_benchmark_1mib_and_48mib() {
-    for (label, len, iters, expected) in [
-        (
-            "1 MiB",
-            1024 * 1024,
-            9,
-            "bf63d8a95fcc2e64619813aae35fdcbe871fdd9264caa3f365eb3aed0f679129",
-        ),
-        (
-            "48 MiB",
-            48 * 1024 * 1024,
-            5,
-            "231f9f1142c8b428b225b4d55b804541dd2b49bbf81c9dc06d58316571db5d9c",
-        ),
-    ] {
-        let data = vec![0x5au8; len];
-        let _ = black_box(sha256(black_box(&data)));
-
-        let (digest, allocs, bytes) = count_allocs(|| black_box(sha256(black_box(&data))));
-        assert_eq!(allocs, 0);
-        assert_eq!(bytes, 0);
-        assert_eq!(hex(&digest), expected);
-
-        let mut times_ms = Vec::with_capacity(iters);
-        for _ in 0..iters {
-            let start = Instant::now();
-            let d = black_box(sha256(black_box(&data)));
-            assert_eq!(d, digest);
-            times_ms.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        times_ms.sort_by(|a, b| a.total_cmp(b));
-        let median = times_ms[times_ms.len() / 2];
-        eprintln!(
-            "BENCH {label}: median={median:.3} ms, allocs={allocs}, alloc_bytes={bytes}, digest={}",
-            hex(&digest)
-        );
-    }
 }

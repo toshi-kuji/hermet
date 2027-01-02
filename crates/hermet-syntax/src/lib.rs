@@ -4372,20 +4372,6 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     hasher.finalize()
 }
 
-/// Computes the SHA-256 digest of a reader using a fixed 32 KiB stack buffer.
-pub fn sha256_reader<R: std::io::Read>(mut reader: R) -> std::io::Result<[u8; 32]> {
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 32 * 1024];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => return Ok(hasher.finalize()),
-            Ok(n) => hasher.update(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
 pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
@@ -4435,6 +4421,11 @@ pub fn base64url(data: &[u8]) -> String {
 
 /// HMAC-SHA256 (RFC 2104). The Gate makes and checks the MAC of a session cookie with it.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    hmac_sha256_parts(key, &[data])
+}
+
+/// [`hmac_sha256`] of `parts` one after another, without a copy that holds them together.
+pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
         block[..32].copy_from_slice(&sha256(key));
@@ -4449,7 +4440,9 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     }
     let mut inner = Sha256::new();
     inner.update(&ipad);
-    inner.update(data);
+    for part in parts {
+        inner.update(part);
+    }
     let inner_digest = inner.finalize();
 
     let mut outer = Sha256::new();
@@ -8165,11 +8158,6 @@ mod tests {
             let input = vec![b'a'; len];
             let one_shot = sha256(&input);
             assert_eq!(hex(&one_shot), want, "one-shot mismatch for len={len}");
-            assert_eq!(
-                sha256_reader(&input[..]).unwrap(),
-                one_shot,
-                "sha256_reader mismatch for len={len}"
-            );
             for chunk_size in [1usize, 2, 3, 7, 13, 31, 55, 56, 63, 64, 65, 128] {
                 let mut hasher = Sha256::new();
                 // Also test empty updates interleaved with data chunks
@@ -8185,9 +8173,6 @@ mod tests {
                 );
             }
         }
-        // Multi-chunk reader (> 32 KiB) matches one-shot sha256
-        let big: Vec<u8> = (0..(70 * 1024usize)).map(|i| (i % 251) as u8).collect();
-        assert_eq!(sha256_reader(&big[..]).unwrap(), sha256(&big));
     }
 
     fn legacy_postprocess(

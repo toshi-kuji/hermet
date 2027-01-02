@@ -740,11 +740,12 @@ fn assets_rule(out: &Path, public: &Path, base: &str) -> Result<(), String> {
         return Ok(());
     }
     let named = files.iter().any(|rel| {
-        fs::File::open(out.join(rel))
-            .and_then(hermet_syntax::sha256_reader)
-            .is_ok_and(|digest| {
-                crate::service_worker::names_its_contents(rel, &hermet_syntax::hex(&digest))
-            })
+        fs::read(out.join(rel)).is_ok_and(|bytes| {
+            crate::service_worker::names_its_contents(
+                rel,
+                &hermet_syntax::hex(&hermet_syntax::sha256(&bytes)),
+            )
+        })
     });
     let staged = fs::read_to_string(out.join("_headers")).unwrap_or_default();
     let has_rule = |text: &str| parse_headers(text).iter().any(|(url, _)| url == pattern);
