@@ -97,11 +97,11 @@ fn values(html: &str) -> Vec<Value<'_>> {
         // The text of <script> and <style> is not HTML: it ends at the element's own end tag (</scripture> is text)
         for raw in ["script", "style"] {
             if tag.eq_ignore_ascii_case(raw) {
-                let lower = html[i..].to_ascii_lowercase();
-                match crate::html::find_end_tag(&lower, raw, 0) {
-                    Some(end) => i += end,
+                match crate::html::find_end_tag_ci(b, raw.as_bytes(), i) {
+                    Some(end) => i = end,
                     None => return found,
                 }
+                break;
             }
         }
     }
@@ -710,5 +710,74 @@ mod tests {
             "<h2 id=\"c-a b\">s</h2><a href=\"#a%20b\">x</a>"
         );
         assert!(check_trusted_html("<h2 id=\"c-a b\">s</h2>").is_err());
+    }
+
+    #[test]
+    fn raw_tags_with_mixed_case_utf8_and_eof_are_scanned_in_place() {
+        // Mixed-case start/end tags, UTF-8 text inside/after raw blocks, and prefix false positives
+        let html = concat!(
+            "<h1 id=\"before\">B</h1>",
+            "<SCRIPT>const s = '見出し </scripture> <h2 id=\"in-js\">';</ScRiPt>",
+            "<STYLE>/* ☎️ </stylesheet> <h2 id=\"in-css\"> */</Style\n>",
+            "<h2 id=\"節\">節</h2><a href=\"#節\">link</a>",
+        );
+        assert_eq!(
+            collect_content_ids(html),
+            ["before", "節"].map(String::from).into()
+        );
+        let rewritten = rewrite_content_anchors(html, "/", &BTreeMap::new()).unwrap();
+        assert_eq!(
+            rewritten,
+            html.replace("id=\"before\"", "id=\"c-before\"")
+                .replace("id=\"節\"", "id=\"c-節\"")
+                .replace("href=\"#節\"", "href=\"#c-節\"")
+        );
+
+        // Unclosed raw tag and truncated `</script` at EOF stop scanning without panicking
+        let truncated = "<h1 id=\"ok\">O</h1><script><h2 id=\"hidden\"></h2></script";
+        assert_eq!(collect_content_ids(truncated), ["ok".to_string()].into());
+        assert_eq!(
+            rewrite_content_anchors(truncated, "/", &BTreeMap::new()).unwrap(),
+            truncated.replace("id=\"ok\"", "id=\"c-ok\"")
+        );
+    }
+
+    fn build_large_raw_html(blocks: usize, target_bytes: usize) -> String {
+        let mut html = String::with_capacity(target_bytes + 4096);
+        let pad_per_block = target_bytes
+            .saturating_div(blocks.max(1))
+            .saturating_sub(140);
+        let pad = "a".repeat(pad_per_block);
+        for k in 0..blocks {
+            if k % 2 == 0 {
+                html.push_str(&format!(
+                    "<h2 id=\"sec-{k}\">S{k}</h2><a href=\"#sec-{k}\">L</a>\
+                     <script>const x = '</scripture><h2 id=\"fake-{k}\">';/*{pad}*/</SCRIPT>"
+                ));
+            } else {
+                html.push_str(&format!(
+                    "<h2 id=\"sec-{k}\">S{k}</h2><a href=\"#sec-{k}\">L</a>\
+                     <style>/* </stylesheet><h2 id=\"fake-{k}\"> {pad} */</Style\n>"
+                ));
+            }
+        }
+        html
+    }
+
+    #[test]
+    fn large_page_with_many_raw_blocks_collects_and_rewrites_all_anchors() {
+        let blocks = 500;
+        let html = build_large_raw_html(blocks, 1024 * 1024);
+        let ids = collect_content_ids(&html);
+        assert_eq!(ids.len(), blocks);
+        assert!(ids.contains("sec-0"));
+        assert!(ids.contains("sec-499"));
+        assert!(!ids.contains("fake-0"));
+
+        let rewritten = rewrite_content_anchors(&html, "/page/", &BTreeMap::new()).unwrap();
+        assert!(rewritten.contains("id=\"c-sec-0\""));
+        assert!(rewritten.contains("href=\"#c-sec-499\""));
+        assert!(rewritten.contains("id=\"fake-0\""));
+        assert!(!rewritten.contains("id=\"c-fake-0\""));
     }
 }

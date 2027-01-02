@@ -118,12 +118,16 @@ pub(crate) fn shared(
     if versions.is_empty() {
         return Ok(Vec::new());
     }
-    let production = connections_of(api, name, &versions, &kinds)?;
-    let queues = if kinds.contains(&Kind::Queue) {
-        receivers(api)?
-    } else {
-        Vec::new()
-    };
+    // Neither needs the other's answer
+    let (production, queues) = std::thread::scope(|s| {
+        let queues = kinds
+            .contains(&Kind::Queue)
+            .then(|| s.spawn(|| receivers(api)));
+        let production = connections_of(api, name, &versions, &kinds);
+        let queues = queues.map(|q| q.join().expect("a request does not panic"));
+        (production, queues.unwrap_or_else(|| Ok(Vec::new())))
+    });
+    let (production, queues) = (production?, queues?);
     let mut found = Vec::new();
     for c in &previews {
         let about = format!(

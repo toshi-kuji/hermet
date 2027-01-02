@@ -329,30 +329,33 @@ fn plan(
             production_secrets: Some(Vec::new()),
         });
     };
-    let preview = previews(api, worker_name)
-        .map_err(stop("the Worker's Previews"))?
-        .into_iter()
-        .find(|preview| preview.name == preview_name);
-    let before = match &preview {
-        Some(Preview {
-            id,
-            deployed: Deployed::At(_),
-            ..
-        }) => {
-            // Without them, whether the Preview has its session key and what to remove is not known
-            last_bindings(api, &latest_path(worker_name, id))
-                .map_err(stop("the Preview's last deployment"))?
-        }
-        // Taken for a first deployment, it would get a new session key and lose its secrets
-        Some(Preview {
-            deployed: Deployed::Unknown,
-            ..
-        }) => {
-            return Err(stop("the Preview")(unexpected("whether it was deployed")));
-        }
-        _ => worker.base.clone(),
+    let preview_and_bindings = || {
+        let preview = previews(api, worker_name)
+            .map_err(stop("the Worker's Previews"))?
+            .into_iter()
+            .find(|preview| preview.name == preview_name);
+        let before = match &preview {
+            Some(Preview {
+                id,
+                deployed: Deployed::At(_),
+                ..
+            }) => {
+                // Without them, whether the Preview has its session key and what to remove is not known
+                last_bindings(api, &latest_path(worker_name, id))
+                    .map_err(stop("the Preview's last deployment"))?
+            }
+            // Taken for a first deployment, it would get a new session key and lose its secrets
+            Some(Preview {
+                deployed: Deployed::Unknown,
+                ..
+            }) => {
+                return Err(stop("the Preview")(unexpected("whether it was deployed")));
+            }
+            _ => worker.base.clone(),
+        };
+        Ok((preview, before))
     };
-    let production_secrets = if worker.deployed {
+    let production_secrets = || {
         api.call(
             "GET",
             &format!("/workers/scripts/{worker_name}/secrets"),
@@ -362,9 +365,15 @@ fn plan(
         .ok()
         .filter(Reply::ok)
         .and_then(|r| r.result().and_then(deploy::secret_names))
-    } else {
-        Some(Vec::new())
     };
+    // Neither needs the other's answer. Production that was never deployed has no secrets
+    let (found, production_secrets) = std::thread::scope(|s| {
+        let secrets = worker.deployed.then(|| s.spawn(production_secrets));
+        let found = preview_and_bindings();
+        let secrets = secrets.map(|s| s.join().expect("a request does not panic"));
+        (found, secrets.unwrap_or_else(|| Some(Vec::new())))
+    });
+    let (preview, before) = found?;
     Ok(Plan {
         worker: Some(worker),
         preview,
@@ -1094,7 +1103,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::deploy::tests::MockServer;
+    use crate::{deploy::tests::MockServer, overlap::Overlap};
 
     /// A configuration of the mode default: what follows the compatibility date in Wrangler's settings.
     fn config(settings: &str) -> Resolved {
@@ -1207,7 +1216,11 @@ mod tests {
         ] {
             let (result, asked) = planned(&site, &site, answers);
             assert!(result.is_ok());
-            // A site without storage: nothing about storage is asked
+            // A site without storage: nothing about storage is asked. The last two are asked at the same time, in any order
+            let (mut asked, mut addresses) = (asked, addresses.to_vec());
+            let at_once = addresses.len() - 2;
+            asked[at_once..].sort();
+            addresses[at_once..].sort();
             assert_eq!(asked, addresses);
         }
         // What is not known is not "no address"
@@ -1420,6 +1433,46 @@ mod tests {
             let (_, why, _) = planned(&config(queue), &site, answers).0.err().unwrap();
             assert!(why.contains("is not known"), "{why}");
         }
+    }
+
+    /// What does not depend on each other's answer is asked at the same time: production's connections and the account's
+    /// queues, then the Previews and production's secrets.
+    #[test]
+    fn independent_reads_overlap() {
+        let site = config("");
+        let queue = config(r#","queues":{"producers":[{"binding":"MY","queue":"jobs"}]}"#);
+        let run = |version: &'static str, queues: (u16, String)| {
+            let (compared, found) = (Arc::new(Overlap::new(2)), Arc::new(Overlap::new(2)));
+            let (first, then) = (compared.clone(), found.clone());
+            let server = MockServer::start(move |_, path| {
+                match path.trim_start_matches("/accounts/acc") {
+                    WORKER => on(true),
+                    DEPLOYMENTS => good(r#"{"deployments":[{"versions":[{"version_id":"a1"}]}]}"#),
+                    // Ends after the one of the queues
+                    V1 => first.call(|| {
+                        first.wait_done(1);
+                        good(version)
+                    }),
+                    QUEUES => first.call(|| queues.clone()),
+                    PREVIEWS => then.call(|| good("[]")),
+                    SECRETS => then.call(|| good(r#"[{"name":"KEY"}]"#)),
+                    _ => bad(7003),
+                }
+            });
+            let api = Api::for_test(server.base.clone(), "acc", "tok");
+            (plan(&api, &queue, &site, "shop", "fix/A"), compared, found)
+        };
+        let (result, compared, found) = run(r#"{"resources":{"bindings":[]}}"#, good("[]"));
+        assert_eq!(
+            result.ok().unwrap().production_secrets,
+            Some(vec!["KEY".to_string()])
+        );
+        assert!(compared.kept() && found.kept());
+        // Both fail, the queues first: what is said does not depend on which answer comes first
+        let (result, compared, _) = run(r#"{"resources":{"bindings":null}}"#, bad(10000));
+        let (_, why, _) = result.err().unwrap();
+        assert!(why.contains("the bindings of the version a1"), "{why}");
+        assert!(compared.kept());
     }
 
     /// The Preview is found by its whole name, on any page, and its last deployment says what it has.
