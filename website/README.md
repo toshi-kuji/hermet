@@ -49,8 +49,8 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `assets/` | The logo (two rasters, one per theme), illustrations and fonts |
 | `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), the web app manifest of the book (`book.webmanifest`) and its icons (`icons/`), `robots.txt` (it names the sitemap), and the sharing images (`og-en.png`, `og-ja.png`, `og-book-en.png` and `og-book-ja.png`). Keep `og.png` for existing links |
-| `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. Open either file for English or append `#ja` for Japanese with Noto Sans CJK JP installed. The illustrations are `art/desk.svg` and `static/img/hidamari.svg`. |
-| `art/book-icon.svg` | Source for the icons of the book's app (`public/icons/`): the hermit crab of `art/desk.svg`. `book-maskable-512.png` is square, with no border and a smaller crab, because Android cuts it to its own shape. |
+| `art/og.html`, `art/og-book.html` | Sources for the sharing images. Capture the viewport at 1200×630 with a device pixel ratio of 1. Open either file for English or append `#ja` for Japanese with Noto Sans CJK JP installed. The illustrations are `assets/img/desk.svg` and `assets/img/hidamari.svg`. |
+| `art/book-icon.svg` | Source for the icons of the book's app (`public/icons/`): the hermit crab of `assets/img/desk.svg`. `book-maskable-512.png` is square, with no border and a smaller crab, because Android cuts it to its own shape. |
 
 The Client Islands:
 
@@ -73,6 +73,10 @@ What the demos show is real: the terminal's lines are output of the `hermet` CLI
 of 03 come from a site made with `hermet new`, with the mistake made and then fixed in it. Lines are shortened, and a
 shortened place is marked "…". The island demo is a reproduction (the landing page has no Server Island: it is generated at
 build time); the shop sample streams real ones.
+
+The landing page uses the desk from the sharing image and the bookstore from the book cover. The desk and its
+animated screen share one dark theme filter. Keep the captions outside that filter so they use the site's text
+colors in either theme. With reduced motion, all three islands appear on the screen immediately.
 
 ## The Beginner’s Book
 

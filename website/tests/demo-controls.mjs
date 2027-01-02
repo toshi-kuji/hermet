@@ -1,5 +1,6 @@
 // Accessibility regression checks for the home page demo controls and timeline in Chromium against hermet dev.
 // Covers both prefers-reduced-motion: reduce and normal motion on /:
+//  - the hero fills three slots in the desk monitor in order, or shows all three immediately under reduced motion
 //  - under reduced motion, all three demo play buttons start idle with distinct "Play <demo>" labels
 //  - the Server Islands response timeline exposes role="group" and its accessible name
 //  - the Server Islands demo mounts an empty polite status region ([data-status])
@@ -21,6 +22,37 @@ let failed = 0;
 const check = (name, ok, detail) => {
   console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`);
   if (!ok) failed++;
+};
+
+// Seek the CSS animations rather than racing a 3-second loop on a busy runner.
+const checkMonitor = async (page, reduced) => {
+  const { loaded, aligned, frames, animated } = await page.locator(".hm-island-illustration").evaluate((desk, reduced) => {
+    const parts = [...desk.querySelectorAll(".hm-island-illustration__island")];
+    const animations = desk.getAnimations({ subtree: true });
+    const frames = (reduced ? [0] : [0, 500, 800, 1100]).map((time) => {
+      for (const animation of animations) {
+        animation.pause();
+        animation.currentTime = time;
+      }
+      return parts.map((part) => getComputedStyle(part).opacity).join("");
+    });
+    for (const animation of animations) animation.play();
+    const img = desk.querySelector("img");
+    const art = img.getBoundingClientRect();
+    const screen = desk.querySelector("svg").getBoundingClientRect();
+    // The glass in the 560 × 460 desk drawing, allowing for subpixel layout.
+    const aligned = Math.abs(screen.left - art.left - art.width * 121 / 560) < 1 &&
+      Math.abs(screen.top - art.top - art.height * 94 / 460) < 1 &&
+      Math.abs(screen.width - art.width * 319 / 560) < 1 &&
+      Math.abs(screen.height - art.height * 200 / 460) < 1;
+    return { loaded: img.naturalWidth > 0, aligned, frames, animated: animations.length };
+  }, reduced);
+  check("hero: the animation fits the desk monitor", loaded && aligned);
+  if (reduced) {
+    check("reduced-motion: all islands are present and still", animated === 0 && frames.join() === "111", frames);
+  } else {
+    check("normal motion: islands arrive in order", animated === 3 && frames.join() === "000,100,110,111", frames);
+  }
 };
 
 const EXPECTED_DEMOS = [
@@ -74,6 +106,7 @@ const readBars = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("reduced-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await checkMonitor(page, true);
         await page.locator("#cache x-stage").scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-stage"));
         await page.evaluate(() => customElements.whenDefined("x-island-demo"));
@@ -352,6 +385,7 @@ const readBars = (page) =>
       try {
         const res = await page.goto(`${base}/`, { waitUntil: "networkidle" });
         check("normal-motion /: answers 200", res !== null && res.status() === 200, res && res.status());
+        await checkMonitor(page, false);
         const islandStage = page.locator("#cache x-stage");
         await islandStage.scrollIntoViewIfNeeded();
         await page.evaluate(() => customElements.whenDefined("x-stage"));

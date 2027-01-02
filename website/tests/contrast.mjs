@@ -2,7 +2,7 @@
 // Verifies WCAG 2.2 SC 1.4.11 (>= 3:1 non-text) and SC 1.4.3 (>= 4.5:1 text) across:
 //  - dark mode (prefers-color-scheme: dark)
 //  - system light mode (prefers-color-scheme: light)
-//  - toggled light mode (prefers-color-scheme: dark + header theme toggle -> data-theme="light")
+//  - both manual overrides, including after reload and navigation
 // Exits with status 1 if a check fails.
 //
 // Usage, in website/ after hermet build:
@@ -57,6 +57,8 @@ const contrastRatio = (c1, c2) => {
 
 const TOKEN_NAMES = [
   "--accent",
+  "--illustration-accent",
+  "--drawing",
   "--accent-ink",
   "--on-accent",
   "--island-live",
@@ -81,12 +83,12 @@ const readTokens = (page) =>
   }, TOKEN_NAMES);
 
 const activateTheme = async (page, mode) => {
-  if (mode.toggleToLight) {
+  if (mode.toggleTo) {
     await page.waitForFunction(() => Boolean(document.querySelector("x-theme-toggle[data-ready]")));
     await page.click("x-theme-toggle button");
-    await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, mode.toggleTo);
     await page.reload();
-    await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, mode.toggleTo);
   }
 };
 
@@ -96,9 +98,10 @@ const activateTheme = async (page, mode) => {
   const tokensByMode = {};
 
   const modes = [
-    { name: "dark", colorScheme: "dark", isLight: false, toggleToLight: false },
-    { name: "system-light", colorScheme: "light", isLight: true, toggleToLight: false },
-    { name: "toggled-light", colorScheme: "dark", isLight: true, toggleToLight: true },
+    { name: "system-dark", colorScheme: "dark", isLight: false },
+    { name: "system-light", colorScheme: "light", isLight: true },
+    { name: "toggled-light", colorScheme: "dark", isLight: true, toggleTo: "light" },
+    { name: "toggled-dark", colorScheme: "light", isLight: false, toggleTo: "dark" },
   ];
 
   try {
@@ -133,12 +136,16 @@ const activateTheme = async (page, mode) => {
           if (scanPane) scanPane.setAttribute("data-scan", "");
           const onAccent = document.querySelector(".hm-on-accent");
           const primaryBtn = document.querySelector(".hm-button:not(.hm-button--secondary):not(.hm-on-accent .hm-button)");
+          const desk = document.querySelector(".hm-island-illustration--bookstore");
+          const captions = document.querySelectorAll("x-headline strong + p, x-headline strong");
           const skipLink = document.querySelector("a.hm-skip-link:focus");
 
           const scanBg = scanPane ? getComputedStyle(scanPane, "::after").backgroundColor : null;
           if (scanPane) scanPane.removeAttribute("data-scan");
 
           return {
+            drawingFilter: getComputedStyle(desk).filter,
+            captionColors: Array.from(captions, (el) => getComputedStyle(el).color),
             arrivalBarBg: arrivalBar ? getComputedStyle(arrivalBar).backgroundColor : null,
             arrivalTrackBg: arrivalTrack ? getComputedStyle(arrivalTrack).backgroundColor : null,
             termCursorBg: termIdle ? getComputedStyle(termIdle, "::after").backgroundColor : null,
@@ -155,6 +162,18 @@ const activateTheme = async (page, mode) => {
         const raisedRgb = parseRgb(tokens["--raised"]);
         const canvasRgb = parseRgb(tokens["--canvas"]);
         const windowBodyRgb = parseRgb(tokens["--window-body"]);
+
+        check(
+          `${mode.name} /: the bookstore drawing follows the active theme`,
+          mode.isLight ? homeColors.drawingFilter === "none" : homeColors.drawingFilter.includes("invert("),
+          homeColors.drawingFilter,
+        );
+        const ratios = homeColors.captionColors.map((color) => contrastRatio(parseRgb(color), canvasRgb));
+        check(
+          `${mode.name} /: both bookstore captions have at least 4.5:1 text contrast`,
+          ratios.length === 4 && ratios.every((ratio) => ratio >= 4.5),
+          ratios,
+        );
 
         const arrivalVsRaised = contrastRatio(parseRgb(homeColors.arrivalBarBg), parseRgb(homeColors.arrivalTrackBg) || raisedRgb);
         const arrivalVsCanvas = contrastRatio(parseRgb(homeColors.arrivalBarBg), canvasRgb);
@@ -203,9 +222,9 @@ const activateTheme = async (page, mode) => {
 
         const guideRes = await guide.goto(`${base}/guide/pages`);
         check(`${mode.name} /guide/pages: answers 200`, guideRes !== null && guideRes.status() === 200, guideRes && guideRes.status());
-        // localStorage persists data-theme="light" across navigations within the same context when toggled
-        if (mode.toggleToLight) {
-          await guide.waitForFunction(() => document.documentElement.dataset.theme === "light");
+        // A manual choice persists across navigations within the same context.
+        if (mode.toggleTo) {
+          await guide.waitForFunction((theme) => document.documentElement.dataset.theme === theme, mode.toggleTo);
         }
 
         const guideTokens = await readTokens(guide);
@@ -271,12 +290,12 @@ const activateTheme = async (page, mode) => {
       }
     }
 
-    // Verify system-light and toggled-light resolve identical tokens
-    const lightParity = JSON.stringify(tokensByMode["system-light"]) === JSON.stringify(tokensByMode["toggled-light"]);
-    check("system-light and toggled-light resolve identical tokens", lightParity, {
-      systemLight: tokensByMode["system-light"],
-      toggledLight: tokensByMode["toggled-light"],
-    });
+    for (const theme of ["light", "dark"]) {
+      const system = tokensByMode[`system-${theme}`];
+      const toggled = tokensByMode[`toggled-${theme}`];
+      check(`system-${theme} and toggled-${theme} resolve identical tokens`,
+        JSON.stringify(system) === JSON.stringify(toggled), { system, toggled });
+    }
   } finally {
     await browser.close();
   }
