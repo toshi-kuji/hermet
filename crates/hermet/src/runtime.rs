@@ -3013,7 +3013,37 @@ struct FormRoute {
     access: Option<AccessGuard>,
     only_for: Option<Vec<Member>>,
     limits: Vec<crate::Limit>,
+    code: &'static FormCode,
 }
+
+/// What runs for a form. Reached through the form itself, so that it is in the Worker of a site with a form alone. The
+/// other routes do the same: a POST API ([`ApiHandle::Post`]), a GET API ([`ApiHandle::Get`]), a text or a file at
+/// [`shared`] or [`bundled`] ([`CachedCode`]), and an API for a logged-in user ([`LoggedInApi`]).
+///
+/// The pointers are in a `static`, not a `const`: a `const` read by a generic function (`post_at`, `get_at`) puts a second
+/// copy of the code into the site's crate (9 KB of Wasm for [`answer_write`]).
+struct FormCode {
+    /// [`answer_write`], with the checks before the handler
+    answer: AnswerWrite,
+    /// [`invalid_response`]
+    invalid: AnswerInvalid,
+}
+
+static FORM_CODE: FormCode = FormCode {
+    answer: ANSWER_WRITE,
+    invalid: |app, env, url, path, page, visitor, referer, self_origin| {
+        Box::pin(invalid_response(
+            app,
+            env,
+            url,
+            path,
+            page,
+            visitor,
+            referer,
+            self_origin,
+        ))
+    },
+};
 
 /// The language types of the forms a site takes (`App::form`): a form whose handler reads no language ([`NoLocale`]),
 /// and, on a site with languages, one whose handler takes `context::Form<Site>`.
@@ -3325,6 +3355,7 @@ fn add(site: App<Lang>) -> App<Lang> {
                 access: route.guard().0,
                 only_for: None,
                 limits: Vec::new(),
+                code: &FORM_CODE,
             },
             _locale: std::marker::PhantomData,
         }
@@ -4422,9 +4453,24 @@ type ReadFn =
     Box<dyn Fn(GetDeps, Option<Session>, Query) -> Boxed<std::result::Result<Response, Reject>>>;
 
 enum ApiHandle {
-    Post(WriteFn, Caller),
-    Get(ReadFn),
+    Post(WriteFn, Caller, AnswerWrite),
+    Get(ReadFn, AnswerRead),
 }
+
+/// [`read`], as a GET API holds it.
+type AnswerRead = for<'a> fn(
+    &'a App,
+    Request,
+    Env,
+    &'a worker::Url,
+    &'a str,
+    &'a ReadFn,
+    &'a [crate::Limit],
+) -> futures_util::future::LocalBoxFuture<'a, Result<Response>>;
+
+static ANSWER_READ: AnswerRead = |app, req, env, url, path, handle, limits| {
+    Box::pin(read(app, req, env, url, path, handle, limits))
+};
 
 /// Who may call a POST API: what its path says.
 enum Caller {
@@ -4482,7 +4528,7 @@ where
         });
         Api {
             pattern: fixed_write_path(self.as_ref()),
-            handle: ApiHandle::Post(handle, Caller::Anyone),
+            handle: ApiHandle::Post(handle, Caller::Anyone, ANSWER_WRITE),
             limits: Vec::new(),
         }
     }
@@ -4505,7 +4551,7 @@ where
         });
         Api {
             pattern: fixed_write_path(self.path),
-            handle: ApiHandle::Post(handle, Caller::LoggedIn(self.only_for)),
+            handle: ApiHandle::Post(handle, Caller::LoggedIn(self.only_for), ANSWER_WRITE),
             limits: Vec::new(),
         }
     }
@@ -4528,7 +4574,11 @@ where
         });
         Api {
             pattern: fixed_write_path(self.path.as_ref()),
-            handle: ApiHandle::Post(handle, Caller::Access(AccessGuard::new(self.app))),
+            handle: ApiHandle::Post(
+                handle,
+                Caller::Access(AccessGuard::new(self.app)),
+                ANSWER_WRITE,
+            ),
             limits: Vec::new(),
         }
     }
@@ -4656,7 +4706,7 @@ impl Api {
     }
 
     fn is_get(&self) -> bool {
-        matches!(self.handle, ApiHandle::Get(_))
+        matches!(self.handle, ApiHandle::Get(..))
     }
 }
 
@@ -6589,7 +6639,7 @@ where
         });
         Api {
             pattern: fixed_write_path(self.as_ref()),
-            handle: ApiHandle::Get(handle),
+            handle: ApiHandle::Get(handle, ANSWER_READ),
             limits: Vec::new(),
         }
     }
@@ -6637,9 +6687,45 @@ where
 
 #[doc(hidden)]
 pub enum CachedLoad {
-    Text(TextFn),
-    File(PublicFileFn),
+    Text(TextFn, &'static CachedCode<TextFn>),
+    File(PublicFileFn, &'static CachedCode<PublicFileFn>),
 }
+
+/// What runs for a [`CachedApi`], for a text and for a file each ([`FormCode`] says why).
+#[doc(hidden)]
+pub struct CachedCode<Load> {
+    /// The Gate's answer
+    answer: for<'a> fn(
+        &'a App,
+        &'a Request,
+        &'a Env,
+        &'a Context,
+        &'a str,
+    ) -> futures_util::future::LocalBoxFuture<'a, Result<Response>>,
+    /// The Shared Renderer's answer
+    render: for<'a> fn(
+        &'a App,
+        &'a Env,
+        &'a str,
+        &'a CachedApi,
+        &'a Load,
+        RouteParams,
+    ) -> futures_util::future::LocalBoxFuture<'a, Result<Response>>,
+}
+
+static TEXT_CODE: CachedCode<TextFn> = CachedCode {
+    answer: |app, req, env, ctx, path| Box::pin(download(app, req, env, ctx, path)),
+    render: |app, env, path, api, load, params| {
+        Box::pin(render_text(app, env, path, api, load, params))
+    },
+};
+
+static PUBLIC_FILE_CODE: CachedCode<PublicFileFn> = CachedCode {
+    answer: |app, req, env, ctx, path| Box::pin(public_file(app, req, env, ctx, path)),
+    render: |app, env, path, api, load, params| {
+        Box::pin(render_public_file(app, env, path, api, load, params))
+    },
+};
 
 /// What the handler of a GET API at [`shared`] or [`bundled`] returns: [`Text`], or at [`shared`] a [`File`], or `Option`
 /// of it (`None` is a 404).
@@ -6668,7 +6754,10 @@ impl<D> CachedReply<D> for Option<Text> {
     >(
         f: F,
     ) -> CachedLoad {
-        CachedLoad::Text(Box::new(move |shared, params| Box::pin(f(shared, params))))
+        CachedLoad::Text(
+            Box::new(move |shared, params| Box::pin(f(shared, params))),
+            &TEXT_CODE,
+        )
     }
 }
 impl<D> CachedReply<D> for Text {
@@ -6678,10 +6767,13 @@ impl<D> CachedReply<D> for Text {
     >(
         f: F,
     ) -> CachedLoad {
-        CachedLoad::Text(Box::new(move |shared, params| {
-            let fut = f(shared, params);
-            Box::pin(async move { fut.await.map(Some) })
-        }))
+        CachedLoad::Text(
+            Box::new(move |shared, params| {
+                let fut = f(shared, params);
+                Box::pin(async move { fut.await.map(Some) })
+            }),
+            &TEXT_CODE,
+        )
     }
 }
 impl CachedReply<Live> for Option<File> {
@@ -6691,7 +6783,10 @@ impl CachedReply<Live> for Option<File> {
     >(
         f: F,
     ) -> CachedLoad {
-        CachedLoad::File(Box::new(move |shared, params| Box::pin(f(shared, params))))
+        CachedLoad::File(
+            Box::new(move |shared, params| Box::pin(f(shared, params))),
+            &PUBLIC_FILE_CODE,
+        )
     }
 }
 impl CachedReply<Live> for File {
@@ -6701,10 +6796,13 @@ impl CachedReply<Live> for File {
     >(
         f: F,
     ) -> CachedLoad {
-        CachedLoad::File(Box::new(move |shared, params| {
-            let fut = f(shared, params);
-            Box::pin(async move { fut.await.map(Some) })
-        }))
+        CachedLoad::File(
+            Box::new(move |shared, params| {
+                let fut = f(shared, params);
+                Box::pin(async move { fut.await.map(Some) })
+            }),
+            &PUBLIC_FILE_CODE,
+        )
     }
 }
 
@@ -6914,6 +7012,7 @@ where
             only_for: None,
             access: Some(AccessGuard::new(self.app)),
             limits: Vec::new(),
+            answer: ANSWER_LOGGED_IN,
         })
     }
 }
@@ -6941,6 +7040,7 @@ where
             only_for: self.only_for,
             access: None,
             limits: Vec::new(),
+            answer: ANSWER_LOGGED_IN,
         }
     }
 }
@@ -7132,7 +7232,24 @@ pub struct LoggedInApi {
     /// Of an [`AccessApi`], which is looked at in place of the session
     access: Option<AccessGuard>,
     limits: Vec<crate::Limit>,
+    /// [`logged_in_api`]
+    answer: AnswerLoggedIn,
 }
+
+type AnswerLoggedIn = for<'a> fn(
+    &'a App,
+    &'a Request,
+    Env,
+    &'a worker::Url,
+    &'a str,
+    &'a LoggedInApi,
+    RouteParams,
+    &'a Context,
+) -> futures_util::future::LocalBoxFuture<'a, Result<Response>>;
+
+static ANSWER_LOGGED_IN: AnswerLoggedIn = |app, req, env, url, path, api, params, ctx| {
+    Box::pin(logged_in_api(app, req, env, url, path, api, params, ctx))
+};
 
 impl LoggedInApi {
     /// As [`Api::only_for`]: says where the member types go.
@@ -9663,7 +9780,7 @@ impl<L: SiteLocale> App<L> {
         } else {
             self.check_post("API", &api.pattern, PostIndex::Api(index));
         }
-        if let ApiHandle::Post(_, Caller::Access(guard)) = &api.handle {
+        if let ApiHandle::Post(_, Caller::Access(guard), _) = &api.handle {
             self.guarded(Some(guard));
         }
         self.core.apis.push(api);
@@ -10993,8 +11110,8 @@ async fn run_app(
     // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
     if let Some((index, _)) = app.core.get_api_trie.lookup(&path) {
         let api = &app.core.apis[index];
-        if let ApiHandle::Get(handle) = &api.handle {
-            return read(app, req, env, &url, &path, handle, api.limits.as_slice()).await;
+        if let ApiHandle::Get(handle, answer) = &api.handle {
+            return answer(app, req, env, &url, &path, handle, api.limits.as_slice()).await;
         }
     }
     // Redirect paths of the same page to one form (plan 7.2). A trailing / and the %xx spelling are distinct in the cache key, so
@@ -11017,24 +11134,24 @@ async fn run_app(
         // Public text
         ResolvedGet::Matched(
             GetRoute::Cached(CachedApi {
-                load: CachedLoad::Text(_),
+                load: CachedLoad::Text(_, code),
                 ..
             }),
             _,
             _,
-        ) => return download(app, &req, &env, &ctx, &path).await,
+        ) => return (code.answer)(app, &req, &env, &ctx, &path).await,
         // Files that are the same for everyone (cached through the Shared Renderer; the cache handles Range)
         ResolvedGet::Matched(
             GetRoute::Cached(CachedApi {
-                load: CachedLoad::File(_),
+                load: CachedLoad::File(_, code),
                 ..
             }),
             _,
             _,
-        ) => return public_file(app, &req, &env, &ctx, &path).await,
+        ) => return (code.answer)(app, &req, &env, &ctx, &path).await,
         // Per user (answered by the Gate alone; the Shared Renderer is not called)
         ResolvedGet::Matched(GetRoute::LoggedIn(api), params, _) => {
-            return logged_in_api(app, &req, env, &url, &path, api, params, &ctx).await
+            return (api.answer)(app, &req, env, &url, &path, api, params, &ctx).await
         }
         ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
         #[cfg(feature = "locales")]
@@ -11426,22 +11543,19 @@ async fn run_app(
         .with_headers(headers))
 }
 
-/// Forms and APIs (plan chapter 12). State-changing requests go only through here.
-/// The Origin is always checked before the handler is called. Site code cannot turn this off.
+/// Forms and APIs (plan chapter 12). State-changing requests go only through here: this finds the route, and each form and
+/// POST API goes on to [`answer_write`], which has the checks. That code is reached through the route ([`FormCode`]): the
+/// Worker of a site without one has nothing of it.
 async fn write(
     app: &App,
-    mut req: Request,
+    req: Request,
     env: Env,
     shared_renderer: Fetcher,
     url: &worker::Url,
     path: &str,
     ctx: &Context,
 ) -> Result<Response> {
-    enum Kind<'a> {
-        Form(&'a FormRoute),
-        Api(&'a WriteFn, &'a Caller, &'a [crate::Limit]),
-    }
-    let route = match app
+    let (answer, route) = match app
         .core
         .post_trie
         .lookup(path)
@@ -11469,13 +11583,16 @@ async fn write(
             })
             .await;
         }
-        Some(PostIndex::Form(i)) => Kind::Form(&app.core.forms[i]),
+        Some(PostIndex::Form(i)) => {
+            let form = &app.core.forms[i];
+            (form.code.answer, WriteRoute::Form(form))
+        }
         Some(PostIndex::Api(i)) => match &app.core.apis[i] {
             Api {
-                handle: ApiHandle::Post(h, caller),
+                handle: ApiHandle::Post(h, caller, answer),
                 limits,
                 ..
-            } => Kind::Api(h, caller, limits),
+            } => (*answer, WriteRoute::Api(h, caller, limits)),
             _ => unreachable!("post_trie only indexes POST APIs"),
         },
         None => {
@@ -11488,6 +11605,54 @@ async fn write(
             return plain(404, "Not Found");
         }
     };
+    answer(app, req, env, shared_renderer, url, path, ctx, route).await
+}
+
+/// The form or the POST API a request is for.
+enum WriteRoute<'a> {
+    Form(&'a FormRoute),
+    Api(&'a WriteFn, &'a Caller, &'a [crate::Limit]),
+}
+
+/// [`answer_write`], as a form and a POST API hold it.
+type AnswerWrite = for<'a> fn(
+    &'a App,
+    Request,
+    Env,
+    Fetcher,
+    &'a worker::Url,
+    &'a str,
+    &'a Context,
+    WriteRoute<'a>,
+) -> futures_util::future::LocalBoxFuture<'a, Result<Response>>;
+
+static ANSWER_WRITE: AnswerWrite = |app, req, env, shared_renderer, url, path, ctx, route| {
+    Box::pin(answer_write(
+        app,
+        req,
+        env,
+        shared_renderer,
+        url,
+        path,
+        ctx,
+        route,
+    ))
+};
+
+/// The answer of a form or a POST API. The Origin is always checked before the handler is called. Site code cannot turn
+/// this off: this function alone calls the handlers of both.
+#[allow(clippy::too_many_arguments)]
+async fn answer_write(
+    app: &App,
+    mut req: Request,
+    env: Env,
+    shared_renderer: Fetcher,
+    url: &worker::Url,
+    path: &str,
+    ctx: &Context,
+    route: WriteRoute<'_>,
+) -> Result<Response> {
+    use WriteRoute as Kind;
     if req.method() != Method::Post {
         let res = plain(405, "Method Not Allowed")?;
         res.headers().set("allow", app.allow_for(path))?;
@@ -11578,7 +11743,11 @@ async fn write(
         Text(&'a WriteFn),
         Upload(&'a UploadFn),
     }
-    let is_form = matches!(route, Kind::Form(_));
+    let form = match &route {
+        Kind::Form(form) => Some(*form),
+        Kind::Api(..) => None,
+    };
+    let is_form = form.is_some();
     let (want, reads) = match route {
         Kind::Form(FormRoute {
             handle: FormHandle::Fields(h),
@@ -11650,7 +11819,11 @@ async fn write(
             .and_then(crate::parse_session_cookie)
             .map(|cookie| cookie.key);
     }
-    let for_islands = (session.clone(), cookie_header.clone(), access.clone());
+    let visitor = Visitor {
+        session: session.clone(),
+        cookie_header: cookie_header.clone(),
+        access: access.clone(),
+    };
     let make = || {
         let deps = Deps {
             bindings: app.bindings(&env),
@@ -11675,7 +11848,11 @@ async fn write(
     match answer {
         Ok(response) if is_form => form_redirect_guard(app, path, response),
         Ok(response) => Ok(response),
-        Err(Reject::Invalid(page)) if is_form => {
+        Err(Reject::Invalid(page)) => {
+            // An API has no page to show
+            let Some(form) = form else {
+                return reject_response(path, Reject::Invalid(page));
+            };
             // The page shown again has a form that sends no language, or a part of it does: a 500 rather than a page
             // whose form is refused. A redirect or an API's answer is left as it is (the handler may have written
             // something already), with the reason in the log as it was written
@@ -11687,15 +11864,13 @@ async fn write(
                 );
                 return plain(500, "Internal Server Error");
             }
-            invalid_response(
+            (form.code.invalid)(
                 app,
                 &env,
                 url,
                 path,
                 page,
-                for_islands.0,
-                for_islands.1,
-                for_islands.2,
+                visitor,
                 referer.as_deref(),
                 &self_origin,
             )
@@ -11704,6 +11879,25 @@ async fn write(
         Err(reject) => reject_response(path, reject),
     }
 }
+
+/// Who sent a form, as the Islands of the page shown again get it.
+struct Visitor {
+    session: Option<Session>,
+    cookie_header: Option<String>,
+    access: Option<std::rc::Rc<crate::AccessIdentity>>,
+}
+
+/// [`invalid_response`], as a form holds it.
+type AnswerInvalid = for<'a> fn(
+    &'a App,
+    &'a Env,
+    &'a worker::Url,
+    &'a str,
+    InvalidPage,
+    Visitor,
+    Option<&'a str>,
+    &'a str,
+) -> futures_util::future::LocalBoxFuture<'a, Result<Response>>;
 
 /// The answer to a form whose input was not accepted (`Reject::Invalid`): the page the handler rendered, with status 422.
 /// Nothing was saved, so there is nothing a reload could send twice, and the response is `private, no-store`: it is this
@@ -11722,12 +11916,15 @@ async fn invalid_response(
     url: &worker::Url,
     path: &str,
     page: InvalidPage,
-    session: Option<Session>,
-    cookie_header: Option<String>,
-    access: Option<std::rc::Rc<crate::AccessIdentity>>,
+    visitor: Visitor,
     referer: Option<&str>,
     self_origin: &str,
 ) -> Result<Response> {
+    let Visitor {
+        session,
+        cookie_header,
+        access,
+    } = visitor;
     if let Some(twice) = registered_twice(&page.islands) {
         console_error!("POST {path}: the Server Island \"{twice}\" is registered twice on the page shown for input that was not accepted");
         return plain(500, "Internal Server Error");
@@ -13517,8 +13714,8 @@ async fn render_shared(
         // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
         ResolvedGet::Matched(
             GetRoute::Cached(
-                file @ CachedApi {
-                    load: CachedLoad::File(load),
+                api @ CachedApi {
+                    load: CachedLoad::File(load, code),
                     ..
                 },
             ),
@@ -13528,77 +13725,13 @@ async fn render_shared(
             if !keyed(None, None) {
                 return not_keyed();
             }
-            let tags = cache_tag_header(&path, &(file.tags)(&params));
-            const PLAIN: &str = "text/plain; charset=utf-8";
-            let not_found = || {
-                shared_renderer_typed_response(
-                    404,
-                    &format!("public, max-age={}", file.not_found_ttl),
-                    PLAIN,
-                    "Not Found".into(),
-                    &tags,
-                )
-            };
-            let found = match load(app.shared(&env), params).await {
-                Ok(Some(found)) => found,
-                Ok(None) => return not_found(),
-                Err(e) => {
-                    console_error!("public file {path}: {e}");
-                    return shared_renderer_typed_response(
-                        500,
-                        "no-store",
-                        PLAIN,
-                        "Internal Server Error".into(),
-                        "",
-                    );
-                }
-            };
-            let headers = Headers::new();
-            headers.set("content-type", found.kind.content_type())?;
-            headers.set("cache-control", &file.cache.cache_control())?;
-            // The creation time. It stays when served from the cache, so the Gate can compute the cache's remaining time
-            headers.set(SHARED_RENDERER_MADE_AT, &now_ms().to_string())?;
-            headers.set(
-                "content-disposition",
-                &crate::content_disposition(found.inline, found.filename.as_deref()),
-            )?;
-            if !tags.is_empty() {
-                headers.set("cache-tag", &tags)?;
-            }
-            return match found.source {
-                FileSource::Bytes(body) => {
-                    headers.set("content-length", &body.len().to_string())?;
-                    Ok(Response::from_bytes(body)?.with_headers(headers))
-                }
-                FileSource::R2 { bucket, key } => {
-                    // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
-                    if !crate::shared_r2_allows(&app.core.shared_r2, &bucket, &key) {
-                        console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
-                        return shared_renderer_typed_response(
-                            500,
-                            "no-store",
-                            PLAIN,
-                            "Internal Server Error".into(),
-                            "",
-                        );
-                    }
-                    let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else {
-                        return not_found();
-                    };
-                    let size = object.size();
-                    let Some(body) = object.body() else {
-                        return not_found();
-                    };
-                    headers.set("content-length", &size.to_string())?;
-                    Ok(fixed_length(body.stream()?, size)?.with_headers(headers))
-                }
-            };
+            return (code.render)(app, &env, &path, api, load, params).await;
         }
         // Public text. Chosen together with pages by the same function as the Gate (find_get)
         ResolvedGet::Matched(
             GetRoute::Cached(
-                download @ CachedApi {
-                    load: CachedLoad::Text(load),
+                api @ CachedApi {
+                    load: CachedLoad::Text(load, code),
                     ..
                 },
             ),
@@ -13608,34 +13741,7 @@ async fn render_shared(
             if !keyed(None, None) {
                 return not_keyed();
             }
-            let tags = cache_tag_header(&path, &(download.tags)(&params));
-            const PLAIN: &str = "text/plain; charset=utf-8";
-            return match load(app.shared(&env), params).await {
-                Ok(Some(text)) => shared_renderer_typed_response(
-                    200,
-                    &download.cache.cache_control(),
-                    text.kind().content_type(),
-                    text.body,
-                    &tags,
-                ),
-                Ok(None) => shared_renderer_typed_response(
-                    404,
-                    &format!("public, max-age={}", download.not_found_ttl),
-                    PLAIN,
-                    "Not Found".into(),
-                    &tags,
-                ),
-                Err(e) => {
-                    console_error!("download {path}: {e}");
-                    shared_renderer_typed_response(
-                        500,
-                        "no-store",
-                        PLAIN,
-                        "Internal Server Error".into(),
-                        "",
-                    )
-                }
-            };
+            return (code.render)(app, &env, &path, api, load, params).await;
         }
         ResolvedGet::Matched(GetRoute::Page(page), params, locale) => (page, params, locale),
         // Per-user files are served by the Gate alone and never rendered here. The Gate asks only for what its own version
@@ -13805,6 +13911,121 @@ async fn render_shared(
                 500,
                 "no-store",
                 shared_renderer_message("Something went wrong"),
+                "",
+            )
+        }
+    }
+}
+
+/// The Shared Renderer's answer for a file that is the same for everyone.
+async fn render_public_file(
+    app: &App,
+    env: &Env,
+    path: &str,
+    api: &CachedApi,
+    load: &PublicFileFn,
+    params: RouteParams,
+) -> Result<Response> {
+    let tags = cache_tag_header(path, &(api.tags)(&params));
+    const PLAIN: &str = "text/plain; charset=utf-8";
+    let not_found = || {
+        shared_renderer_typed_response(
+            404,
+            &format!("public, max-age={}", api.not_found_ttl),
+            PLAIN,
+            "Not Found".into(),
+            &tags,
+        )
+    };
+    let found = match load(app.shared(env), params).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => {
+            console_error!("public file {path}: {e}");
+            return shared_renderer_typed_response(
+                500,
+                "no-store",
+                PLAIN,
+                "Internal Server Error".into(),
+                "",
+            );
+        }
+    };
+    let headers = Headers::new();
+    headers.set("content-type", found.kind.content_type())?;
+    headers.set("cache-control", &api.cache.cache_control())?;
+    // The creation time. It stays when served from the cache, so the Gate can compute the cache's remaining time
+    headers.set(SHARED_RENDERER_MADE_AT, &now_ms().to_string())?;
+    headers.set(
+        "content-disposition",
+        &crate::content_disposition(found.inline, found.filename.as_deref()),
+    )?;
+    if !tags.is_empty() {
+        headers.set("cache-tag", &tags)?;
+    }
+    match found.source {
+        FileSource::Bytes(body) => {
+            headers.set("content-length", &body.len().to_string())?;
+            Ok(Response::from_bytes(body)?.with_headers(headers))
+        }
+        FileSource::R2 { bucket, key } => {
+            // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
+            if !crate::shared_r2_allows(&app.core.shared_r2, &bucket, &key) {
+                console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
+                return shared_renderer_typed_response(
+                    500,
+                    "no-store",
+                    PLAIN,
+                    "Internal Server Error".into(),
+                    "",
+                );
+            }
+            let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else {
+                return not_found();
+            };
+            let size = object.size();
+            let Some(body) = object.body() else {
+                return not_found();
+            };
+            headers.set("content-length", &size.to_string())?;
+            Ok(fixed_length(body.stream()?, size)?.with_headers(headers))
+        }
+    }
+}
+
+/// The Shared Renderer's answer for public text.
+async fn render_text(
+    app: &App,
+    env: &Env,
+    path: &str,
+    api: &CachedApi,
+    load: &TextFn,
+    params: RouteParams,
+) -> Result<Response> {
+    let tags = cache_tag_header(path, &(api.tags)(&params));
+    const PLAIN: &str = "text/plain; charset=utf-8";
+    match load(app.shared(env), params).await {
+        Ok(Some(text)) => shared_renderer_typed_response(
+            200,
+            &api.cache.cache_control(),
+            text.kind().content_type(),
+            text.body,
+            &tags,
+        ),
+        Ok(None) => shared_renderer_typed_response(
+            404,
+            &format!("public, max-age={}", api.not_found_ttl),
+            PLAIN,
+            "Not Found".into(),
+            &tags,
+        ),
+        Err(e) => {
+            console_error!("download {path}: {e}");
+            shared_renderer_typed_response(
+                500,
+                "no-store",
+                PLAIN,
+                "Internal Server Error".into(),
                 "",
             )
         }
