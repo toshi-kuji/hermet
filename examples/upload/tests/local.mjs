@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
-import { client, hermetDev, includes } from "../../../scripts/site-test.mjs";
+import { client, excludes, hermetDev, includes } from "../../../scripts/site-test.mjs";
 
 const request = client(`http://127.0.0.1:${Number(process.argv[2])}`);
 const MIB = 1024 * 1024;
@@ -38,6 +38,17 @@ function rows() {
 }
 const objects = () => dev("r2", "PHOTOS", "list").objects.map((object) => object.key).sort();
 
+await test("clean form has valid ARIA defaults and no alert", async () => {
+  const page = await request("/");
+  assert.equal(page.status, 200);
+  includes(
+    page.body,
+    'id="caption" name="caption" value="" required maxlength="100" aria-invalid="false" aria-describedby=""',
+    'id="photo" type="file" name="photo" accept="image/png,image/jpeg,image/webp" required aria-invalid="false" aria-describedby=""',
+  );
+  excludes(page.body, 'role="alert"');
+});
+
 // What is stored is what was sent, whatever is in it, and as the kind its bytes say
 for (const [caption, content] of [
   ["small", bytes(PNG, "x")],
@@ -59,21 +70,34 @@ for (const [caption, content] of [
 const stored = objects();
 await test("one object for each photo", () => assert.deepEqual(stored, rows().map((row) => `photos/${row.id}`).sort()));
 
-const refused = async (name, answer, status, says = "") => {
+const fieldAria = {
+  caption: [
+    '<p class="problem" id="caption-error" role="alert">',
+    'required maxlength="100" aria-invalid="true" aria-describedby="caption-error"',
+    'id="photo" type="file" name="photo" accept="image/png,image/jpeg,image/webp" required aria-invalid="false" aria-describedby=""',
+  ],
+  photo: [
+    '<p class="problem" id="photo-error" role="alert">',
+    'required maxlength="100" aria-invalid="false" aria-describedby=""',
+    'id="photo" type="file" name="photo" accept="image/png,image/jpeg,image/webp" required aria-invalid="true" aria-describedby="photo-error"',
+  ],
+};
+const refused = async (name, answer, status, says = "", invalidField) => {
   await test(name, () => {
     assert.equal(answer.status, status);
     includes(answer.body, says);
+    if (invalidField) includes(answer.body, ...fieldAria[invalidField]);
   });
   await test(`${name}: nothing is stored`, () => assert.deepEqual([objects(), rows().length], [stored, stored.length]));
 };
 const sent = (...parts) => send(bytes(...parts));
 
 // The page again, with what was typed
-await refused("no file chosen", await sent(field("caption", "kept"), file("", { name: "", type: "application/octet-stream" }), END), 422, "Choose a photo.");
-await refused("no file field", await sent(field("caption", "kept"), END), 422, 'value="kept"');
-await refused("a caption that is refused", await sent(field("caption", " "), file(PNG), END), 422, "Write a caption");
-await refused("another kind of file", await sent(field("caption", "c"), file("<script>"), END), 422, "PNG, JPEG or WebP");
-await refused("one byte over the limit", await sent(field("caption", "c"), file(png(10 * MIB - PNG.length + 1)), END), 422, "too large");
+await refused("no file chosen", await sent(field("caption", "kept"), file("", { name: "", type: "application/octet-stream" }), END), 422, "Choose a photo.", "photo");
+await refused("no file field", await sent(field("caption", "kept"), END), 422, 'value="kept"', "photo");
+await refused("a caption that is refused", await sent(field("caption", " "), file(PNG), END), 422, "Write a caption", "caption");
+await refused("another kind of file", await sent(field("caption", "c"), file("<script>"), END), 422, "PNG, JPEG or WebP", "photo");
+await refused("one byte over the limit", await sent(field("caption", "c"), file(png(10 * MIB - PNG.length + 1)), END), 422, "too large", "photo");
 // Stored, and then the row is refused (a caption that is there already): Hermet deletes the object
 await refused("a later step that fails", await sent(field("caption", "small"), file(png(MIB)), END), 500);
 // The file is the last field
@@ -82,7 +106,7 @@ await refused("a field after a long file", await sent(field("caption", "c"), fil
 // The same answer when the handler refuses the form and stores nothing, wherever in the body the field is
 for (const [name, content] of [["short", PNG], ["long", png(MIB)], ["too large", png(11 * MIB)]]) {
   await refused(`no caption, and a field after a ${name} file`, await sent(field("caption", ""), file(content), field("more", ""), END), 400);
-  await refused(`no caption, and a ${name} file`, await sent(field("caption", ""), file(content), END), 422, "Write a caption");
+  await refused(`no caption, and a ${name} file`, await sent(field("caption", ""), file(content), END), 422, "Write a caption", "caption");
 }
 // The rest of a file over twice the limit is not read: this client may be cut off while it sends, before it gets an answer
 const cutOff = (error) => {
@@ -96,7 +120,7 @@ await refused("no closing line", await sent(field("caption", "c"), file(png(MIB)
 const frame = field("caption", "").length;
 for (const [name, rest, counted] of [["a file", bytes(file(PNG), END), file("").length - 2], ["no file field", END, END.length - 2]]) {
   const room = 64 * 1024 - frame - counted;
-  await refused(`fields of 64 KiB, and ${name}`, await sent(field("caption", "c".repeat(room)), rest), 422, "Write a caption");
+  await refused(`fields of 64 KiB, and ${name}`, await sent(field("caption", "c".repeat(room)), rest), 422, "Write a caption", "caption");
   for (const more of [1, 60_000]) {
     await refused(`fields ${more} over 64 KiB, and ${name}`, await sent(field("caption", "c".repeat(room + more)), rest), 413);
   }
