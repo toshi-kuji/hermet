@@ -9,7 +9,7 @@
 <body>
 <main>
 <h1>Photo wall</h1>
-{problem}
+{caption_error}{photo_error}
 <form method="post" action="/" enctype="multipart/form-data">
 <p><label for="caption">Caption</label> <input id="caption" name="caption" value="{caption}" required maxlength="100" aria-invalid="{caption_invalid}" aria-describedby="{caption_described_by}"></p>
 <p><label for="photo">Photo (PNG, JPEG or WebP, up to 10 MB)</label> <input id="photo" type="file" name="photo" accept="image/png,image/jpeg,image/webp" required aria-invalid="{photo_invalid}" aria-describedby="{photo_described_by}"></p>

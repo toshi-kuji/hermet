@@ -5,7 +5,7 @@ use hermet::{
 };
 
 use crate::bindings::{DB, PHOTOS};
-use crate::pages::home::{HomeView, ProblemField};
+use crate::pages::home::HomeView;
 
 #[derive(FormInput)]
 struct Photo {
@@ -26,34 +26,21 @@ fn picture(first: &[u8]) -> Option<FileKind> {
 /// `POST /`: the caption is checked first, then the file. A form that is refused shows the page again with what was
 /// typed. The file has to be chosen again: a page cannot fill in a file field.
 pub async fn add(ctx: context::Form, form: FormData, file: SentFile) -> Result<Redirect, Reject> {
-    let refused = |field: ProblemField, why: &str| {
-        Err(Reject::Invalid(InvalidPage::of(&HomeView::refused(
-            form.get("caption").unwrap_or(""),
-            field,
-            why,
-        ))))
+    let refused = |field: &str, why: &str| {
+        let mut state = form.state::<Photo>();
+        state.refuse(field, why);
+        Err(Reject::Invalid(InvalidPage::of(&HomeView::of(&state))))
     };
     let Ok(photo) = form.read::<Photo>()? else {
-        return refused(
-            ProblemField::Caption,
-            "Write a caption of 1 to 100 characters.",
-        );
+        return refused("caption", "Write a caption of 1 to 100 characters.");
     };
     let file = match file {
         SentFile::File(file) => file,
-        SentFile::Nothing => return refused(ProblemField::Photo, "Choose a photo."),
-        SentFile::TooLarge => {
-            return refused(
-                ProblemField::Photo,
-                "The photo is too large: at most 10 MB.",
-            );
-        }
+        SentFile::Nothing => return refused("photo", "Choose a photo."),
+        SentFile::TooLarge => return refused("photo", "The photo is too large: at most 10 MB."),
     };
     let Some(kind) = picture(file.first_bytes()) else {
-        return refused(
-            ProblemField::Photo,
-            "The photo has to be a PNG, JPEG or WebP file.",
-        );
+        return refused("photo", "The photo has to be a PNG, JPEG or WebP file.");
     };
 
     let id = file.random_name()?;
