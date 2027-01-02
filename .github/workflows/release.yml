@@ -17,8 +17,8 @@ name: Release
 # The checks before the tag (.github/scripts/release-checks.sh: the places below name one version, the Cloudflare
 # versions are recorded and agree with the repository, the tag does not exist yet, the lock files match, the crates can be packaged) also run on the pull request that changes the version
 # (release-checks.yml), so a place left at the old version or a crate that cannot be packaged shows there, before the
-# merge. The check that the crates.io token is set runs here only.
-# Configure the two main-only environments before the first run (see .github/publishing.md).
+# merge. Configure the two main-only environments and crates.io Trusted Publishing before the first run
+# (see .github/publishing.md).
 #
 # Where the version is written (all set to the same version, in one pull request, before this workflow is run; the
 # pull request's check, and this run before the tag, stop when a crate or the website has another version):
@@ -48,17 +48,18 @@ name: Release
 #
 # The hermet command goes to crates.io with the release: after the release is made, the workflow publishes
 # hermet-syntax, hermet-config, hermet-build and hermet-cli of the released commit, in that order (each needs the ones
-# before it), with .github/scripts/publish-crates.sh. The crates-io environment holds CRATES_IO_PUBLISH_TOKEN, which
-# may publish these four crates. A published version cannot be removed. A crate whose version is already on crates.io
+# before it), with .github/scripts/publish-crates.sh. Each upload job runs in the crates-io environment and mints a
+# short-lived crates.io token via Trusted Publishing (OIDC) with rust-lang/crates-io-auth-action, so no static
+# crates.io secret is stored. A published version cannot be removed. A crate whose version is already on crates.io
 # is passed over, so a run that stopped half way is finished by running the job again (Actions → the run → Re-run
 # failed jobs). After each upload the job waits until crates.io lists the version, and stops if it does not in time.
 # Each call to publish-crate.yml verifies one package on a read-only runner. The upload job checks out the same
 # commit on a fresh runner and compares the package digest before publishing. No build output or cache is shared.
-# Before the tag is made, the run stops when the secret is not set or a crate cannot be packaged. That the secret
-# works (not expired, allowed to publish each of the four) is NOT tested before the tag: the first request made with
-# it is the first upload. If the job is refused, the release stands and the website is not published:
-# replace the secret and re-run the failed jobs. `hermet` and `hermet-macros` are not published: the runtime depends
-# on a workers-rs that is not released.
+# Before the tag is made, the run stops when a crate cannot be packaged. Trusted Publishing policies on crates.io are
+# NOT tested before the tag: the first OIDC token exchange happens in the first upload job. If an upload is refused,
+# the release stands and the website is not published: fix the Trusted Publishing configuration on crates.io and
+# re-run the failed jobs. `hermet` and `hermet-macros` are not published: the runtime depends on a workers-rs that is
+# not released.
 #
 # Once the crates are published, smoke installs that exact CLI from crates.io on a fresh runner. It generates
 # and builds each starter against the new tag. If this fails, the release and crates remain published and the
@@ -128,7 +129,6 @@ jobs:
   release:
     needs: checks
     if: github.ref == 'refs/heads/main'
-    environment: crates-io
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -147,13 +147,6 @@ jobs:
         run: |
           version=$(bash .github/scripts/release-checks.sh version "$TYPED")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: The crates.io token is set
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}
-        run: |
-          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
-            echo "Set CRATES_IO_PUBLISH_TOKEN in the crates-io environment before releasing." >&2; exit 1
-          fi
       - name: Make the release and its tag
         env:
           # Given to this step only
@@ -168,43 +161,47 @@ jobs:
           # Makes the tag on the commit this run checked out
           gh release create "$VERSION" --title "Hermet ${VERSION#v}" --generate-notes "${notes[@]}" --target "$GITHUB_SHA"
 
-  # Pass each environment secret by name. The called job selects the environment.
+  # Grant OIDC token permissions only to crate publish calls. The called publish job selects the crates-io environment.
   # Each verification needs the preceding versions to be visible in the crates.io index.
   syntax:
     needs: release
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/publish-crate.yml
     with:
       crate: hermet-syntax
       version: ${{ needs.release.outputs.version }}
-    secrets:
-      CRATES_IO_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}
 
   config:
     needs: [release, syntax]
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/publish-crate.yml
     with:
       crate: hermet-config
       version: ${{ needs.release.outputs.version }}
-    secrets:
-      CRATES_IO_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}
 
   build:
     needs: [release, config]
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/publish-crate.yml
     with:
       crate: hermet-build
       version: ${{ needs.release.outputs.version }}
-    secrets:
-      CRATES_IO_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}
 
   cli:
     needs: [release, build]
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/publish-crate.yml
     with:
       crate: hermet-cli
       version: ${{ needs.release.outputs.version }}
-    secrets:
-      CRATES_IO_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}
 
   # A fresh runner. No checkout, restored cache, publishing credentials or Cloudflare token.
   smoke:
