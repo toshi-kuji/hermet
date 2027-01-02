@@ -43,7 +43,7 @@ function github(t, steps) {
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
-const passed = { "ci.yml": [run(1, "completed", "success")], "website.yml": [run(2, "completed", "success")] };
+const passed = { "ci.yml": [run(1, "completed", "success")], "website.yml": [run(2, "completed", "success")], "audit.yml": [run(5, "completed", "success")] };
 
 test("follows the checks to the end and keeps the rest of the text", async (t) => {
   const written = github(t, [
@@ -62,6 +62,7 @@ test("follows the checks to the end and keeps the rest of the text", async (t) =
 |---|---|
 | Linux CI | [✅ Passed](https://example.com/1) |
 | Website | [❌ Failed](https://example.com/2) |
+| Dependency audit | [✅ Passed](https://example.com/5) |
 | macOS | ⚪ Not run |
 | Windows | ⚪ Not run |
 ${END}\n\nAfter`);

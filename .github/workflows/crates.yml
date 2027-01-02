@@ -8,13 +8,14 @@ name: Update the crates in the lock files
 # summary of the run, to be looked at one by one.
 #
 # When there is nothing to update, there is no pull request. While last week's is open, a run updates that one: it merges
-# main into its branch and takes the versions again. Commits that a person added to the branch stay, except in the lock
-# files, which are made again from those of main.
+# main into its branch and takes the versions again. Commits that a person added to the branch stay, except in the files
+# that this workflow writes, which are made again from those of main.
 #
-# The run then starts CI and Website on the branch, each unless it was started for that commit before. When only that
-# failed, run this workflow again: it starts what is missing, also when there is nothing new to propose.
+# The same pull request moves .github/cargo-audit-version to the newest cargo-audit, the tool of audit.yml.
 #
-# Known vulnerabilities are looked for by audit.yml.
+# The run then starts CI, Website and the dependency audit on the branch, each unless it was started for that commit
+# before. When only that failed, run this workflow again: it starts what is missing, also when there is nothing new to
+# propose.
 on:
   schedule:
     - cron: "7 5 * * 1"
@@ -69,6 +70,7 @@ jobs:
           mkdir "$RUNNER_TEMP/update"
           report="$RUNNER_TEMP/update/report.md"
           locks=(Cargo.lock crates/hermet-cli/Cargo.lock website/Cargo.lock)
+          audit=.github/cargo-audit-version
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
@@ -86,11 +88,11 @@ jobs:
             if [[ -n "$open" ]]; then
               read -r number branch <<< "$open"
               git checkout --detach "origin/$branch"
-              # A conflict in a lock file is settled by the update below
+              # A conflict in a file that the run writes is settled by the update below
               git merge --no-commit --no-ff "$GITHUB_SHA" || true
-              git checkout "$GITHUB_SHA" -- "${locks[@]}"
+              git checkout "$GITHUB_SHA" -- "${locks[@]}" "$audit"
               if [[ -n "$(git diff --name-only --diff-filter=U)" ]]; then
-                echo "::error::#$number conflicts with main outside the lock files. Settle that by hand, or close it."
+                echo "::error::#$number conflicts with main outside the files of this update. Settle that by hand, or close it."
                 exit 1
               fi
             fi
@@ -121,9 +123,23 @@ jobs:
               fi
             } >> "$report"
           done
+          # The newest cargo-audit on crates.io that is neither yanked nor a pre-release
+          old=$(cat "$audit")
+          new=$(
+            curl -fsS --retry 3 --max-time 30 https://index.crates.io/ca/rg/cargo-audit |
+              jq -ers '[.[] | select(.yanked | not) | .vers | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))]
+                | max_by(split(".") | map(tonumber))'
+          )
+          echo "$new" > "$audit"
+          {
+            echo "### cargo-audit, the tool of \`audit.yml\`"
+            echo
+            if [[ "$new" == "$old" ]]; then echo "Nothing to update ($old)"; else echo "$old -> $new"; fi
+            echo
+          } >> "$report"
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
 
-          git add "${locks[@]}"
+          git add "${locks[@]}" "$audit"
           if [[ -f "$(git rev-parse --git-path MERGE_HEAD)" ]] || ! git diff --cached --quiet; then
             git commit -m "Update the crates in the lock files ($(date -u +%F))"
           fi
@@ -174,7 +190,7 @@ jobs:
           title="Update the crates in the lock files ($(date -u +%F))"
           {
             cat <<EOF
-          The newest versions that the \`Cargo.toml\` files allow, from \`cargo update\` ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). No \`Cargo.toml\` changes.
+          The newest versions that the \`Cargo.toml\` files allow, from \`cargo update\` ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). No \`Cargo.toml\` changes. The version of cargo-audit follows its newest release.
 
           <!-- crates-results -->
           Verification — starting for $SHA
@@ -220,7 +236,7 @@ jobs:
           [[ "$BRANCH" =~ ^automation/crates-[0-9]+-[0-9]+$ ]]
           actual=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
           [[ -n "$EXPECTED_SHA" && "$actual" == "$EXPECTED_SHA" ]]
-          for workflow in ci.yml website.yml; do
+          for workflow in ci.yml website.yml audit.yml; do
             started=$(gh api "repos/$GH_REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=workflow_dispatch&per_page=100" \
               --jq '[.workflow_runs[] | select(.conclusion != "cancelled")] | length')
             if [[ "$started" == 0 ]]; then
