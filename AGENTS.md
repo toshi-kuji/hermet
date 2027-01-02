@@ -41,6 +41,38 @@ take on instead?
   the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
+- The non-Wrangler `deploy_rust` integration tests need `HERMET_DEPLOY_MOCK_TEST=1`,
+  `worker-build`, `wasm32-unknown-unknown`, and `fhl` on `PATH` (for the guide
+  clean-checkout test). Run them single-threaded so parallel `worker-build`
+  calls do not evict `wasm-bindgen` versions:
+  ```sh
+  HERMET_DEPLOY_MOCK_TEST=1 cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml \
+    --test deploy_rust -- --exact --nocapture --test-threads=1 \
+    hermet_dev_checks_a_build_that_a_deploy_may_send \
+    static_generation_runs_with_the_chosen_mode_and_goes_to_its_target \
+    the_guide_is_built_without_a_token_and_deployed_from_a_clean_checkout \
+    the_shop_is_built_without_a_token_and_deployed_from_a_clean_checkout_in_each_mode \
+    static_generation_needs_no_node_wrangler_or_token_and_its_output_deploys
+  ```
+- Local example regression scripts run against `hermet dev` via
+  `scripts/with-hermet-dev.sh` (remove temporary `.dev.vars` files afterwards):
+  - Shop (from `examples/shop` after `hermet build`):
+    ```sh
+    sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c \
+      'node tests/head.mjs && node tests/redirect.mjs && node tests/relogin.mjs && node tests/sold-out.mjs && node tests/middleware.mjs'
+    printf 'MAINTENANCE=on\n' > .dev.vars
+    sh ../../scripts/with-hermet-dev.sh 8788 /maintenance default node tests/middleware.mjs http://127.0.0.1:8788 maintenance
+    rm -f .dev.vars
+    ```
+  - Law webhooks (from `examples/law` after `hermet build` and `hermet build --mode local-checks`):
+    ```sh
+    printf 'DEMO_WEBHOOK_SECRET=whsec_local_test\n' > .dev.vars
+    sh ../../scripts/with-hermet-dev.sh 8789 /login default node tests/webhook.mjs http://127.0.0.1:8789
+    hermet build --mode local-checks
+    printf 'DEMO_WEBHOOK_SECRET=whsec_local_test\nDEMO_OR_ONLY=whsec_or_only_local\nDEMO_PLAIN_VAR=plain\n' > .dev.vars
+    sh ../../scripts/with-hermet-dev.sh 8789 /login local-checks node tests/webhook-or-only.mjs http://127.0.0.1:8789
+    rm -f .dev.vars
+    ```
 
 ## Releases
 

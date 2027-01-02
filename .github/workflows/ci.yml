@@ -287,6 +287,17 @@ jobs:
       - name: Shop - a session after a logout and after a shorter TTL (tests/session-race.mjs, tests/session-ttl.mjs)
         working-directory: examples/shop
         run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/session-race.mjs && node tests/session-ttl.mjs'
+      # HEAD without Islands, preference redirect, relogin with logout_others, sold-out product handling, and middleware headers/redirects
+      - name: Shop - HEAD, redirects, relogin, sold-out and middleware (tests/head.mjs, redirect.mjs, relogin.mjs, sold-out.mjs, middleware.mjs)
+        working-directory: examples/shop
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/head.mjs && node tests/redirect.mjs && node tests/relogin.mjs && node tests/sold-out.mjs && node tests/middleware.mjs'
+      # Maintenance mode (MAINTENANCE=on in .dev.vars): pages redirect to /maintenance, form submits get 303, fetch writes get 503
+      - name: Shop - maintenance mode (tests/middleware.mjs)
+        working-directory: examples/shop
+        run: |
+          trap 'rm -f .dev.vars' EXIT
+          printf 'MAINTENANCE=on\n' > .dev.vars
+          sh ../../scripts/with-hermet-dev.sh 8788 /maintenance default node tests/middleware.mjs http://127.0.0.1:8788 maintenance
       - name: Shop - duplicate Islands and the forms of a page's load in the local-checks build
         working-directory: examples/shop
         env:
@@ -323,6 +334,21 @@ jobs:
           # with hermet dev d1 --file once it is up. The probe is /login, a page without the data: a page of the data asked
           # for before the data is there would stay in the Shared Renderer's cache stand-in
           sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node tests/islands.mjs http://127.0.0.1:8789 && node ../../scripts/check-sample-limits.mjs'
+      # Webhook verification, locking, expiry and resubscription (tests/webhook.mjs)
+      - name: Law - webhook verification, locking and resubscription (tests/webhook.mjs)
+        working-directory: examples/law
+        run: |
+          trap 'rm -f .dev.vars' EXIT
+          printf 'DEMO_WEBHOOK_SECRET=whsec_local_test\n' > .dev.vars
+          sh ../../scripts/with-hermet-dev.sh 8789 /login default node tests/webhook.mjs http://127.0.0.1:8789
+      # A secret name registered only in a webhook's .or() cannot be read from Bindings (tests/webhook-or-only.mjs; mode local-checks)
+      - name: Law - webhook .or() secret isolation in the local-checks build (tests/webhook-or-only.mjs)
+        working-directory: examples/law
+        run: |
+          trap 'rm -f .dev.vars' EXIT
+          hermet build --mode local-checks
+          printf 'DEMO_WEBHOOK_SECRET=whsec_local_test\nDEMO_OR_ONLY=whsec_or_only_local\nDEMO_PLAIN_VAR=plain\n' > .dev.vars
+          sh ../../scripts/with-hermet-dev.sh 8789 /login local-checks node tests/webhook-or-only.mjs http://127.0.0.1:8789
       # The read and write boundary of a shared-data KV (App::shared_kv; 2026-11-27), in the test site
       # examples/shared-kv-checks, on hermet dev (workerd alone; 2026-11-29): tests/shared-kv.mjs starts and stops hermet dev
       # itself, seeds local KV with hermet dev kv and runs the scheduled job with hermet dev cron. The two orders of
@@ -1010,9 +1036,11 @@ jobs:
         with:
           persist-credentials: false
       # Cargo builds the CLI for deploy_mock and supplies it as CARGO_BIN_EXE_hermet.
+      # fhl is needed by the clean-checkout guide deploy test in deploy_rust.rs.
       - uses: ./.github/actions/hermet-tools
         with:
           tools: worker-build
+          fhl: "true"
       # Public files in hermet deploy: against a local mock Cloudflare API (127.0.0.1), checks 3 setups (no public files,
       # public files, and static generation) and the order on failure (if checks or generation stop, no API calls; if the upload fails, the Worker is not sent)
       - name: Run hermet deploy against the mock API (crates/hermet-cli/tests/deploy_mock.rs; nothing is sent to a real account)
@@ -1021,6 +1049,18 @@ jobs:
         # Fresh sites and locked samples can require different wasm-bindgen CLIs.
         # worker-build evicts other versions on download, so run these tests one at a time.
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --nocapture --test-threads=1
+      # Non-Wrangler deploy_rust tests not run in `generator`: hermet dev/build checks, mode-aware static generation, and clean-checkout deploys
+      - name: Run non-Wrangler deploy_rust tests against the mock API (crates/hermet-cli/tests/deploy_rust.rs; nothing is sent to a real account)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        # Run one at a time so parallel worker-build calls do not evict wasm-bindgen versions.
+        run: |
+          cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact --nocapture --test-threads=1 \
+            hermet_dev_checks_a_build_that_a_deploy_may_send \
+            static_generation_runs_with_the_chosen_mode_and_goes_to_its_target \
+            the_guide_is_built_without_a_token_and_deployed_from_a_clean_checkout \
+            the_shop_is_built_without_a_token_and_deployed_from_a_clean_checkout_in_each_mode \
+            static_generation_needs_no_node_wrangler_or_token_and_its_output_deploys
       # A Worker Preview of the login sample: made, updated, refused and deleted. What is sent and in which order, and that
       # no request changes production
       - name: Run hermet preview against the mock API (crates/hermet-cli/tests/preview.rs; nothing is sent to a real account)
