@@ -30,10 +30,30 @@ pub enum LimitFor {
 /// const BRAKE: RateLimit = RateLimit::binding("BRAKE");
 /// let limit: Limit = Limit::brake(BRAKE).per_client();
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct Limit {
     counted: Counted,
     kept_for: LimitFor,
+    /// The code that counts, the same for every limit. Reached through a limit, so that it is in the Worker of a site that
+    /// declares one alone. No part of what a limit is: two limits are compared, and shown, without it
+    pub(crate) refuse: crate::runtime::RefuseByLimit,
+}
+
+impl PartialEq for Limit {
+    fn eq(&self, other: &Self) -> bool {
+        (self.counted, self.kept_for) == (other.counted, other.kept_for)
+    }
+}
+
+impl Eq for Limit {}
+
+impl std::fmt::Debug for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Limit")
+            .field("counted", &self.counted)
+            .field("kept_for", &self.kept_for)
+            .finish()
+    }
 }
 
 /// What counts the calls of a [`Limit`].
@@ -178,6 +198,7 @@ impl Exact {
         Limit {
             counted: Counted::Exact(self),
             kept_for: LimitFor::Client,
+            refuse: crate::runtime::REFUSE_BY_LIMIT,
         }
     }
 
@@ -187,6 +208,7 @@ impl Exact {
         Limit {
             counted: Counted::Exact(self),
             kept_for: LimitFor::Route,
+            refuse: crate::runtime::REFUSE_BY_LIMIT,
         }
     }
 }
@@ -247,6 +269,7 @@ impl Brake {
         Limit {
             counted: Counted::Brake(self.0),
             kept_for: LimitFor::Client,
+            refuse: crate::runtime::REFUSE_BY_LIMIT,
         }
     }
 
@@ -256,6 +279,7 @@ impl Brake {
         Limit {
             counted: Counted::Brake(self.0),
             kept_for: LimitFor::Route,
+            refuse: crate::runtime::REFUSE_BY_LIMIT,
         }
     }
 }
@@ -373,6 +397,28 @@ mod tests {
         assert_ne!(
             limit_key("POST", "/a", LimitFor::Client, Some("203.0.113.7"), None),
             limit_key("POST", "/a", LimitFor::Client, None, Some("203.0.113.7"))
+        );
+    }
+
+    // The code a limit carries is no part of it: limits are equal, and are shown, by what counts and what it is kept for
+    #[test]
+    fn limits_are_compared_and_shown_by_what_the_site_wrote() {
+        let brake = |name| Limit::brake(RateLimit::binding(name));
+        assert_eq!(brake("A").per_client(), brake("A").per_client());
+        assert_ne!(brake("A").per_client(), brake("B").per_client());
+        assert_ne!(brake("A").per_client(), brake("A").per_route());
+        let exact = |number, per| Limit::exact("DB", number, per).per_route();
+        assert_eq!(exact(3, Per::Hour), exact(3, Per::Hour));
+        assert_ne!(exact(3, Per::Hour), exact(4, Per::Hour));
+        // The same window, written in another way, is not the same limit
+        assert_ne!(exact(3, Per::Hour), exact(3, Per::Seconds(3600)));
+        assert_ne!(exact(3, Per::Hour), brake("DB").per_route());
+        assert_eq!(
+            format!("{:?}", exact(3, Per::Hour)),
+            format!(
+                "Limit {{ counted: {:?}, kept_for: Route }}",
+                Counted::Exact(Limit::exact("DB", 3, Per::Hour))
+            )
         );
     }
 
