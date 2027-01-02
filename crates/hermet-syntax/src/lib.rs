@@ -946,27 +946,7 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     Ok(PostprocessedHtml { html, styles_mask })
 }
 
-/// Finds the first `</{lower_name}` (ASCII case-insensitive) at or after `from` where the name ends (`name_ends`).
-fn find_end_tag_ci(b: &[u8], lower_name: &[u8], mut i: usize) -> Option<usize> {
-    let pat_len = 2 + lower_name.len();
-    while i + pat_len <= b.len() {
-        let rel = b[i..].iter().position(|&c| c == b'<')?;
-        let pos = i + rel;
-        if pos + pat_len > b.len() {
-            return None;
-        }
-        if b[pos + 1] == b'/'
-            && b[pos + 2..pos + pat_len].eq_ignore_ascii_case(lower_name)
-            && name_ends(b.get(pos + pat_len))
-        {
-            return Some(pos);
-        }
-        i = pos + 1;
-    }
-    None
-}
-
-/// Same as [`find_end_tag_ci`], also matching at EOF (matching `prerender::scan`'s `RAW_TEXT` close check).
+/// Same as [`html::find_end_tag_ci`], also matching at EOF (matching `prerender::scan`'s `RAW_TEXT` close check).
 fn find_end_tag_ci_or_eof(b: &[u8], lower_name: &[u8], mut i: usize) -> Option<usize> {
     let pat_len = 2 + lower_name.len();
     while i + pat_len <= b.len() {
@@ -1282,7 +1262,7 @@ enum HtmlEvent<'a> {
 /// Shared zero-copy HTML tag scanner backing [`mask_html`], [`postprocess_rendered_html`], and script-module pruning.
 ///
 /// Walks `html` once in a forward pass, skipping HTML comments (`<!-- ... -->`), quoted and unquoted attribute values
-/// (treating a leading `=` as part of the attribute name), and `<script>`/`<style>` bodies (via [`find_end_tag_ci`]).
+/// (treating a leading `=` as part of the attribute name), and `<script>`/`<style>` bodies (via [`html::find_end_tag_ci`]).
 /// Start tags inside `<template>` are visited normally; callers that ignore `<template>` track nesting depth via
 /// `StartTagEnd` and `EndTag`.
 fn scan_html<'a>(html: &'a str, on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
@@ -1409,7 +1389,7 @@ fn scan_html_inner<'a>(
             j = next_j;
         }
         if tag_name.eq_ignore_ascii_case("script") {
-            let end = find_end_tag_ci(b, b"script", j).unwrap_or(n);
+            let end = html::find_end_tag_ci(b, b"script", j).unwrap_or(n);
             if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
                 return;
             }
@@ -1417,7 +1397,7 @@ fn scan_html_inner<'a>(
             continue;
         }
         if tag_name.eq_ignore_ascii_case("style") {
-            let end = find_end_tag_ci(b, b"style", j).unwrap_or(n);
+            let end = html::find_end_tag_ci(b, b"style", j).unwrap_or(n);
             if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
                 return;
             }
