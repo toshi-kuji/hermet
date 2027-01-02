@@ -1480,62 +1480,101 @@ pub fn manifest_check_in_wasm(wasm: &[u8]) -> Result<Option<u8>, String> {
     Ok(found)
 }
 
+/// The sections of a built Worker's Wasm that [`crate::assets`] reads and patches, extracted in one pass.
+#[derive(Debug)]
+pub(crate) struct WasmAssetSections {
+    pub(crate) assets_lines: std::collections::BTreeSet<String>,
+    pub(crate) public_files: std::collections::BTreeSet<String>,
+    pub(crate) data_ranges: Vec<std::ops::Range<usize>>,
+}
+
+/// Walks the sections of a Wasm module once and extracts the requested `assets/` lines, public file URLs, and data
+/// section byte ranges.
+fn parse_sections(
+    wasm: &[u8],
+    want_assets: bool,
+    want_public_files: bool,
+    want_data: bool,
+    cannot_read: &str,
+) -> Result<WasmAssetSections, String> {
+    let sections = wasm_sections(wasm).ok_or_else(|| cannot_read.to_string())?;
+    let start = wasm.as_ptr() as usize;
+    let mut out = WasmAssetSections {
+        assets_lines: std::collections::BTreeSet::new(),
+        public_files: std::collections::BTreeSet::new(),
+        data_ranges: Vec::new(),
+    };
+    for (kind, section) in sections {
+        match kind {
+            0 if want_assets || want_public_files => {
+                let (name, content) = counted(section).ok_or_else(|| cannot_read.to_string())?;
+                if want_assets && name == hermet_syntax::ASSETS_SECTION.as_bytes() {
+                    let text = std::str::from_utf8(content).map_err(|_| {
+                        format!(
+                            "the built Worker's section {} is not one this version of Hermet reads",
+                            hermet_syntax::ASSETS_SECTION
+                        )
+                    })?;
+                    out.assets_lines.extend(text.lines().map(String::from));
+                } else if want_public_files
+                    && name == hermet_syntax::PUBLIC_FILES_SECTION.as_bytes()
+                {
+                    let text = std::str::from_utf8(content).map_err(|_| {
+                        format!(
+                            "the built Worker's section {} is not one this version of Hermet reads",
+                            hermet_syntax::PUBLIC_FILES_SECTION
+                        )
+                    })?;
+                    out.public_files.extend(text.lines().map(String::from));
+                }
+            }
+            11 if want_data => {
+                let at = section.as_ptr() as usize - start;
+                out.data_ranges.push(at..at + section.len());
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Extracts [`hermet_syntax::ASSETS_SECTION`] lines, [`hermet_syntax::PUBLIC_FILES_SECTION`] URLs, and data section
+/// byte ranges in one pass over a built Worker's Wasm.
+pub(crate) fn inspect_wasm_assets(wasm: &[u8]) -> Result<WasmAssetSections, String> {
+    parse_sections(
+        wasm,
+        true,
+        true,
+        true,
+        "the built Worker's Wasm cannot be read for its assets",
+    )
+}
+
 /// The URLs of the JS and CSS files that the build of this Worker wrote to the public directory, read from its Wasm
 /// ([`hermet_syntax::PUBLIC_FILES_SECTION`]). Empty for a Worker without any, and for one built with a Hermet that does
 /// not write the section (0.13.0 and earlier).
 pub fn public_files_in_wasm(wasm: &[u8]) -> Result<std::collections::BTreeSet<String>, String> {
-    let sections = custom_sections(wasm)
-        .ok_or("the built Worker's Wasm cannot be read for its public files")?;
-    let mut files = std::collections::BTreeSet::new();
-    for (_, content) in sections
-        .into_iter()
-        .filter(|(name, _)| *name == hermet_syntax::PUBLIC_FILES_SECTION.as_bytes())
-    {
-        let text = std::str::from_utf8(content).map_err(|_| {
-            format!(
-                "the built Worker's section {} is not one this version of Hermet reads",
-                hermet_syntax::PUBLIC_FILES_SECTION
-            )
-        })?;
-        files.extend(text.lines().map(String::from));
-    }
-    Ok(files)
+    parse_sections(
+        wasm,
+        false,
+        true,
+        false,
+        "the built Worker's Wasm cannot be read for its public files",
+    )
+    .map(|sections| sections.public_files)
 }
 
 /// The lines of the section [`hermet_syntax::ASSETS_SECTION`] of a built Worker's Wasm: what the site names in
 /// `assets/`. Empty for a site that does not use the folder.
 pub(crate) fn assets_lines(wasm: &[u8]) -> Result<std::collections::BTreeSet<String>, String> {
-    let sections =
-        custom_sections(wasm).ok_or("the built Worker's Wasm cannot be read for its assets")?;
-    let mut lines = std::collections::BTreeSet::new();
-    for (_, content) in sections
-        .into_iter()
-        .filter(|(name, _)| *name == hermet_syntax::ASSETS_SECTION.as_bytes())
-    {
-        let text = std::str::from_utf8(content).map_err(|_| {
-            format!(
-                "the built Worker's section {} is not one this version of Hermet reads",
-                hermet_syntax::ASSETS_SECTION
-            )
-        })?;
-        lines.extend(text.lines().map(String::from));
-    }
-    Ok(lines)
-}
-
-/// Where the data of a Wasm module is in its bytes (the data sections): what [`crate::assets`] may write in.
-pub(crate) fn data_ranges(wasm: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
-    let start = wasm.as_ptr() as usize;
-    Some(
-        wasm_sections(wasm)?
-            .into_iter()
-            .filter(|(kind, _)| *kind == 11)
-            .map(|(_, section)| {
-                let at = section.as_ptr() as usize - start;
-                at..at + section.len()
-            })
-            .collect(),
+    parse_sections(
+        wasm,
+        true,
+        false,
+        false,
+        "the built Worker's Wasm cannot be read for its assets",
     )
+    .map(|sections| sections.assets_lines)
 }
 
 /// Whether the site receives email: the built Worker has a handler of it (`#[event(email)]`), read from what its Wasm
@@ -2380,6 +2419,87 @@ id = "kv-alice"
         assert!(files(b"export default {}")
             .unwrap_err()
             .contains("cannot be read"));
+    }
+
+    #[test]
+    fn inspect_wasm_assets_matches_individual_helpers() {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        let push_section = |out: &mut Vec<u8>, kind: u8, payload: &[u8]| {
+            out.push(kind);
+            let mut n = payload.len();
+            while n >= 0x80 {
+                out.push((n as u8) | 0x80);
+                n >>= 7;
+            }
+            out.push(n as u8);
+            out.extend_from_slice(payload);
+        };
+        let push_custom = |out: &mut Vec<u8>, name: &str, content: &[u8]| {
+            let mut payload = Vec::new();
+            let mut n = name.len();
+            while n >= 0x80 {
+                payload.push((n as u8) | 0x80);
+                n >>= 7;
+            }
+            payload.push(n as u8);
+            payload.extend_from_slice(name.as_bytes());
+            payload.extend_from_slice(content);
+            push_section(out, 0, &payload);
+        };
+        push_section(&mut module, 11, b"first-data-segment");
+        push_custom(&mut module, "producers", b"ignored");
+        push_custom(
+            &mut module,
+            hermet_syntax::ASSETS_SECTION,
+            b"rust img/a.png\t/static/a.png\nserves\n",
+        );
+        push_custom(
+            &mut module,
+            hermet_syntax::PUBLIC_FILES_SECTION,
+            b"/assets/app.js\n/assets/app.css\n",
+        );
+        push_section(&mut module, 11, b"second-data-segment");
+        push_custom(
+            &mut module,
+            hermet_syntax::ASSETS_SECTION,
+            b"key 0123456789abcdef0123456789abcdef\n",
+        );
+
+        let inspected = inspect_wasm_assets(&module).unwrap();
+        assert_eq!(inspected.assets_lines, assets_lines(&module).unwrap());
+        assert_eq!(
+            inspected.public_files,
+            public_files_in_wasm(&module).unwrap()
+        );
+        assert_eq!(inspected.data_ranges.len(), 2);
+        assert_eq!(
+            &module[inspected.data_ranges[0].clone()],
+            b"first-data-segment"
+        );
+        assert_eq!(
+            &module[inspected.data_ranges[1].clone()],
+            b"second-data-segment"
+        );
+
+        assert_eq!(
+            inspect_wasm_assets(b"not-wasm").unwrap_err(),
+            "the built Worker's Wasm cannot be read for its assets"
+        );
+        assert_eq!(
+            public_files_in_wasm(b"not-wasm").unwrap_err(),
+            "the built Worker's Wasm cannot be read for its public files"
+        );
+        assert!(
+            inspect_wasm_assets(&wasm_with(&[(hermet_syntax::ASSETS_SECTION, b"\xff")]))
+                .unwrap_err()
+                .contains("not one this version of Hermet reads")
+        );
+        assert!(inspect_wasm_assets(&wasm_with(&[(
+            hermet_syntax::PUBLIC_FILES_SECTION,
+            b"\xff"
+        )]))
+        .unwrap_err()
+        .contains("not one this version of Hermet reads"));
     }
 
     #[test]

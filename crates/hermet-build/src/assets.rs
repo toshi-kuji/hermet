@@ -167,7 +167,7 @@ pub(crate) fn has_macro(source: &str) -> bool {
 
 /// The kinds of files that `asset_url!` names.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Kinds {
+pub(crate) struct Kinds {
     images: bool,
     fonts: bool,
 }
@@ -183,6 +183,13 @@ impl Kinds {
             }
         }
         kinds
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self {
+            images: self.images || other.images,
+            fonts: self.fonts || other.fonts,
+        }
     }
 }
 
@@ -223,7 +230,12 @@ struct Named {
 
 impl Named {
     fn take(&mut self, wasm: &[u8]) -> Result<(), String> {
-        for line in target::assets_lines(wasm)? {
+        let lines = target::assets_lines(wasm)?;
+        self.take_lines(lines.iter().map(String::as_str))
+    }
+
+    fn take_lines<'a>(&mut self, lines: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+        for line in lines {
             let file = |text: &str| {
                 text.split_once('\t')
                     .map(|(rel, url)| (rel.to_string(), url.to_string()))
@@ -290,35 +302,67 @@ fn wasm_files(root: &Path, main: &str) -> Result<Vec<std::path::PathBuf>, String
     Ok(files)
 }
 
+/// One Wasm binary read once from disk and inspected in a single pass.
+struct LoadedWasm {
+    path: std::path::PathBuf,
+    bytes: Vec<u8>,
+    named: Named,
+    public_files: BTreeSet<String>,
+    data_ranges: Vec<std::ops::Range<usize>>,
+}
+
 /// Called when the Worker has been built, on every build: publishes the files of `assets/` that the site names, takes
 /// away the ones it no longer names, and puts the references into the key of the pages kept across deploys. Nothing is
 /// done on a site that does not use `assets/`.
 ///
 /// `main`: the Worker's main module, relative to the site's folder. Its Wasm is beside it.
 pub fn publish(root: &Path, main: &str, base_path: &str) -> Result<(), String> {
+    publish_with_kinds(root, main, base_path).map(|_| ())
+}
+
+/// Same as [`publish`], returning the [`Kinds`] of `assets/` files named by `asset_url!` in the Worker so static
+/// generation can pass them directly to [`publish_rendered`] without re-reading `.wasm` files.
+pub(crate) fn publish_with_kinds(
+    root: &Path,
+    main: &str,
+    base_path: &str,
+) -> Result<Kinds, String> {
     if !in_use(root) {
-        return Ok(());
+        return Ok(Kinds::default());
     }
     let wasm = wasm_files(root, main)?;
-    let named = publish_from(root, &wasm, base_path)?;
+    let mut loaded = Vec::with_capacity(wasm.len());
+    let mut all_named = Named::default();
+    for path in wasm {
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let sections = target::inspect_wasm_assets(&bytes)?;
+        let mut file_named = Named::default();
+        file_named.take_lines(sections.assets_lines.iter().map(String::as_str))?;
+        all_named.take_lines(sections.assets_lines.iter().map(String::as_str))?;
+        loaded.push(LoadedWasm {
+            path,
+            bytes,
+            named: file_named,
+            public_files: sections.public_files,
+            data_ranges: sections.data_ranges,
+        });
+    }
+    let kinds = publish_named(root, &all_named, base_path)?;
     // The files under /static/ that are no longer named go. The ones of the build itself there (the font CSS) stay
-    if named.key.is_some() {
-        let mut keep: BTreeSet<String> = named.urls().cloned().collect();
-        for path in &wasm {
-            let bytes =
-                fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            keep.extend(target::public_files_in_wasm(&bytes)?);
+    if all_named.key.is_some() {
+        let mut keep: BTreeSet<String> = all_named.urls().cloned().collect();
+        for file in &loaded {
+            keep.extend(file.public_files.iter().cloned());
         }
         clear(&root.join(PUBLIC_DIR), &keep)?;
     }
-    for path in &wasm {
-        let e = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-        let bytes = fs::read(path).map_err(e)?;
-        if let Some(new) = settled(&bytes)? {
-            fs::write(path, new).map_err(e)?;
+    for mut file in loaded {
+        if settle_in_place(&mut file.bytes, &file.named, &file.data_ranges)? {
+            fs::write(&file.path, &file.bytes)
+                .map_err(|e| format!("cannot write {}: {e}", file.path.display()))?;
         }
     }
-    Ok(())
+    Ok(kinds)
 }
 
 /// [`publish`] for a build that makes no Worker to send (`hermet check --full`): the Wasm files are given, and are not
@@ -328,7 +372,10 @@ pub fn publish_for_check(root: &Path, wasm: &Path, base_path: &str) -> Result<Ve
     if !in_use(root) {
         return Ok(Vec::new());
     }
-    let named = publish_from(root, &[wasm.to_path_buf()], base_path)?;
+    let bytes = fs::read(wasm).map_err(|e| format!("cannot read {}: {e}", wasm.display()))?;
+    let mut named = Named::default();
+    named.take(&bytes)?;
+    publish_named(root, &named, base_path)?;
     if named.key.is_none() {
         return Ok(Vec::new());
     }
@@ -364,20 +411,12 @@ fn list(dir: &Path, at: &str, found: &mut Vec<String>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn publish_from(
-    root: &Path,
-    wasm: &[std::path::PathBuf],
-    base_path: &str,
-) -> Result<Named, String> {
-    let mut named = Named::default();
-    for path in wasm {
-        let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        named.take(&bytes)?;
-    }
+fn publish_named(root: &Path, named: &Named, base_path: &str) -> Result<Kinds, String> {
+    let kinds = Kinds::of(named.rust.iter().map(|(rel, _)| rel));
     // No line of the build script: a build that only checks the code, or a hermet crate older than this. The public
     // directory is left as it is
     if named.key.is_none() {
-        return Ok(named);
+        return Ok(kinds);
     }
     let mut files = BTreeMap::new();
     for (rel, url) in named.rust.iter().chain(&named.css) {
@@ -388,7 +427,6 @@ fn publish_from(
         return Err(format!("{ASSETS_DIR}/{rel} is named with asset_url!, and the site's configuration does not serve files: Hermet adds that when a .rs file under src/ has the text asset_url. Write the asset_url! in a file under src/"));
     }
     // The build script checked its own policy (check_csp_size). Here the files of asset_url! are added to it
-    let kinds = Kinds::of(named.rust.iter().map(|(rel, _)| rel));
     let [written, images, fonts] = named.policy;
     let length =
         written + if kinds.images { images } else { 0 } + if kinds.fonts { fonts } else { 0 };
@@ -402,18 +440,19 @@ fn publish_from(
             .map_err(|e| format!("cannot create {}: {e}", public.display()))?;
     }
     write(root, files.values(), base_path)?;
-    Ok(named)
+    Ok(kinds)
 }
 
 /// The files the render program of static generation named (`list`: [`hermet_syntax::PRERENDER_ASSETS_ENV`]), published
 /// beside the ones of the Worker. `main` as for [`publish`]. `out` is what the program wrote: the policy of its pages is
-/// completed there.
+/// completed there. When `worker_kinds` is supplied (from [`publish_with_kinds`]), `.wasm` files are not re-read.
 pub(crate) fn publish_rendered(
     root: &Path,
     main: &str,
     list: &Path,
     out: &Path,
     base_path: &str,
+    worker_kinds: Option<Kinds>,
 ) -> Result<(), String> {
     let text = match fs::read_to_string(list) {
         Ok(text) => text,
@@ -442,16 +481,20 @@ pub(crate) fn publish_rendered(
     write(root, files.iter(), base_path)?;
     // What the generated pages may load: the files the program named, and the ones of the Worker, whose Server Islands
     // are put into these pages
-    let mut named = Named::default();
-    for path in wasm_files(root, main)? {
-        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        named.take(&bytes)?;
-    }
-    let rels = files.iter().map(|file| &file.rel);
-    allow_in_headers(
-        &out.join("_headers"),
-        Kinds::of(rels.chain(named.rust.iter().map(|(rel, _)| rel))),
-    )
+    let worker_kinds = match worker_kinds {
+        Some(kinds) => kinds,
+        None => {
+            let mut named = Named::default();
+            for path in wasm_files(root, main)? {
+                let bytes =
+                    fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                named.take(&bytes)?;
+            }
+            Kinds::of(named.rust.iter().map(|(rel, _)| rel))
+        }
+    };
+    let rendered_kinds = Kinds::of(files.iter().map(|file| &file.rel));
+    allow_in_headers(&out.join("_headers"), rendered_kinds.or(worker_kinds))
 }
 
 /// Adds `kinds` to every Content-Security-Policy of the `_headers` that the render program wrote.
@@ -545,7 +588,8 @@ fn write<'a>(
     Ok(())
 }
 
-/// The Wasm with what the compiler decided about `asset_url!`. `None` when there is nothing to change.
+/// Patches the Wasm buffer in place with what the compiler decided about `asset_url!`. Returns `true` when any byte
+/// changed.
 /// - The kinds of files it names, for the policy ([`hermet_syntax::ASSETS_POLICY_MARK`])
 /// - The references in `Generated::html_key`, so that a page kept across deploys is rendered again when a file it can name
 ///   has changed
@@ -553,11 +597,13 @@ fn write<'a>(
 /// The build script gives the key before the site is compiled, and says which it gave (the `key` line). The new key is a
 /// hash of that one and of the URLs, which have the hash of each file's contents in them. It has the same length, so it is
 /// written over the first one where the module's data has it, and nothing else in the Wasm moves.
-fn settled(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    let mut named = Named::default();
-    named.take(wasm)?;
+fn settle_in_place(
+    wasm: &mut [u8],
+    named: &Named,
+    data_ranges: &[std::ops::Range<usize>],
+) -> Result<bool, String> {
     let Some(key) = named.key.as_ref().filter(|_| !named.rust.is_empty()) else {
-        return Ok(None);
+        return Ok(false);
     };
     let mut text = format!("{key}\n");
     for (_, url) in &named.rust {
@@ -572,36 +618,64 @@ fn settled(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
     }
     let kinds = Kinds::of(named.rust.iter().map(|(rel, _)| rel));
     let digit = |on: bool| if on { b'1' } else { b'0' };
+    let key_bytes = key.as_bytes();
+    let new_bytes = new.as_bytes();
     let mark = hermet_syntax::ASSETS_POLICY_MARK.as_bytes();
     let digits = [digit(kinds.images), b' ', digit(kinds.fonts)];
-    let mut out = wasm.to_vec();
     let mut marked = false;
-    for range in target::data_ranges(wasm).unwrap_or_default() {
-        for at in places(&wasm[range.clone()], key.as_bytes()) {
-            let at = range.start + at;
-            out[at..at + key.len()].copy_from_slice(new.as_bytes());
+    let mut changed = false;
+    for range in data_ranges {
+        let data = &mut wasm[range.clone()];
+        let mut pos = 0;
+        while pos + key_bytes.len() <= data.len() {
+            let Some(rel) = find_subslice(&data[pos..], key_bytes) else {
+                break;
+            };
+            let at = pos + rel;
+            let target = &mut data[at..at + key_bytes.len()];
+            if target != new_bytes {
+                target.copy_from_slice(new_bytes);
+                changed = true;
+            }
+            pos = at + key_bytes.len();
         }
-        for at in places(&wasm[range.clone()], mark) {
-            let at = range.start + at + mark.len();
-            if at + digits.len() <= range.end {
-                out[at..at + digits.len()].copy_from_slice(&digits);
+        let mut pos = 0;
+        while pos + mark.len() <= data.len() {
+            let Some(rel) = find_subslice(&data[pos..], mark) else {
+                break;
+            };
+            let at = pos + rel + mark.len();
+            if at + digits.len() <= data.len() {
+                let target = &mut data[at..at + digits.len()];
+                if target != digits {
+                    target.copy_from_slice(&digits);
+                    changed = true;
+                }
                 marked = true;
             }
+            pos = at;
         }
     }
     if !marked {
         return Err(format!("the built Worker does not say where its Content-Security-Policy takes the files of {ASSETS_DIR}/. Use the same version of hermet and hermet-build in Cargo.toml"));
     }
-    Ok((out != wasm).then_some(out))
+    Ok(changed)
 }
 
-/// Where `bytes` has `text`.
-fn places(bytes: &[u8], text: &[u8]) -> Vec<usize> {
-    bytes
-        .windows(text.len())
-        .enumerate()
-        .filter_map(|(at, window)| (window == text).then_some(at))
-        .collect()
+/// First offset in `haystack` where `needle` occurs, without allocating.
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let (&first, rest) = needle.split_first()?;
+    let limit = haystack.len().checked_sub(needle.len())?;
+    let mut i = 0;
+    while i <= limit {
+        let offset = haystack[i..=limit].iter().position(|&b| b == first)?;
+        let at = i + offset;
+        if haystack[at + 1..at + needle.len()] == *rest {
+            return Some(at);
+        }
+        i = at + 1;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -701,7 +775,10 @@ mod tests {
 
         fn data(&self) -> String {
             let wasm = fs::read(self.0.join("build/index_bg.wasm")).unwrap();
-            let data = target::data_ranges(&wasm).unwrap().remove(0);
+            let data = target::inspect_wasm_assets(&wasm)
+                .unwrap()
+                .data_ranges
+                .remove(0);
             String::from_utf8_lossy(&wasm[data]).into_owned()
         }
 
@@ -1077,7 +1154,7 @@ mod tests {
         site.put("rendered/_headers", rules);
         site.put("assets/native.woff2", "native");
         // The program named nothing
-        publish_rendered(&site.0, "build/index.js", &list, &out, "").unwrap();
+        publish_rendered(&site.0, "build/index.js", &list, &out, "", None).unwrap();
         assert_eq!(site.public(), [site.url("a.png")]);
         // What the Worker names is in the pages with its Server Islands
         let images = rules.replace("connect-src 'self';", "connect-src 'self'; img-src 'self';");
@@ -1088,7 +1165,7 @@ mod tests {
                 .concat()
         };
         fs::write(&list, line(&site.0)).unwrap();
-        publish_rendered(&site.0, "build/index.js", &list, &out, "").unwrap();
+        publish_rendered(&site.0, "build/index.js", &list, &out, "", None).unwrap();
         assert_eq!(
             site.public(),
             ["a.png", "native.png", "native.woff2"].map(|rel| site.url(rel))
@@ -1107,9 +1184,11 @@ mod tests {
         assert_eq!(site.public(), [site.url("a.png")]);
         // Another package has another assets/
         fs::write(&list, line(&site.0.join("src"))).unwrap();
-        assert!(publish_rendered(&site.0, "build/index.js", &list, &out, "")
-            .unwrap_err()
-            .contains("render package of its own"));
+        assert!(
+            publish_rendered(&site.0, "build/index.js", &list, &out, "", None)
+                .unwrap_err()
+                .contains("render package of its own")
+        );
         assert_eq!(site.public(), [site.url("a.png")]);
     }
 
@@ -1139,5 +1218,180 @@ mod tests {
             "static/ is deprecated and will be removed in Hermet 1.0.0"
         );
         assert_eq!(alone.fix.unwrap(), "Rename static/ to assets/ and replace static_url! with asset_url!.\nOnly referenced files in assets/ are published.");
+    }
+
+    #[test]
+    fn single_pass_in_place_patching_and_kinds_handoff() {
+        // 1. In-place patching across multiple data sections is exact and idempotent
+        let key = "0123456789abcdef0123456789abcdef";
+        let url_img = "/static/a.0123456789ab.png";
+        let url_font = "/static/b.0123456789ab.woff2";
+        let mut expected_text = format!("{key}\n");
+        expected_text.push_str(&format!("{url_img}\n"));
+        expected_text.push_str(&format!("{url_font}\n"));
+        let expected_key = crate::hex(&hermet_syntax::sha256(expected_text.as_bytes())[..16]);
+
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        let mut add = |kind: u8, content: Vec<u8>| {
+            module.push(kind);
+            module.extend(number(content.len()));
+            module.extend(content);
+        };
+        add(11, format!("prefix:{key}:suffix").into_bytes());
+        add(
+            11,
+            format!("before:{}0 0;after", hermet_syntax::ASSETS_POLICY_MARK).into_bytes(),
+        );
+        let assets_payload =
+            format!("rust a.png\t{url_img}\nrust b.woff2\t{url_font}\nkey {key}\nserves\n");
+        let mut custom = number(hermet_syntax::ASSETS_SECTION.len());
+        custom.extend(hermet_syntax::ASSETS_SECTION.bytes());
+        custom.extend(assets_payload.bytes());
+        add(0, custom);
+
+        let sections = target::inspect_wasm_assets(&module).unwrap();
+        let mut named = Named::default();
+        named
+            .take_lines(sections.assets_lines.iter().map(String::as_str))
+            .unwrap();
+        assert_eq!(sections.data_ranges.len(), 2);
+
+        assert!(settle_in_place(&mut module, &named, &sections.data_ranges).unwrap());
+        assert_eq!(
+            &module[sections.data_ranges[0].clone()],
+            format!("prefix:{expected_key}:suffix").as_bytes()
+        );
+        assert_eq!(
+            &module[sections.data_ranges[1].clone()],
+            format!("before:{}1 1;after", hermet_syntax::ASSETS_POLICY_MARK).as_bytes()
+        );
+        // Second pass makes no changes (no redundant rewrite)
+        assert!(!settle_in_place(&mut module, &named, &sections.data_ranges).unwrap());
+
+        // 2. publish_with_kinds hands off Kinds so publish_rendered performs 0 .wasm disk reads
+        let site = Folder::new("handoff");
+        site.put("assets/a.png", "img-a");
+        site.put("assets/native.woff2", "font-native");
+        site.put("src/lib.rs", "hermet::asset_url!(\"a.png\")");
+        site.compile(&["a.png"]);
+
+        let kinds = publish_with_kinds(&site.0, "build/index.js", "").unwrap();
+        assert_eq!(
+            kinds,
+            Kinds {
+                images: true,
+                fonts: false,
+            }
+        );
+
+        let list = site.0.join("list");
+        let out_fallback = site.0.join("rendered-fallback");
+        let out_handoff = site.0.join("rendered-handoff");
+        let rules = "/a/\n  content-security-policy: default-src 'none'; connect-src 'self'\n";
+        site.put("rendered-fallback/_headers", rules);
+        site.put("rendered-handoff/_headers", rules);
+        fs::write(
+            &list,
+            format!(
+                "{}\tnative.woff2\t{}\n",
+                site.0.display(),
+                site.url("native.woff2")
+            ),
+        )
+        .unwrap();
+
+        publish_rendered(&site.0, "build/index.js", &list, &out_fallback, "", None).unwrap();
+        // Remove the built Worker directory entirely: publish_rendered with Some(kinds) must not read it
+        fs::remove_dir_all(site.0.join("build")).unwrap();
+        publish_rendered(
+            &site.0,
+            "build/index.js",
+            &list,
+            &out_handoff,
+            "",
+            Some(kinds),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(out_handoff.join("_headers")).unwrap(),
+            fs::read_to_string(out_fallback.join("_headers")).unwrap()
+        );
+
+        // 3. Failed validation leaves the .wasm file untouched on disk
+        site.compile(&["a.png"]);
+        let wasm_path = site.0.join("build/index_bg.wasm");
+        let before_bytes = fs::read(&wasm_path).unwrap();
+        site.put("assets/a.png", "mutated");
+        assert!(site.publish().is_err());
+        assert_eq!(fs::read(&wasm_path).unwrap(), before_bytes);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_publish_multi_megabyte_wasm() {
+        let site = Folder::new("bench-wasm");
+        site.put("assets/logo.png", "png-data");
+        site.put("assets/font.woff2", "woff2-data");
+        site.put("src/lib.rs", "hermet::asset_url!(\"logo.png\")");
+        site.compile(&["logo.png"]);
+
+        // Build an ~8 MiB Wasm fixture with padding in the data section + realistic sections
+        let out = site.0.join("out");
+        let generated = fs::read_to_string(out.join("hermet_gen.rs")).unwrap();
+        let assets_sec = fs::read_to_string(out.join("hermet_assets")).unwrap();
+        let public_sec = fs::read_to_string(out.join("hermet_public_files")).unwrap();
+        let mut padded_data = String::with_capacity(8 * 1024 * 1024 + generated.len() + 256);
+        padded_data.push_str(&"X".repeat(4 * 1024 * 1024));
+        padded_data.push_str(&data(&generated));
+        padded_data.push_str(&"Y".repeat(4 * 1024 * 1024));
+
+        let rust_line = site.line("logo.png");
+        let fixture = wasm(
+            &[
+                (hermet_syntax::ASSETS_SECTION, rust_line.as_bytes()),
+                (hermet_syntax::ASSETS_SECTION, assets_sec.as_bytes()),
+                (hermet_syntax::PUBLIC_FILES_SECTION, public_sec.as_bytes()),
+            ],
+            &padded_data,
+        );
+        let wasm_path = site.0.join("build/index_bg.wasm");
+        let list = site.0.join("list");
+        let rendered_out = site.0.join("rendered");
+        let rules = "/a/\n  content-security-policy: default-src 'none'; connect-src 'self'\n";
+        let iters = 20;
+
+        let mut total = std::time::Duration::ZERO;
+        for _ in 0..iters {
+            fs::write(&wasm_path, &fixture).unwrap();
+            site.put("rendered/_headers", rules);
+            let start = std::time::Instant::now();
+            let kinds = publish_with_kinds(&site.0, "build/index.js", "").unwrap();
+            publish_rendered(
+                &site.0,
+                "build/index.js",
+                &list,
+                &rendered_out,
+                "",
+                Some(kinds),
+            )
+            .unwrap();
+            total += start.elapsed();
+        }
+        let hwm = fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmHWM:"))
+                    .map(String::from)
+            })
+            .unwrap_or_default();
+        eprintln!(
+            "BENCH fixture_bytes={} iters={} total_ms={:.2} avg_ms={:.2} {}",
+            fixture.len(),
+            iters,
+            total.as_secs_f64() * 1000.0,
+            total.as_secs_f64() * 1000.0 / iters as f64,
+            hwm
+        );
     }
 }

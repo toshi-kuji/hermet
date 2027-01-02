@@ -445,20 +445,25 @@ fn steps(
         .chain(crate::tool_backtrace_off().map(|(k, v)| (k, std::ffi::OsStr::new(v))))
         .chain(debug)
         .collect();
-    let built = || {
+    let built = || -> Result<Option<crate::assets::Kinds>, String> {
         // The files of assets/ that the built Worker names (crate::assets). The Wasm is beside the main module
-        if let Some(main) = resolved.main() {
-            crate::assets::publish(root, main, base)?;
-        }
+        let kinds = if let Some(main) = resolved.main() {
+            Some(crate::assets::publish_with_kinds(root, main, base)?)
+        } else {
+            None
+        };
         // With no files to serve, hermet-build does not create .hermet/public
-        fs::create_dir_all(public).map_err(|e| format!("cannot create {}: {e}", public.display()))
+        fs::create_dir_all(public)
+            .map_err(|e| format!("cannot create {}: {e}", public.display()))?;
+        Ok(kinds)
     };
+    let mut worker_kinds = None;
     if matches!(order, Rendering::After) {
         let worker = prepared(root, build, &build_env, None);
         let (argv, status) = build_worker(root, worker, &|c| inherit_lock(c, lock), opts)
             .map_err(at(Step::Build))?;
         ended(&argv, status).map_err(at(Step::Build))?;
-        built().map_err(at(Step::Build))?;
+        worker_kinds = built().map_err(at(Step::Build))?;
     }
     let _ = fs::remove_dir_all(staging);
     let out = staging.join("public");
@@ -521,7 +526,7 @@ fn steps(
             }
         };
         let printed = Held::default();
-        std::thread::scope(|threads| {
+        worker_kinds = std::thread::scope(|threads| {
             let render = threads.spawn(|| {
                 let mut program = prepared(root, &argv, &render_env, None);
                 ready(&mut program);
@@ -537,13 +542,14 @@ fn steps(
             }
             printed.release(worker.is_ok());
             let rendered = render.join().expect("the rendering thread does not panic");
-            worker.and_then(|()| built()).map_err(at(Step::Build))?;
-            rendered.map_err(at(Step::Render))
+            let kinds = worker.and_then(|()| built()).map_err(at(Step::Build))?;
+            rendered.map_err(at(Step::Render))?;
+            Ok::<_, Vec<Failure>>(kinds)
         })?;
     }
     place_image_routes(&image_routes, public).map_err(at(Step::Render))?;
     if let Some(main) = resolved.main() {
-        crate::assets::publish_rendered(root, main, &assets_list, &out, base)
+        crate::assets::publish_rendered(root, main, &assets_list, &out, base, worker_kinds)
             .map_err(at(Step::Render))?;
     }
 
