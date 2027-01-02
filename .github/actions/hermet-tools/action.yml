@@ -70,6 +70,13 @@ runs:
         rustup toolchain install stable --profile minimal --component rustfmt --target wasm32-unknown-unknown
         rustup default stable
 
+    # A cache of another compiler is of no use: Cargo builds everything again, and under the same key it is never replaced
+    - name: Read the Rust version
+      id: rust
+      shell: bash
+      run: |
+        rustc -Vv | awk '/^release:/ {r=$2} /^commit-hash:/ {h=$2} END {print "key=" r "-" h}' >> "$GITHUB_OUTPUT"
+
     # Deployment always gets a fresh CLI, regardless of the cache input.
     - name: Cache (build)
       if: inputs.cache == 'true' && inputs.build-cache == 'true' && (inputs.tools == 'build' || inputs.tools == 'worker-build')
@@ -80,9 +87,9 @@ runs:
           ~/.cargo/git
           target
           crates/hermet-cli/target
-        key: hermet-build-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+        key: hermet-build-${{ runner.os }}-${{ steps.rust.outputs.key }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
         restore-keys: |
-          hermet-build-${{ runner.os }}-
+          hermet-build-${{ runner.os }}-${{ steps.rust.outputs.key }}-
 
     # worker-build can have the same version at different commits. Keep Cargo's
     # install record with it, apart from the build cache and its fallback keys.
