@@ -45,6 +45,23 @@ checksum() {
   sha256sum "$CARGO_TARGET_DIR/package/$1-$version.crate" | cut -d ' ' -f 1
 }
 
+write_checksum() {
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "checksum=$1" >> "$GITHUB_OUTPUT"
+  fi
+}
+
+index_checksum() {
+  local line cksum
+  line=$(grep -F "\"vers\":\"$version\"" "$tmp/index-$1" || true)
+  cksum=$(sed -n 's/.*"cksum":"\([0-9a-f]\{64\}\)".*/\1/p' <<< "$line" | head -1)
+  if [[ ! "$cksum" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "The crates.io index entry for $1 $version has no valid SHA-256 checksum." >&2
+    return 1
+  fi
+  echo "$cksum"
+}
+
 # The address of a crate's file in the index (names of four characters or more: ab/cd/abcdef)
 index_url() {
   [ "${#1}" -ge 4 ] || { echo "The index address of a name shorter than four characters ($1) is not written here." >&2; return 1; }
@@ -118,23 +135,31 @@ verify() {
   fi
   s=$(state "$crate")
   case "$s" in
-    listed) echo "$crate $version is already on crates.io: nothing to verify."; return 0 ;;
+    listed)
+      digest=$(index_checksum "$crate")
+      write_checksum "$digest"
+      echo "$crate $version is already on crates.io: nothing to verify."
+      return 0 ;;
     yanked) echo "$crate $version is on crates.io and yanked: it cannot be published again or installed. Release a new version." >&2; return 1 ;;
   esac
   # shellcheck disable=SC2086
   cargo package --locked $args
   digest=$(checksum "$crate")
-  echo "checksum=$digest" >> "$GITHUB_OUTPUT"
+  write_checksum "$digest"
   echo "$crate $version builds from its package, against the crates on crates.io."
 }
 
 publish() {
-  local crate=$1 s args log rc
+  local crate=$1 s args log rc digest
   args=$(cargo_args "$crate")
   s=$(state "$crate")
   case "$s" in
     mismatch) echo "The crates.io checksum for $crate $version differs from the verified package." >&2; return 1 ;;
-    listed) echo "$crate $version is already on crates.io: passed over."; return 0 ;;
+    listed)
+      digest=$(index_checksum "$crate")
+      write_checksum "$digest"
+      echo "$crate $version is already on crates.io: passed over."
+      return 0 ;;
     yanked) echo "$crate $version is on crates.io and yanked: it cannot be published again or installed. Release a new version." >&2; return 1 ;;
   esac
   # If verification skipped a listed version but this runner cannot see it, do not upload.
@@ -161,6 +186,7 @@ publish() {
     fi
   fi
   wait_until_listed "$crate"
+  write_checksum "$VERIFIED_SHA256"
 }
 
 case "${1:-}" in

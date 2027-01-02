@@ -46,23 +46,26 @@ name: Release
 # Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
 #
-# The hermet command goes to crates.io with the release: after the release is made, the workflow publishes
-# hermet-syntax, hermet-config, hermet-build and hermet-cli of the released commit, in that order (each needs the ones
-# before it), with .github/scripts/publish-crates.sh. The crates-io environment holds CRATES_IO_PUBLISH_TOKEN, which
-# may publish these four crates. A published version cannot be removed. A crate whose version is already on crates.io
-# is passed over, so a run that stopped half way is finished by running the job again (Actions → the run → Re-run
-# failed jobs). After each upload the job waits until crates.io lists the version, and stops if it does not in time.
-# Each call to publish-crate.yml verifies one package on a read-only runner. The upload job checks out the same
-# commit on a fresh runner and compares the package digest before publishing. No build output or cache is shared.
-# Before the tag is made, the run stops when the secret is not set or a crate cannot be packaged. That the secret
-# works (not expired, allowed to publish each of the four) is NOT tested before the tag: the first request made with
-# it is the first upload. If the job is refused, the release stands and the website is not published:
-# replace the secret and re-run the failed jobs. `hermet` and `hermet-macros` are not published: the runtime depends
-# on a workers-rs that is not released.
+# The hermet command goes to crates.io with the release: after the tag and a draft GitHub Release are made, the
+# workflow publishes hermet-syntax, hermet-config, hermet-build and hermet-cli of the released commit, in that order
+# (each needs the ones before it), with .github/scripts/publish-crates.sh. The crates-io environment holds
+# CRATES_IO_PUBLISH_TOKEN, which may publish these four crates. A published version cannot be removed. A crate whose
+# version is already on crates.io is passed over, so a run that stopped half way is finished by running the job again
+# (Actions → the run → Re-run failed jobs). After each upload the job waits until crates.io lists the version, and
+# stops if it does not in time. Each call to publish-crate.yml verifies one package on a read-only runner. The upload
+# job checks out the same commit on a fresh runner and compares the package digest before publishing. No build output
+# or cache is shared. Before the tag is made, the run stops when the secret is not set or a crate cannot be packaged.
+# That the secret works (not expired, allowed to publish each of the four) is NOT tested before the tag: the first
+# request made with it is the first upload. If the job is refused, the GitHub Release stays in draft state and the
+# website is not published: replace the secret and re-run the failed jobs. `hermet` and `hermet-macros` are not
+# published: the runtime depends on a workers-rs that is not released.
 #
 # Once the crates are published, smoke installs that exact CLI from crates.io on a fresh runner. It generates
-# and builds each starter against the new tag. If this fails, the release and crates remain published and the
-# previous website stays live. Choose Re-run failed jobs to retry the check and let the website follow it.
+# and builds each starter against the new tag. After smoke succeeds, attest packages the four `.crate` archives without
+# building, checks each SHA-256 against the published digests, writes SHA256SUMS, and generates SLSA build provenance
+# attestations. Then finalize attaches SHA256SUMS to the draft release and publishes it, unblocking website. If any
+# step before finalize fails, the release remains a draft and the previous website stays live. Choose Re-run failed
+# jobs to retry and let the release and website follow it.
 # The website job publishes the released commit to hermet.build. It can also be run separately via website.yml.
 on:
   workflow_dispatch:
@@ -80,6 +83,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   checks:
@@ -154,7 +161,7 @@ jobs:
           if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
             echo "Set CRATES_IO_PUBLISH_TOKEN in the crates-io environment before releasing." >&2; exit 1
           fi
-      - name: Make the release and its tag
+      - name: Make the tag and draft release
         env:
           # Given to this step only
           NOTES: ${{ inputs.notes }}
@@ -165,8 +172,15 @@ jobs:
           if [ -n "$NOTES" ]; then
             notes=(--notes "$NOTES")
           fi
-          # Makes the tag on the commit this run checked out
-          gh release create "$VERSION" --title "Hermet ${VERSION#v}" --generate-notes "${notes[@]}" --target "$GITHUB_SHA"
+          # Push the tag explicitly so smoke can resolve it while the release stays in draft state.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --jq '.object.sha' 2>/dev/null || true)
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" >/dev/null
+          elif [ "$existing" != "$GITHUB_SHA" ]; then
+            echo "Tag $VERSION already exists at $existing (expected $GITHUB_SHA)." >&2
+            exit 1
+          fi
+          gh release create "$VERSION" --draft --title "Hermet ${VERSION#v}" --generate-notes "${notes[@]}" --target "$GITHUB_SHA"
 
   # Pass each environment secret by name. The called job selects the environment.
   # Each verification needs the preceding versions to be visible in the crates.io index.
@@ -215,9 +229,99 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
 
+  # Verify packaged crate archives against the published checksums, write SHA256SUMS, and attest SLSA provenance.
+  attest:
+    needs: [release, syntax, config, build, cli, smoke]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Package crates, verify checksums and write SHA256SUMS
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          SYNTAX_SHA256: ${{ needs.syntax.outputs.checksum }}
+          CONFIG_SHA256: ${{ needs.config.outputs.checksum }}
+          BUILD_SHA256: ${{ needs.build.outputs.checksum }}
+          CLI_SHA256: ${{ needs.cli.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          version=${VERSION#v}
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          export CARGO_TARGET_DIR="$tmp/target"
+          mkdir -p dist
+          : > dist/SHA256SUMS
+
+          verify_crate() {
+            local crate=$1 expected=$2 archive digest
+            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Missing or invalid published SHA-256 for $crate $version." >&2
+              exit 1
+            fi
+            if [ "$crate" = hermet-cli ]; then
+              cargo package --locked --no-verify --manifest-path crates/hermet-cli/Cargo.toml
+            else
+              cargo package --locked --no-verify -p "$crate"
+            fi
+            archive="$CARGO_TARGET_DIR/package/$crate-$version.crate"
+            digest=$(sha256sum "$archive" | cut -d ' ' -f 1)
+            if [ "$digest" != "$expected" ]; then
+              echo "Checksum mismatch for $crate $version: packaged $digest, published $expected." >&2
+              exit 1
+            fi
+            cp "$archive" "dist/$crate-$version.crate"
+            printf '%s  %s\n' "$digest" "$crate-$version.crate" >> dist/SHA256SUMS
+          }
+
+          verify_crate hermet-syntax "$SYNTAX_SHA256"
+          verify_crate hermet-config "$CONFIG_SHA256"
+          verify_crate hermet-build "$BUILD_SHA256"
+          verify_crate hermet-cli "$CLI_SHA256"
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.crate
+            dist/SHA256SUMS
+      - name: Upload SHA256SUMS for finalization
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS
+          retention-days: 1
+
+  # Attach SHA256SUMS and publish the draft release only after crates, smoke and attestations succeed.
+  finalize:
+    needs: [release, smoke, attest]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-checksums
+          path: dist
+      - name: Upload SHA256SUMS and publish the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          gh release upload "$VERSION" dist/SHA256SUMS --clobber
+          gh release edit "$VERSION" --draft=false
+
   # The website of the released commit (see the top of this file)
   website:
-    needs: smoke
+    needs: finalize
     # actions: read: the Website workflow looks for the build of this commit made by the push to main, and publishes it
     permissions:
       contents: read

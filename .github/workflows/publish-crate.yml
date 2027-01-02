@@ -12,6 +12,10 @@ on:
       version:
         type: string
         required: true
+    outputs:
+      checksum:
+        description: Verified SHA-256 checksum of the published crate archive
+        value: ${{ jobs.publish.outputs.checksum }}
 
 permissions:
   contents: read
@@ -40,11 +44,14 @@ jobs:
     environment: crates-io
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      checksum: ${{ steps.publish.outputs.checksum }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Compare and upload without building
+        id: publish
         env:
           VERIFIED_SHA256: ${{ needs.verify.outputs.checksum }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}

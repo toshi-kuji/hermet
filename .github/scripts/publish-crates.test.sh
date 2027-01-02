@@ -89,13 +89,17 @@ chmod +x "$work/bin/cargo"
 failed=0
 # Pass the digest between jobs using the same output name as the workflow.
 steps() {
-  local c digest
+  local c digest published
+  : > "$work/published-checksums"
   for c in $all; do
     : > "$work/outputs"
+    : > "$work/publish-outputs"
     GITHUB_OUTPUT="$work/outputs" env -u CARGO_REGISTRY_TOKEN bash "$here/publish-crates.sh" verify "$c" || return $?
     digest=$(sed -n 's/^checksum=//p' "$work/outputs")
     if [ "$CARGO_MODE" = missing ]; then digest=; fi
-    VERIFIED_SHA256="$digest" CARGO_REGISTRY_TOKEN=stand-in bash "$here/publish-crates.sh" publish "$c" || return $?
+    GITHUB_OUTPUT="$work/publish-outputs" VERIFIED_SHA256="$digest" CARGO_REGISTRY_TOKEN=stand-in bash "$here/publish-crates.sh" publish "$c" || return $?
+    published=$(sed -n 's/^checksum=//p' "$work/publish-outputs")
+    echo "$c=$published" >> "$work/published-checksums"
   done
 }
 # run <name> <cargo mode> <expected exit> <expected number of cargo calls> [text the output must have]
@@ -124,14 +128,33 @@ run() {
   fi
 }
 reset() { rm -rf "$work/index"/*; }
-line() { mkdir -p "$work/index/he/rm"; echo "{\"name\":\"$1\",\"vers\":\"$2\",\"yanked\":$3}" >> "$work/index/he/rm/$1"; }
+line() {
+  local cksum
+  cksum=$(printf '%s-%s\n' "$1" "$2" | sha256sum | cut -d ' ' -f 1)
+  mkdir -p "$work/index/he/rm"
+  printf '{"name":"%s","vers":"%s","cksum":"%s","yanked":%s}\n' "$1" "$2" "$cksum" "$3" >> "$work/index/he/rm/$1"
+}
+check_published_checksums() {
+  local label=$1 c want got ok=1
+  for c in $all; do
+    want=$(printf '%s-%s\n' "$c" 9.9.9 | sha256sum | cut -d ' ' -f 1)
+    got=$(sed -n "s/^$c=//p" "$work/published-checksums")
+    if [ "$got" != "$want" ]; then
+      echo "FAIL  $label: $c checksum got '$got', want '$want'"
+      ok=0; failed=1
+    fi
+  done
+  [ "$ok" = 1 ] && echo "ok    $label"
+}
 all="hermet-syntax hermet-config hermet-build hermet-cli"
 
 reset; for c in $all; do line "$c" 9.9.9 false; done
 run "all four listed: nothing is built or published" ok 0 0 "hermet-cli 9.9.9 is already on crates.io: passed over."
+check_published_checksums "all four listed: published index checksums are emitted"
 
 reset
 run "none known to the index (404): four are built and published, in order" ok 0 12 "hermet-cli 9.9.9 is listed"
+check_published_checksums "none known to the index: verified checksums are emitted"
 order=$(sed -e 's/^cargo package --locked --no-verify/cargo compare/' -e 's/^cargo \([a-z]*\) .*\(hermet-[a-z]*\).*/\1:\2/' "$work/calls" | tr '\n' ' ')
 want=""
 for crate in $all; do want+="package:$crate compare:$crate publish:$crate "; done
@@ -147,6 +170,7 @@ run "another version listed only: four are published" ok 0 12
 
 reset; line hermet-syntax 9.9.9 false; line hermet-config 9.9.9 false
 run "stopped half way before: the two left are built and published" ok 0 6 "hermet-config 9.9.9 is already on crates.io: passed over."
+check_published_checksums "stopped half way before: index and newly published checksums are emitted"
 
 reset
 run "verification output missing: no upload" missing 1 1 "No verified package checksum"
@@ -242,6 +266,8 @@ done
 
 checks=$(job "$workflow" checks)
 release=$(job "$workflow" release)
+attest=$(job "$workflow" attest)
+finalize=$(job "$workflow" finalize)
 verify=$(job "$one" verify)
 publish=$(job "$one" publish)
 if grep -Fq 'release-checks.sh package' <<< "$checks" &&
@@ -249,22 +275,65 @@ if grep -Fq 'release-checks.sh package' <<< "$checks" &&
    grep -Fxq '  contents: read' "$one" &&
    grep -Fq 'refs/heads/main' <<< "$checks" &&
    grep -Fxq '    needs: checks' <<< "$release" &&
-   grep -Fq 'gh release create' <<< "$release" &&
-   [ "$(grep -c 'contents: write' "$workflow")" = 1 ] &&
+   grep -Fq 'refs/tags/$VERSION' <<< "$release" &&
+   grep -Fq 'gh release create "$VERSION" --draft' <<< "$release" &&
+   [ "$(grep -c 'contents: write' "$workflow")" = 2 ] &&
    grep -Fq 'contents: write' <<< "$release" &&
+   grep -Fq 'contents: write' <<< "$finalize" &&
    ! grep -Eq 'secrets\.|contents: write|github.token' <<< "$checks$verify" &&
    ! grep -Eq 'cargo |release-checks.sh (package|locks)' <<< "$release" &&
-   ! grep -Eq 'actions/(cache|download-artifact)|contents: write' "$one" &&
+   ! grep -Eq 'actions/(cache|download-artifact)|contents: write|id-token: write|attestations: write' "$one" &&
    [ "$(grep -c 'persist-credentials: false' "$one")" = 2 ] &&
    grep -Fq 'checksum: ${{ steps.package.outputs.checksum }}' <<< "$verify" &&
    grep -Fq 'publish-crates.sh verify "$CRATE"' <<< "$verify" &&
    grep -Fxq '    needs: verify' <<< "$publish" &&
    grep -Fq 'VERIFIED_SHA256: ${{ needs.verify.outputs.checksum }}' <<< "$publish" &&
+   grep -Fq 'checksum: ${{ steps.publish.outputs.checksum }}' <<< "$publish" &&
+   grep -Fq 'value: ${{ jobs.publish.outputs.checksum }}' "$one" &&
    [ "$(grep -c 'secrets\.' "$one")" = 1 ] &&
    grep -Fq 'publish-crates.sh publish "$CRATE"' <<< "$publish"; then
   echo "ok    separate runners for builds, tagging and uploads"
 else
   echo "FAIL  check the release jobs, permissions and checksum handoff"; failed=1
+fi
+
+concurrency_block=$(awk '/^concurrency:$/ {show=1; print; next} /^[^ ]/ {show=0} show {print}' "$workflow")
+if grep -Fxq 'concurrency:' <<< "$concurrency_block" &&
+   grep -Fq 'group:' <<< "$concurrency_block" &&
+   grep -Fxq '  cancel-in-progress: false' <<< "$concurrency_block"; then
+  echo "ok    release workflow serializes manual runs with cancel-in-progress: false"
+else
+  echo "FAIL  check top-level concurrency block in release.yml"; failed=1
+fi
+
+if grep -Fxq '    needs: [release, syntax, config, build, cli, smoke]' <<< "$attest" &&
+   grep -Fq 'contents: read' <<< "$attest" &&
+   grep -Fq 'id-token: write' <<< "$attest" &&
+   grep -Fq 'attestations: write' <<< "$attest" &&
+   [ "$(grep -c 'id-token: write' "$workflow")" = 1 ] &&
+   [ "$(grep -c 'attestations: write' "$workflow")" = 1 ] &&
+   ! grep -Eq 'contents: write|secrets\.|CARGO_REGISTRY_TOKEN' <<< "$attest" &&
+   grep -Fq 'persist-credentials: false' <<< "$attest" &&
+   grep -Fq 'cargo package --locked --no-verify' <<< "$attest" &&
+   grep -Fq 'needs.syntax.outputs.checksum' <<< "$attest" &&
+   grep -Fq 'needs.config.outputs.checksum' <<< "$attest" &&
+   grep -Fq 'needs.build.outputs.checksum' <<< "$attest" &&
+   grep -Fq 'needs.cli.outputs.checksum' <<< "$attest" &&
+   grep -Fq 'dist/SHA256SUMS' <<< "$attest" &&
+   grep -Eq 'uses: actions/attest-build-provenance@[0-9a-f]{40}' <<< "$attest"; then
+  echo "ok    attest job scopes OIDC and attestation permissions and verifies crate checksums"
+else
+  echo "FAIL  check attest job permissions, checksum verification and provenance step"; failed=1
+fi
+
+if grep -Fxq '    needs: [release, smoke, attest]' <<< "$finalize" &&
+   grep -Fq 'contents: write' <<< "$finalize" &&
+   ! grep -Eq 'id-token: write|attestations: write|secrets\.|CARGO_REGISTRY_TOKEN' <<< "$finalize" &&
+   grep -Fq 'gh release upload "$VERSION" dist/SHA256SUMS' <<< "$finalize" &&
+   grep -Fq 'gh release edit "$VERSION" --draft=false' <<< "$finalize"; then
+  echo "ok    finalize job attaches SHA256SUMS and publishes the draft release after attest"
+else
+  echo "FAIL  check finalize job ordering, permissions and release commands"; failed=1
 fi
 
 # Each caller passes its one secret by name and each callee requires it.
@@ -315,8 +384,8 @@ check_environment "$workflow" release crates-io "$cargo_mapping" 6
 check_environment "$one" publish crates-io "$cargo_mapping" 1
 check_environment "$website" deploy website-production 'CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}' 1
 
-# Re-running a failed smoke check must leave publication alone and unblock the website only on success.
-smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
+# Re-running a failed smoke check must leave the release in draft and unblock the website only after finalize.
+smoke=$(job "$workflow" smoke)
 fresh="$here/../workflows/fresh-sites.yml"
 if grep -qFx '    needs: [release, cli]' <<< "$smoke" &&
    grep -qFx '    permissions: {}' <<< "$smoke" &&
@@ -326,10 +395,10 @@ if grep -qFx '    needs: [release, cli]' <<< "$smoke" &&
    grep -qFx '  schedule:' "$fresh" &&
    grep -qF 'cargo install hermet-cli' "$fresh" &&
    ! grep -Eq 'secrets|actions/checkout|actions/cache|--hermet-path|publish-crates\.sh' <<< "$smoke$(cat "$fresh")" &&
-   grep -qFx '    needs: smoke' < <(sed -n '/^  website:$/,$p' "$workflow"); then
-  echo "ok    the published CLI is checked on a fresh runner before the website"
+   grep -qFx '    needs: finalize' <<< "$site_call"; then
+  echo "ok    the published CLI is checked on a fresh runner before attest, finalize and website"
 else
-  echo "FAIL  check the smoke job isolation and the order cli -> smoke -> website"; failed=1
+  echo "FAIL  check the smoke job isolation and the order cli -> smoke -> attest -> finalize -> website"; failed=1
 fi
 
 exit $failed

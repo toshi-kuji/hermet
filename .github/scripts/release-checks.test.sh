@@ -92,14 +92,26 @@ for workflow in release.yml release-checks.yml; do
   got=$(calls "$here/../workflows/$workflow")
   [ "$got" = "$want" ] && echo "ok    $workflow runs version, places, baseline, tag, locks and package" || { echo "FAIL  the checks $workflow runs: $got"; failed=1; }
 done
-# In the Release workflow they come before the tag is made
+# In the Release workflow they come before the tag and draft release are made, and finalization publishes the draft later
 release="$here/../workflows/release.yml"
 last_check=$(grep -n 'release-checks\.sh' "$release" | tail -1 | cut -d: -f1)
-tag_made=$(grep -n 'gh release create' "$release" | head -1 | cut -d: -f1)
+tag_made=$(grep -n 'gh release create "\$VERSION" --draft' "$release" | head -1 | cut -d: -f1)
+finalized=$(grep -n 'gh release edit "\$VERSION" --draft=false' "$release" | head -1 | cut -d: -f1)
 if [ -n "$last_check" ] && [ -n "$tag_made" ] && [ "$last_check" -lt "$tag_made" ]; then
-  echo "ok    the Release workflow runs the checks before it makes the tag"
+  echo "ok    the Release workflow runs the checks before it makes the tag and draft release"
 else
-  echo "FAIL  the checks (line ${last_check:-none}) are not before the tag (line ${tag_made:-none}) in release.yml"; failed=1
+  echo "FAIL  the checks (line ${last_check:-none}) are not before the draft release (line ${tag_made:-none}) in release.yml"; failed=1
+fi
+if [ -n "$tag_made" ] && [ -n "$finalized" ] && [ "$tag_made" -lt "$finalized" ]; then
+  echo "ok    the Release workflow publishes the draft release after creating it"
+else
+  echo "FAIL  draft release (line ${tag_made:-none}) is not published later (line ${finalized:-none}) in release.yml"; failed=1
+fi
+concurrency=$(awk '/^concurrency:$/ {show=1; print; next} /^[^ ]/ {show=0} show {print}' "$release")
+if grep -Fxq 'concurrency:' <<< "$concurrency" && grep -Fxq '  cancel-in-progress: false' <<< "$concurrency"; then
+  echo "ok    the Release workflow serializes runs with cancel-in-progress: false"
+else
+  echo "FAIL  release.yml is missing a top-level concurrency block with cancel-in-progress: false"; failed=1
 fi
 # The pull request's workflow has no secret and makes nothing
 checks_workflow="$here/../workflows/release-checks.yml"
