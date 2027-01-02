@@ -18,13 +18,14 @@ on:
   pull_request:
     types: [closed]
 
-permissions:
-  actions: write
+permissions: {}
 
 jobs:
   cancel:
     name: Cancel what is still running for the pull request
     if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

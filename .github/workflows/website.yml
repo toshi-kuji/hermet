@@ -72,10 +72,8 @@ on:
       WEBSITE_CLOUDFLARE_API_TOKEN:
         required: true
 
-# actions: read lets the plan job find the push build of this commit, and the deploy job download its outputs
 permissions:
   contents: read
-  actions: read
 
 # A new PR build supersedes the previous build for that PR. Give a manual
 # rerun its own group so it cannot cancel a newer commit or be cancelled by it.
@@ -92,6 +90,9 @@ env:
 jobs:
   plan:
     name: Look for the build of this commit
+    # actions: read lets the plan job find the push build of this commit
+    permissions:
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -264,6 +265,10 @@ jobs:
       && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.plan.outputs.built_run != ''))
     needs: [plan, build]
     environment: website-production
+    # actions: read lets the deploy job download the push build's outputs
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
