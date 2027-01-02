@@ -112,22 +112,25 @@ pub(crate) fn read(root: &Path, rel: &str) -> Result<Option<StaticFile>, String>
     }))
 }
 
-/// The files of `assets/` that the site's CSS names: a `url("…")` in a `<style>` of a template (`templates`: path under
-/// `src/`, and the file without its scripts) or in `src/global.css`. A path that names no file is left for the CSS to
-/// report, with its place; so is CSS that cannot be read.
-pub(crate) fn named_in_css(
+/// Whether `s` contains an ASCII case-insensitive `url(` call without allocating.
+pub(crate) fn contains_ascii_url_call(s: &str) -> bool {
+    s.as_bytes()
+        .windows(4)
+        .any(|w| w.eq_ignore_ascii_case(b"url("))
+}
+
+/// The files of `assets/` that the site's CSS names: a `url("…")` in already-scoped template CSS (`template_css`) or in
+/// `src/global.css` (`global_css`). A path that names no file is left for the CSS to report, with its place; so is CSS
+/// that cannot be read.
+pub(crate) fn named_in_css<'a>(
     root: &Path,
-    templates: &[(String, hermet_syntax::Extracted)],
+    template_css: impl IntoIterator<Item = &'a str>,
+    global_css: Option<&'a str>,
 ) -> Result<Vec<StaticFile>, String> {
-    let mut css: Vec<String> = templates
-        .iter()
-        .filter(|(_, extracted)| extracted.html.to_ascii_lowercase().contains("url("))
-        .filter_map(|(rel, extracted)| hermet_syntax::scope_file(rel, &extracted.html).ok())
-        .map(|scoped| scoped.css)
-        .collect();
-    css.extend(fs::read_to_string(root.join("src/global.css")).ok());
-    let named: BTreeSet<String> = css
-        .iter()
+    let named: BTreeSet<String> = template_css
+        .into_iter()
+        .chain(global_css)
+        .filter(|css| contains_ascii_url_call(css))
         .filter_map(|css| hermet_syntax::css::static_urls(css).ok())
         .flatten()
         .map(|url| url.path)
