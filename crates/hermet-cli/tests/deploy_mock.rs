@@ -29,6 +29,10 @@
 //! upload is taken: a deploy whose next step fails (the cron triggers) has said which class was deleted. A declared class the built Worker does not
 //! export stops the deploy before anything is sent.
 //!
+//! Settings that are kept (`settings_are_kept_against_a_mock_api`): the limits, Observability, Logpush, Placement and
+//! Tail Workers of a Worker that exists are read, twice, and go back with the upload; what cannot be kept or read stops
+//! the deploy before the queues are detached; and a passing failure of these reads, and only of these, is tried again.
+//!
 //! WebSocket routes (`websocket_classes_against_a_mock_api`, the test site examples/websocket-checks): the state a
 //! mode writes (`Worker::websockets`) declares Hermet's two classes and their bindings in the upload, or declares
 //! them deleted; a mode that says nothing on a Worker that has the classes is refused, with what to write; and a
@@ -47,6 +51,8 @@ use std::{
     process::Command,
     sync::{Arc, Mutex},
 };
+
+use hermet_build::json::Json;
 
 const TOKEN: &str = "hermet-test-account-token";
 const UPLOAD_JWT: &str = "h.e30.s";
@@ -126,6 +132,83 @@ struct Mock {
     attached: Arc<Mutex<&'static str>>,
     /// The routes of the zone example.com, as GET /zones/z1/workers/routes lists them. `None`: the token sees no zone
     zone_routes: Arc<Mutex<Option<&'static str>>>,
+    /// The settings that a deploy keeps, as the uploads left them
+    settings: Arc<Mutex<Settings>>,
+    /// What the owner makes of them in the dashboard while the public files of the next deploy are sent
+    settings_during_deploy: Arc<Mutex<Option<Settings>>>,
+    /// Reads of these settings that fail: what the path ends with (or, for `/versions/`, has), which request for it
+    /// (from 1 on), and the answer: a status (0: the connection is closed without one; 404: there is no such Worker) and
+    /// a header
+    failing_reads: Arc<Mutex<Vec<(&'static str, usize, u16, &'static str)>>>,
+}
+
+/// What GET …/deployments, …/versions/<id> and …/script-settings answer about the Worker, in the form of the real API
+/// (2027-01-02).
+#[derive(Clone)]
+struct Settings {
+    /// The versions that are deployed now: the ID, `script` and `script_runtime` of each
+    versions: Vec<(String, String, String)>,
+    worker: String,
+}
+
+/// The reads of those settings, by what their path has after the Worker's name.
+const SETTING_READS: [&str; 3] = ["/deployments", "/versions/", "/script-settings"];
+
+impl Settings {
+    /// One version with these two objects.
+    fn new(script: &str, runtime: &str, worker: &str) -> Settings {
+        Settings {
+            versions: vec![("aaaa-1".into(), script.into(), runtime.into())],
+            worker: worker.into(),
+        }
+    }
+    fn unset() -> Settings {
+        Settings::new(
+            "{}",
+            "{}",
+            r#"{"logpush":false,"tags":[],"tail_consumers":null,"observability":null}"#,
+        )
+    }
+    /// What an upload makes of them: what its metadata leaves out is gone.
+    fn upload(&mut self, metadata: &str, number: usize) {
+        let metadata = Json::parse(metadata).unwrap();
+        let part = |name: &str, key: &str| match metadata.get(key) {
+            Some(value) => format!("{{\"{name}\":{value}}}"),
+            None => "{}".to_string(),
+        };
+        self.versions = vec![(
+            format!("bbbb-{number}"),
+            part("placement", "placement"),
+            part("limits", "limits"),
+        )];
+        let of = |key: &str| metadata.get(key).cloned().unwrap_or(Json::Null);
+        let observability = match of("observability") {
+            o if o.get("enabled") == Some(&Json::Bool(false)) => Json::Null,
+            o => o,
+        };
+        let logpush = of("logpush") == Json::Bool(true);
+        self.worker = format!("{{\"logpush\":{logpush},\"tags\":[],\"tail_consumers\":{},\"observability\":{observability}}}", of("tail_consumers"));
+    }
+    fn answer(&self, route: &str) -> String {
+        let result = if route.ends_with("/deployments") {
+            let versions: Vec<String> = self
+                .versions
+                .iter()
+                .map(|(id, _, _)| format!("{{\"version_id\":\"{id}\",\"percentage\":50}}"))
+                .collect();
+            match versions.len() {
+                0 => "{\"deployments\":[]}".to_string(),
+                _ => format!("{{\"deployments\":[{{\"id\":\"d1\",\"versions\":[{}]}},{{\"id\":\"d0\",\"versions\":[{{\"version_id\":\"0000-0\"}}]}}]}}", versions.join(",")),
+            }
+        } else if route.ends_with("/script-settings") {
+            self.worker.clone()
+        } else {
+            let id = route.rsplit('/').next().unwrap();
+            let (_, script, runtime) = self.versions.iter().find(|(v, _, _)| v == id).unwrap();
+            format!("{{\"id\":\"{id}\",\"resources\":{{\"bindings\":[],\"script\":{script},\"script_runtime\":{runtime}}}}}")
+        };
+        format!("{{\"success\":true,\"errors\":[],\"result\":{result}}}")
+    }
 }
 
 impl Mock {
@@ -217,8 +300,16 @@ impl Mock {
         let domains_of = Mutex::new(String::new());
         let zone_routes = Arc::new(Mutex::new(None));
         let routes_of_zone = zone_routes.clone();
+        let settings = Arc::new(Mutex::new(Settings::unset()));
+        let worker_settings = settings.clone();
+        let settings_during_deploy = Arc::new(Mutex::new(None::<Settings>));
+        let owner_settings = settings_during_deploy.clone();
+        let failing_reads = Arc::new(Mutex::new(Vec::new()));
+        let reads_fail = failing_reads.clone();
         std::thread::spawn(move || {
             let mut uploads_left = 0usize;
+            let mut setting_reads = [0usize; 3];
+            let mut worker_uploads = 0usize;
             // The Durable Object classes that exist for the Worker (one Worker per mock)
             let mut existing: Vec<String> = classes.iter().map(|c| c.to_string()).collect();
             for stream in listener.incoming() {
@@ -271,7 +362,42 @@ impl Mock {
                     .unwrap_or_default();
                 let upload_refusal = upload_answers.load(std::sync::atomic::Ordering::SeqCst);
                 let refused_with = refusal_answers.load(std::sync::atomic::Ordering::SeqCst);
-                let (status, body) = if is_upload && upload_refusal == 1 {
+                let setting_read = SETTING_READS
+                    .iter()
+                    .position(|read| req.method == "GET" && route.contains(read));
+                let failing = setting_read.and_then(|read| {
+                    setting_reads[read] += 1;
+                    reads_fail
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|(path, nth, _, _): &&(&str, usize, u16, &str)| {
+                            *path == SETTING_READS[read] && *nth == setting_reads[read]
+                        })
+                        .copied()
+                });
+                if let Some((_, _, 0, _)) = failing {
+                    shared.lock().unwrap().push(req);
+                    continue;
+                }
+                let header = failing.map_or("", |(_, _, _, header)| header);
+                if route.ends_with("/assets-upload-session") {
+                    if let Some(changed) = owner_settings.lock().unwrap().take() {
+                        *worker_settings.lock().unwrap() = changed;
+                    }
+                }
+                let (status, body) = if let Some((_, _, status, _)) = failing {
+                    let code = if status == 404 { 10007 } else { 10013 };
+                    (status, format!("{{\"success\":false,\"errors\":[{{\"code\":{code},\"message\":\"mock failure\"}}],\"result\":null}}"))
+                } else if setting_read.is_some() {
+                    if worker_refused.load(std::sync::atomic::Ordering::SeqCst) {
+                        (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"result\":null}".to_string())
+                    } else if kept.lock().unwrap().contains_key(&worker) || !classes.is_empty() {
+                        (200, worker_settings.lock().unwrap().answer(&route))
+                    } else {
+                        (404, "{\"success\":false,\"errors\":[{\"code\":10007,\"message\":\"This Worker does not exist on your account.\"}],\"result\":null}".to_string())
+                    }
+                } else if is_upload && upload_refusal == 1 {
                     let sent = secret_bindings(&metadata(&req))
                         .into_iter()
                         .map(|(_, text)| text)
@@ -686,6 +812,11 @@ impl Mock {
                 // What the Worker has of secrets from now on: an upload that was taken makes the Worker and sets the
                 // secrets in its metadata beside the ones it had (`keep_bindings`); a secret that was put is there too
                 if status == 200 && is_upload {
+                    worker_uploads += 1;
+                    worker_settings
+                        .lock()
+                        .unwrap()
+                        .upload(&metadata(&req), worker_uploads);
                     let mut all = kept.lock().unwrap();
                     if !all.contains_key(&worker) && classes.is_empty() {
                         *set_addresses.lock().unwrap() = (false, false);
@@ -713,7 +844,7 @@ impl Mock {
                     }
                 }
                 shared.lock().unwrap().push(req);
-                let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
         Mock {
@@ -732,6 +863,9 @@ impl Mock {
             during_deploy,
             attached,
             zone_routes,
+            settings,
+            settings_during_deploy,
+            failing_reads,
         }
     }
     /// From now on, the list of a Worker's secrets answers these names (`None`: what the Worker has)
@@ -780,13 +914,20 @@ impl Mock {
         self.fail_cron
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
-    /// The calls in order, without the reads of the check of the token and of the attached domains: they run beside other
-    /// reads, so their place is not fixed. `find` has them
+    /// The Worker exists from now on, with these settings
+    fn has_settings(&self, worker: &str, settings: Settings) {
+        self.set_secrets(worker, &[]);
+        *self.settings.lock().unwrap() = settings;
+    }
+    /// The calls in order, without the reads of the check of the token, of the attached domains and of the settings that
+    /// are kept: they run beside other reads, so their place is not fixed. `find` has them
     fn routes(&self) -> Vec<String> {
         let token_check = |r: &String| {
             r.starts_with("GET /zones?")
                 || r.starts_with("GET /workers/domains?")
-                || (r.starts_with("GET /workers/scripts/") && r.ends_with("/subdomain"))
+                || (r.starts_with("GET /workers/scripts/")
+                    && (r.ends_with("/subdomain")
+                        || SETTING_READS.iter().any(|read| r.contains(read))))
         };
         self.log
             .lock()
@@ -2380,6 +2521,298 @@ fn addresses_are_kept_against_a_mock_api() {
         ok && out.contains("  routes left as they are") && !out.contains(NOWHERE),
         "{out}"
     );
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// The settings of the Worker that cloudflare.rs does not set: they are read, and sent back with the upload. An upload
+/// removes what it leaves out.
+#[test]
+fn settings_are_kept_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!(
+            "runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)"
+        );
+        return;
+    }
+    let base = std::env::temp_dir().join(format!(
+        "hermet-deploy-mock-settings-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet"))
+        .args(["new", "settings", "--hermet-path"])
+        .arg(repo())
+        .current_dir(&base)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let site = base.join("settings");
+    plain(&site);
+    // A public file, so that there is a step between the two reads; and a queue to leave, the step after the second
+    fs::create_dir_all(site.join("static")).unwrap();
+    fs::write(site.join("static/logo.png"), "logo").unwrap();
+    let template = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
+    assert_eq!(template.matches("Worker::new(\"settings\")").count(), 1);
+    let build = |calls: &str| {
+        fs::write(
+            site.join("cloudflare.rs"),
+            template.replace(
+                "Worker::new(\"settings\")",
+                &format!(
+                    "Worker::new(\"settings\").triggers([triggers::queue_detached(\"jobs\")]){calls}"
+                ),
+            ),
+        )
+        .unwrap();
+        let (ok, out) = deploy(&site, None, &start());
+        assert!(ok, "{out}");
+    };
+    fn start() -> Mock {
+        Mock::start_queues(
+            r#"[{"queue_id":"q1","queue_name":"jobs","consumers_total_count":1,"consumers":[{"consumer_id":"c1","type":"worker","script":"settings"}]}]"#,
+        )
+    }
+    let run = |mock: &Mock| deploy_with(&site, None, &["--no-build"], mock);
+    let script = "/workers/scripts/settings";
+    let upload = format!("PUT {script}");
+    let detach = "DELETE /queues/q1/consumers/c1";
+    let reads = |mock: &Mock| {
+        SETTING_READS.map(|read| {
+            let of = mock.find(&format!("GET {script}{read}"));
+            of.len()
+        })
+    };
+    const OBSERVABILITY: &str = r#"{"enabled":true,"head_sampling_rate":1,"logs":{"enabled":true,"head_sampling_rate":1,"invocation_logs":true},"issues":{"enabled":true}}"#;
+    let all = || {
+        Settings::new(
+            r#"{"placement":{"mode":"targeted","target":[{"region":"aws:us-east-1","type":"region"}]}}"#,
+            r#"{"limits":{"cpu_ms":50,"subrequests":40}}"#,
+            &format!(
+                r#"{{"logpush":true,"tags":["trial"],"tail_consumers":[{{"service":"log-reader"}}],"observability":{OBSERVABILITY}}}"#
+            ),
+        )
+    };
+    const PRESERVED: &str = "CPU limit: 50 ms (preserved)\nsubrequest limit: 40 (preserved)\nPlacement: region aws:us-east-1 (preserved)\nWorkers Logs: enabled (preserved)\nWorkers Issues: enabled (preserved)\nLogpush: enabled (preserved)\nTail Workers: log-reader (preserved)\n";
+    build("");
+
+    // 1. All five are kept, with five reads, and by the next deploy too
+    let mock = start();
+    mock.has_settings("settings", all());
+    for deploys in 1..=2 {
+        let (ok, out) = run(&mock);
+        assert!(ok && out.contains(PRESERVED), "{out}");
+        assert_eq!(reads(&mock), [2, 1, 2].map(|n| n * deploys));
+        let now = mock.settings.lock().unwrap().clone();
+        let want = all();
+        assert_eq!(now.versions[0].1, want.versions[0].1);
+        assert_eq!(now.versions[0].2, want.versions[0].2);
+        assert!(now.worker.contains(OBSERVABILITY), "{}", now.worker);
+    }
+
+    // 2. Nothing set, a new Worker, and a Worker without a version: nothing is sent or said
+    let none = start();
+    let unset = start();
+    unset.has_settings("settings", Settings::unset());
+    let no_version = start();
+    no_version.has_settings(
+        "settings",
+        Settings {
+            versions: Vec::new(),
+            ..Settings::unset()
+        },
+    );
+    for mock in [none, unset, no_version] {
+        let (ok, out) = run(&mock);
+        assert!(ok && !out.contains("(preserved)"), "{out}");
+        let sent = metadata(&mock.find(&upload)[0]);
+        for name in ["limits", "placement", "observability", "logpush", "tail"] {
+            assert!(!sent.contains(name), "{sent}");
+        }
+    }
+
+    // 3. What the owner changes while the public files are sent is what is kept
+    let mock = start();
+    mock.has_settings("settings", all());
+    let mut changed = all();
+    changed.versions[0].0 = "aaaa-2".to_string();
+    changed.versions[0].2 = r#"{"limits":{"cpu_ms":80}}"#.to_string();
+    *mock.settings_during_deploy.lock().unwrap() = Some(changed);
+    let (ok, out) = run(&mock);
+    assert!(
+        ok && out.contains("CPU limit: 80 ms (preserved)\nPlacement"),
+        "{out}"
+    );
+    assert_eq!(reads(&mock), [2, 2, 2]);
+
+    // 4. What cannot be kept stops the deploy before anything is written: another form of Placement, and versions that differ
+    let mut other = all();
+    other.versions[0].1 = r#"{"placement":{"mode":"nearby"}}"#.to_string();
+    let mut gradual = all();
+    gradual.versions.push((
+        "aaaa-2".into(),
+        gradual.versions[0].1.clone(),
+        r#"{"limits":{"cpu_ms":200,"subrequests":40}}"#.into(),
+    ));
+    for (settings, said) in [
+        (
+            other,
+            [
+                r#"Placement is set in a form that this version of Hermet does not know how to keep: {"mode":"nearby"}"#,
+                "turn Placement off",
+            ],
+        ),
+        (
+            gradual.clone(),
+            [
+                "CPU limit: 50 ms in aaaa-1, 200 ms in aaaa-2",
+                "finish the gradual deployment first",
+            ],
+        ),
+    ] {
+        let mock = start();
+        mock.has_settings("settings", settings);
+        let (ok, out) = run(&mock);
+        assert!(
+            !ok && out.contains("Nothing was written to Cloudflare"),
+            "{out}"
+        );
+        assert!(said.iter().all(|text| out.contains(text)), "{out}");
+        assert!(!out.contains("run the same command again"), "{out}");
+        let log = mock.log.lock().unwrap();
+        assert!(log.iter().all(|r| r.method == "GET"));
+    }
+    // ... and versions with the same settings do not
+    let mut alike = gradual.clone();
+    alike.versions[1].2 = alike.versions[0].2.clone();
+    let mock = start();
+    mock.has_settings("settings", alike);
+    let (ok, out) = run(&mock);
+    assert!(ok && out.contains(PRESERVED), "{out}");
+    // A gradual deployment that starts during the deploy: the Worker that is live keeps its queue
+    let mock = start();
+    mock.has_settings("settings", all());
+    *mock.settings_during_deploy.lock().unwrap() = Some(gradual);
+    let (ok, out) = run(&mock);
+    assert!(
+        !ok && out.contains("before the upload (no new Worker was published)")
+            && out.contains("steps already applied: public file upload\n")
+            && out.contains("finish the gradual deployment first"),
+        "{out}"
+    );
+    assert!(mock.find(detach).is_empty() && mock.find(&upload).is_empty());
+
+    // A Worker without a version can have settings too. When only one of the two answers still has the Worker in the
+    // second read, what to keep is not known
+    for path in ["/script-settings", "/deployments"] {
+        let mock = start();
+        mock.has_settings(
+            "settings",
+            Settings {
+                versions: Vec::new(),
+                ..all()
+            },
+        );
+        *mock.failing_reads.lock().unwrap() = vec![(path, 2, 404, "")];
+        let (ok, out) = run(&mock);
+        assert!(
+            !ok && out.contains("do not agree on whether the Worker exists")
+                && out.contains("steps already applied: public file upload\n"),
+            "{out}"
+        );
+        assert!(mock.find(detach).is_empty() && mock.find(&upload).is_empty());
+    }
+
+    // 5. Passing failures of each read, before and after the public files: tried again, and the deploy goes on
+    let mock = start();
+    mock.has_settings("settings", all());
+    *mock.failing_reads.lock().unwrap() = vec![
+        ("/deployments", 1, 0, ""),
+        ("/deployments", 2, 502, ""),
+        ("/versions/", 1, 503, ""),
+        ("/script-settings", 1, 429, "Retry-After: 2\r\n"),
+        ("/script-settings", 3, 504, ""),
+    ];
+    let (ok, out) = run(&mock);
+    assert!(ok && out.contains(PRESERVED), "{out}");
+    assert_eq!(reads(&mock), [4, 2, 4]);
+    // The limit, in the first read and in the second
+    for (path, first, done) in [
+        ("/versions/", 1, None),
+        ("/script-settings", 2, Some("public file upload")),
+    ] {
+        let mock = start();
+        mock.has_settings("settings", all());
+        *mock.failing_reads.lock().unwrap() =
+            (first..first + 3).map(|n| (path, n, 503, "")).collect();
+        let (ok, out) = run(&mock);
+        assert!(
+            !ok && out.contains("HTTP 503: mock failure (10013); tried 3 times")
+                && out.contains("run the same command again"),
+            "{out}"
+        );
+        match done {
+            None => assert!(out.contains("Nothing was written to Cloudflare"), "{out}"),
+            Some(done) => assert!(
+                out.contains(&format!("steps already applied: {done}\n")),
+                "{out}"
+            ),
+        }
+        assert!(mock.find(detach).is_empty() && mock.find(&upload).is_empty());
+    }
+    // Any other failure is not tried again
+    for status in [401, 403, 500] {
+        let mock = start();
+        mock.has_settings("settings", all());
+        *mock.failing_reads.lock().unwrap() = vec![("/script-settings", 1, status, "")];
+        let (ok, out) = run(&mock);
+        assert!(
+            !ok && out.contains(&format!("HTTP {status}: mock failure"))
+                && out.contains("Nothing was written to Cloudflare"),
+            "{out}"
+        );
+        assert_eq!(reads(&mock)[2], 1);
+    }
+    // The upload itself is not either
+    let mock = start();
+    mock.has_settings("settings", all());
+    mock.upload_status(503);
+    let (ok, out) = run(&mock);
+    assert!(!ok && out.contains("Failed: Worker upload"), "{out}");
+    assert_eq!(mock.find(&upload).len(), 1);
+
+    // 6. Observability in cloudflare.rs takes the place of the Worker's, and what that changes is said
+    build(".observability(Json::obj([(\"enabled\", true.into()), (\"logs\", Json::obj([(\"enabled\", true.into()), (\"head_sampling_rate\", 1.into()), (\"invocation_logs\", true.into())]))]))");
+    let mock = start();
+    mock.has_settings("settings", all());
+    let (ok, out) = run(&mock);
+    assert!(
+        ok && out.contains("Tail Workers: log-reader (preserved)\nWorkers Issues: enabled → disabled (not in .observability in cloudflare.rs)\n")
+            && !out.contains("Workers Logs: "),
+        "{out}"
+    );
+    assert_eq!(reads(&mock), [2, 1, 3]);
+    assert_eq!(
+        metadata(&mock.find(&upload)[0])
+            .matches("\"observability\"")
+            .count(),
+        1
+    );
+    // The check after the upload fails: the Worker was updated, and the deploy goes on
+    let mock = start();
+    mock.has_settings("settings", all());
+    *mock.failing_reads.lock().unwrap() =
+        (3..=5).map(|n| ("/script-settings", n, 503, "")).collect();
+    let (ok, out) = run(&mock);
+    assert!(
+        ok && out.contains("warning: the Worker was updated, with the Observability in cloudflare.rs. Only the check of what that changed could not be made (HTTP 503: mock failure (10013); tried 3 times)"),
+        "{out}"
+    );
+    assert_eq!(mock.find(&format!("PUT {script}/schedules")).len(), 1);
     let _ = fs::remove_dir_all(&base);
 }
 

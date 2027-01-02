@@ -1,6 +1,8 @@
 //! A small JSON reader (so the build does not add serde). Reads the resolved configuration the config runner prints
 //! (`hermet_config::Resolved::to_json`). The same reader as the CLI's, which reads Cloudflare API responses with it.
 
+use crate::diag::json_string;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     Null,
@@ -51,6 +53,35 @@ impl Json {
         match self {
             Json::Arr(a) => a,
             _ => &[],
+        }
+    }
+}
+
+/// Writes the value as JSON text, without spaces. What was read comes back: the same fields in the same order, and a
+/// number with a fraction or an exponent as a float (`1.0` is not written as `1`).
+impl std::fmt::Display for Json {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Json::Null => f.write_str("null"),
+            Json::Bool(b) => write!(f, "{b}"),
+            Json::Int(n) => write!(f, "{n}"),
+            Json::Num(n) => write!(f, "{n:?}"),
+            Json::Str(s) => f.write_str(&json_string(s)),
+            Json::Arr(items) => {
+                f.write_str("[")?;
+                for (i, item) in items.iter().enumerate() {
+                    write!(f, "{}{item}", if i == 0 { "" } else { "," })?;
+                }
+                f.write_str("]")
+            }
+            Json::Obj(fields) => {
+                f.write_str("{")?;
+                for (i, (key, value)) in fields.iter().enumerate() {
+                    let comma = if i == 0 { "" } else { "," };
+                    write!(f, "{comma}{}:{value}", json_string(key))?;
+                }
+                f.write_str("}")
+            }
         }
     }
 }
@@ -257,6 +288,18 @@ mod tests {
         assert_eq!(j.get("n"), Some(&Json::Null));
         for bad in ["", "{", "{\"a\":}", "[1,]", "{\"a\":1} x", "<html>"] {
             assert_eq!(Json::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_is_written_reads_back_as_the_same_value() {
+        let text =
+            r#"{"b":[1,-2.5,1.0,true,null,[],{}],"a":{"x \"y\"":"あ\n\\"},"n":9007199254740993}"#;
+        let value = Json::parse(text).unwrap();
+        assert_eq!(value.to_string(), text);
+        for number in ["0.1", "1e300", "1e-7", "-0.0"] {
+            let value = Json::parse(number).unwrap();
+            assert_eq!(Json::parse(&value.to_string()), Some(value), "{number}");
         }
     }
 

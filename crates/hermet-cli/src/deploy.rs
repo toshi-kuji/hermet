@@ -64,7 +64,7 @@ use crate::{
     assets, codes, d1,
     domains::{self, Changes, Removal, Wanted},
     json::Json,
-    manifest_check, preview, print_text,
+    kept, manifest_check, preview, print_text,
     record::{self, Facts, Record},
     routes,
     shared_jobs::SharedJobs,
@@ -1113,14 +1113,16 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // The token's result comes first, as it explains the failures of the other reads; then the queues'.
     let domains_wanted = Wanted::of(&me);
     let declared_routes = me.routes();
-    let (access_res, (queue_res, keys_res), routes_res) = std::thread::scope(|s| {
+    let (access_res, (queue_res, keys_res), routes_res, settings_res) = std::thread::scope(|s| {
         let routes = s.spawn(|| routes::plan(&api, &name, &declared_routes, &me.routes_detached));
+        let settings = s.spawn(|| kept::read(&api, &name, None));
         let token = s.spawn(|| check_access(&api, &name, domains_wanted.as_ref()));
         let reads = preflight(&api, &me, &name, sessions.then_some(script.as_str()));
         (
             token.join().expect("token check thread panicked"),
             reads,
             routes.join().expect("routes plan thread panicked"),
+            settings.join().expect("settings thread panicked"),
         )
     });
     let (worker, domains_planned) = match access_res {
@@ -1152,6 +1154,25 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     let mut addresses = me.addresses(now);
+    // The settings an upload would remove (`kept`), read before anything is written and again before the upload
+    let observability = me.observability_json();
+    let settings = match settings_res.map_err(kept::Stop::from).and_then(|settings| {
+        settings.kept(observability.is_some())?;
+        Ok(settings)
+    }) {
+        Ok(settings) => settings,
+        Err(stop) => {
+            println!(
+                "Failed: reading the Worker's settings to keep them ({}). {NOTHING_WRITTEN}",
+                stop.why
+            );
+            println!(
+                "  {}",
+                stop.hint.as_deref().unwrap_or("run the same command again")
+            );
+            return Ok(ExitCode::from(1));
+        }
+    };
     let queue_plan = match queue_res {
         Ok(plan) => plan,
         Err(why) => {
@@ -1247,6 +1268,26 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         }
     };
 
+    // Read again, as sending the public files can take a while: what is kept is what the Worker has now. A change that
+    // is made from here to the upload is not seen, and the upload replaces it. Before the queues are detached, so that a
+    // failure leaves the Worker that is live as it was
+    let (settings, kept) = match kept::read(&api, &name, Some(&settings))
+        .map_err(kept::Stop::from)
+        .and_then(|settings| {
+            let kept = settings.kept(observability.is_some())?;
+            Ok((settings, kept))
+        }) {
+        Ok(read) => read,
+        Err(stop) => {
+            return fail_explained(
+                "reading the Worker's settings to keep them, before the upload (no new Worker was published)",
+                stop.why,
+                stop.hint.as_slice(),
+                &done,
+            )
+        }
+    };
+
     // The Worker is removed from the queues the mode declares as detached (triggers::queue_detached) before the new
     // Worker is sent: the Worker that is live until then still handles their messages, and the new one may not.
     // From then on the messages wait in the queue
@@ -1266,7 +1307,8 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         .iter()
         .map(|key| (first_key_name.as_str(), key.as_str()))
         .collect();
-    let metadata = me.upload_metadata_with_secrets(&main_module, uploaded.as_ref(), &key_sent);
+    let metadata =
+        me.upload_metadata_with(&main_module, uploaded.as_ref(), &key_sent, &kept.fields);
     let form: Vec<(String, &[u8], &'static str)> = modules
         .iter()
         .map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime))
@@ -1375,6 +1417,20 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     done.push("Worker upload");
     if first_key.is_some() {
         println!("Session key: this Worker had none, so {first_key_name} was made and set with this upload (a secret: Cloudflare keeps the value, and it is written nowhere else). Later deploys leave it as it is");
+    }
+    // The settings that stayed, and what the Observability in cloudflare.rs changed. Said here, as they are in effect from
+    // the upload on, also if a later step fails. The upload was taken, so a read that fails now ends nothing
+    for line in &kept.lines {
+        println!("{line}");
+    }
+    if let Some(declared) = observability
+        .as_deref()
+        .filter(|_| settings.has_observability())
+    {
+        match settings.observability_changes(&api, &name, declared) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(why) => println!("warning: the Worker was updated, with the Observability in {}. Only the check of what that changed could not be made ({why})", hermet_build::CONFIG_RS),
+        }
     }
     // What Cloudflare did to the Durable Object classes is said here, not with the result at the end: it is done once
     // the upload is taken, and a later step that fails ends the deploy without a result. A class deleted with its data

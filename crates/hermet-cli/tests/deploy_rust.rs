@@ -58,6 +58,11 @@ impl Mock {
                     "{\"success\":true,\"errors\":[],\"result\":[]}".to_string()
                 } else if req.0 == "GET" && req.1.ends_with("/subdomain") {
                     "{\"success\":true,\"errors\":[],\"result\":{\"enabled\":true,\"previews_enabled\":true}}".to_string()
+                } else if req.1.ends_with("/deployments") {
+                    "{\"success\":true,\"errors\":[],\"result\":{\"deployments\":[{\"versions\":[{\"version_id\":\"a1\"}]}]}}".to_string()
+                } else if req.1.ends_with("/versions/a1") {
+                    "{\"success\":true,\"errors\":[],\"result\":{\"resources\":{\"bindings\":[]}}}"
+                        .to_string()
                 } else if req.1.ends_with("/assets-upload-session") && ask_for_files {
                     let text = String::from_utf8_lossy(&req.2).to_string();
                     let hashes: Vec<String> = text

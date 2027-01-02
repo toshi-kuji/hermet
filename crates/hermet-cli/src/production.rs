@@ -276,11 +276,18 @@ fn connections_of(
     Ok(found)
 }
 
-/// The IDs of the versions of the deployment that serves production: the first in Cloudflare's list.
+/// The IDs of the versions of the deployment that serves production. Empty also when there is no such Worker.
 fn versions(api: &Api, name: &str) -> Result<Vec<String>, String> {
-    let Some(reply) = read(api, &format!("/workers/scripts/{name}/deployments"))? else {
-        return Ok(Vec::new());
-    };
+    let deployments = read(api, &format!("/workers/scripts/{name}/deployments"))?;
+    Ok(match deployments {
+        Some(reply) => serving(&reply)?,
+        None => Vec::new(),
+    })
+}
+
+/// The IDs of the versions that serve production, from the answer about a Worker's deployments: those of the first in
+/// Cloudflare's list. Empty for a Worker that was never deployed.
+pub(crate) fn serving(reply: &Reply) -> Result<Vec<String>, String> {
     let unexpected = || unexpected("the deployments");
     let Some(Json::Arr(deployments)) = reply.result().and_then(|r| r.get("deployments")) else {
         return Err(unexpected());
@@ -306,7 +313,11 @@ fn versions(api: &Api, name: &str) -> Result<Vec<String>, String> {
 
 /// `None`: Cloudflare says that there is no such Worker.
 fn read(api: &Api, path: &str) -> Result<Option<Reply>, String> {
-    let reply = api.call("GET", path, &[], Body::None)?;
+    of_worker(api.call("GET", path, &[], Body::None)?)
+}
+
+/// An answer about a Worker. `None`: Cloudflare says that there is no such Worker.
+pub(crate) fn of_worker(reply: Reply) -> Result<Option<Reply>, String> {
     if reply.ok() {
         Ok(Some(reply))
     } else if reply.codes().contains(&access::NO_SUCH_WORKER) {
@@ -319,6 +330,6 @@ fn read(api: &Api, path: &str) -> Result<Option<Reply>, String> {
     }
 }
 
-fn unexpected(what: &str) -> String {
+pub(crate) fn unexpected(what: &str) -> String {
     format!("Cloudflare's answer about {what} was not in the expected form")
 }

@@ -23,6 +23,13 @@ pub(crate) struct Api {
     client: Client,
 }
 
+/// How often a read of [`Api::get_with_retries`] is sent at most.
+const READ_TRIES: u32 = 3;
+/// How long one of them may take. The answers are small; the client's own limit is for uploads.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest `Retry-After` that is waited for.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
 /// Request body.
 pub(crate) enum Body<'a> {
     None,
@@ -393,6 +400,83 @@ impl Api {
         self.call_as(&self.token, method, path, headers, body)
     }
 
+    /// A `GET` that is tried again when it fails for a passing reason, [`READ_TRIES`] times in all: no answer (the
+    /// connection failed or timed out), HTTP 502, 503 or 504, and HTTP 429 after the time Cloudflare asks to wait. Any
+    /// other answer is returned as it is, at once. `Err`, and why, when there is none to return.
+    ///
+    /// For the reads of the settings a deploy keeps ([`crate::kept`]). Nothing else is sent again by itself.
+    pub(crate) fn get_with_retries(&self, path: &str) -> Result<Reply, String> {
+        self.get_retrying(path, READ_TIMEOUT, &|pause| {
+            if pause.as_secs() >= 5 {
+                println!(
+                    "Cloudflare asks to wait before the next request: {} seconds",
+                    pause.as_secs()
+                );
+            }
+            std::thread::sleep(pause);
+        })
+    }
+
+    fn get_retrying(
+        &self,
+        path: &str,
+        timeout: Duration,
+        wait: &dyn Fn(Duration),
+    ) -> Result<Reply, String> {
+        let url = format!("{}/accounts/{}{path}", self.base, self.account);
+        let get = || -> Result<(Reply, Option<String>), String> {
+            let response = self
+                .client
+                .get(&url)
+                .bearer_auth(&self.token)
+                .timeout(timeout)
+                .send()
+                .map_err(|e| format!("request failed: {}", chain(&e)))?;
+            let status = response.status().as_u16();
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .map(|v| v.to_str().unwrap_or_default().trim().to_string());
+            let raw = response
+                .text()
+                .map_err(|e| format!("cannot read the response: {}", chain(&e)))?;
+            let json = Json::parse(&raw);
+            Ok((Reply { status, json, raw }, retry_after))
+        };
+        let mut pause = Duration::from_secs(1);
+        let mut tries = 1;
+        loop {
+            let mut asked = Duration::ZERO;
+            let why = match get() {
+                Ok((reply, retry_after)) => match reply.status {
+                    502..=504 => reply.describe(),
+                    429 => {
+                        if let Some(text) = retry_after {
+                            // Asking again before that time would not respect it, so a time that is not understood, or
+                            // is too long to sit out, ends the read
+                            asked = match text.parse::<u64>() {
+                                Ok(seconds) if seconds <= LONGEST_WAIT.as_secs() => {
+                                    Duration::from_secs(seconds)
+                                }
+                                Ok(seconds) => return Err(format!("{}; Cloudflare asks to wait {seconds} seconds before the next request", reply.describe())),
+                                Err(_) => return Err(format!("{}; the time Cloudflare asks to wait could not be read", reply.describe())),
+                            };
+                        }
+                        reply.describe()
+                    }
+                    _ => return Ok(reply),
+                },
+                Err(why) => why,
+            };
+            if tries == READ_TRIES {
+                return Err(format!("{why}; tried {tries} times"));
+            }
+            tries += 1;
+            wait(pause.max(asked));
+            pause *= 2;
+        }
+    }
+
     /// A read outside the account: `path` is what follows the API base (`/zones?name=…`).
     pub(crate) fn call_root(&self, path: &str) -> Result<Reply, String> {
         send(
@@ -602,6 +686,103 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    /// A server that closes each connection after one answer: `answers` in order, each the status, the headers and the
+    /// body. `None`: the connection is closed without an answer. Status 0: it answers nothing until the client gives up.
+    /// Returns its address and the number of requests it got.
+    fn one_answer_each(
+        answers: Vec<Option<(u16, &'static str, &'static str)>>,
+    ) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    line.clear();
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                match answer {
+                    None => {}
+                    Some((0, _, _)) => {
+                        let _ = reader.read(&mut [0u8; 1]);
+                    }
+                    Some((status, headers, body)) => {
+                        let _ = write!(stream, "HTTP/1.1 {status} X\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    }
+                }
+            }
+        });
+        (base, asked)
+    }
+
+    #[test]
+    fn a_read_is_tried_again_only_for_a_passing_failure() {
+        const OK: Option<(u16, &str, &str)> = Some((200, "", r#"{"success":true,"result":{}}"#));
+        const FAILED: &str =
+            r#"{"success":false,"errors":[{"code":10013,"message":"mock failure"}]}"#;
+        let status = |status: u16| Some((status, "", FAILED));
+        // The result, how many requests were sent, and the waits in seconds
+        let run = |answers: Vec<Option<(u16, &'static str, &'static str)>>| {
+            let (base, asked) = one_answer_each(answers);
+            let api = Api::for_test(base, "acc123", "token");
+            let waits = Mutex::new(Vec::new());
+            let got = api
+                .get_retrying("/x", Duration::from_millis(300), &|pause| {
+                    waits.lock().unwrap().push(pause.as_secs())
+                })
+                .map(|reply| reply.status);
+            (
+                got,
+                asked.load(Ordering::SeqCst),
+                waits.into_inner().unwrap(),
+            )
+        };
+        assert_eq!(run(vec![OK]), (Ok(200), 1, vec![]));
+        for passing in [
+            None,
+            Some((0, "", "")),
+            status(502),
+            status(503),
+            status(504),
+        ] {
+            assert_eq!(
+                run(vec![passing, passing, OK]),
+                (Ok(200), 3, vec![1, 2]),
+                "{passing:?}"
+            );
+        }
+        // The limit
+        let (got, asked, waits) = run(vec![status(503); 3]);
+        let why = got.unwrap_err();
+        assert_eq!(why, "HTTP 503: mock failure (10013); tried 3 times");
+        assert_eq!((asked, waits), (3, vec![1, 2]));
+        let (got, asked, _) = run(vec![None; 3]);
+        assert!(got.unwrap_err().ends_with("; tried 3 times"));
+        assert_eq!(asked, 3);
+        // Any other answer is the answer
+        for other in [400, 401, 403, 404, 500] {
+            assert_eq!(run(vec![status(other)]), (Ok(other), 1, vec![]), "{other}");
+        }
+        // 429: not before the time Cloudflare asks for
+        let limited = |header| Some((429, header, FAILED));
+        assert_eq!(
+            run(vec![limited("Retry-After: 7\r\n"), limited(""), OK]),
+            (Ok(200), 3, vec![7, 2])
+        );
+        for (header, said) in [
+            ("Retry-After: 300\r\n", "asks to wait 300 seconds"),
+            ("Retry-After: later\r\n", "could not be read"),
+        ] {
+            let (got, asked, waits) = run(vec![limited(header)]);
+            assert!(got.unwrap_err().contains(said));
+            assert_eq!((asked, waits), (1, vec![]));
+        }
+    }
 
     #[test]
     fn a_failure_that_carried_a_secret_is_described_by_its_status_and_codes_only() {
