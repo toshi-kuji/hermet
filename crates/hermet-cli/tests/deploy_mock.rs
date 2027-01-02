@@ -137,7 +137,8 @@ struct Mock {
     /// What the owner makes of them in the dashboard while the public files of the next deploy are sent
     settings_during_deploy: Arc<Mutex<Option<Settings>>>,
     /// Reads of these settings that fail: what the path ends with (or, for `/versions/`, has), which request for it
-    /// (from 1 on), and the answer: a status (0: the connection is closed without one) and a header
+    /// (from 1 on), and the answer: a status (0: the connection is closed without one; 404: there is no such Worker) and
+    /// a header
     failing_reads: Arc<Mutex<Vec<(&'static str, usize, u16, &'static str)>>>,
 }
 
@@ -386,7 +387,8 @@ impl Mock {
                     }
                 }
                 let (status, body) = if let Some((_, _, status, _)) = failing {
-                    (status, "{\"success\":false,\"errors\":[{\"code\":10013,\"message\":\"mock failure\"}],\"result\":null}".to_string())
+                    let code = if status == 404 { 10007 } else { 10013 };
+                    (status, format!("{{\"success\":false,\"errors\":[{{\"code\":{code},\"message\":\"mock failure\"}}],\"result\":null}}"))
                 } else if setting_read.is_some() {
                     if worker_refused.load(std::sync::atomic::Ordering::SeqCst) {
                         (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"result\":null}".to_string())
@@ -2703,6 +2705,27 @@ fn settings_are_kept_against_a_mock_api() {
         "{out}"
     );
     assert!(mock.find(detach).is_empty() && mock.find(&upload).is_empty());
+
+    // A Worker without a version can have settings too. When only one of the two answers still has the Worker in the
+    // second read, what to keep is not known
+    for path in ["/script-settings", "/deployments"] {
+        let mock = start();
+        mock.has_settings(
+            "settings",
+            Settings {
+                versions: Vec::new(),
+                ..all()
+            },
+        );
+        *mock.failing_reads.lock().unwrap() = vec![(path, 2, 404, "")];
+        let (ok, out) = run(&mock);
+        assert!(
+            !ok && out.contains("do not agree on whether the Worker exists")
+                && out.contains("steps already applied: public file upload\n"),
+            "{out}"
+        );
+        assert!(mock.find(detach).is_empty() && mock.find(&upload).is_empty());
+    }
 
     // 5. Passing failures of each read, before and after the public files: tried again, and the deploy goes on
     let mock = start();

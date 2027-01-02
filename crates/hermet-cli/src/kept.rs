@@ -41,7 +41,8 @@ pub(crate) struct Settings {
     /// The versions that serve production, more than one during a gradual deployment. Empty when the Worker does not
     /// exist, and when it has no version yet (a first deploy that stopped before its upload)
     versions: Vec<Version>,
-    worker: WorkerSettings,
+    /// `None`: there is no such Worker
+    worker: Option<WorkerSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,28 +68,34 @@ pub(crate) fn read(api: &Api, name: &str, before: Option<&Settings>) -> Result<S
         (versions, worker.join().expect("a request does not panic"))
     });
     let (versions, worker) = (versions?, worker?);
-    // The two answers must be about the same state. Only between the reads of one deploy can a Worker without a version
-    // appear: the session for its public files makes it
-    let (had_versions, first) = match before {
-        Some(before) => (!before.versions.is_empty(), false),
-        None => (false, true),
-    };
-    let agree = match (&versions, &worker) {
-        (Some(versions), Some(_)) => !(versions.is_empty() && had_versions),
-        (Some(versions), None) => versions.is_empty() && !had_versions,
-        (None, Some(_)) => !first && !had_versions,
-        (None, None) => !had_versions,
-    };
-    if !agree {
-        return Err(
-            "Cloudflare's answers do not agree on whether the Worker has a deployed version"
-                .to_string(),
-        );
+    if !agree(before, versions.as_deref(), worker.as_ref()) {
+        return Err("Cloudflare's answers do not agree on whether the Worker exists and has a deployed version".to_string());
     }
     Ok(Settings {
         versions: versions.unwrap_or_default(),
-        worker: worker.unwrap_or_default(),
+        worker,
     })
+}
+
+/// Whether the answers about the versions and about the Worker's settings (`None`: there is no such Worker) can be true
+/// together, and after what an earlier read of the same deploy gave. If not, something to keep could go unseen.
+fn agree(
+    before: Option<&Settings>,
+    versions: Option<&[Version]>,
+    worker: Option<&WorkerSettings>,
+) -> bool {
+    let same_state = versions.is_some() == worker.is_some();
+    let no_version = versions.is_none_or(<[Version]>::is_empty);
+    match before {
+        None => same_state,
+        // There was no Worker, so there was nothing to keep. The session for the public files makes one without a
+        // version, and one of the two answers can be from before that
+        Some(before) if before.worker.is_none() => same_state || no_version,
+        // A Worker that was there, and a version it had, are still there
+        Some(before) => {
+            same_state && worker.is_some() && (before.versions.is_empty() || !no_version)
+        }
+    }
 }
 
 /// `None`: there is no such Worker.
@@ -184,6 +191,15 @@ impl Settings {
     /// What to send back. `sets_observability`: `cloudflare.rs` sets Observability, which then takes the place of what
     /// the Worker has.
     pub(crate) fn kept(&self, sets_observability: bool) -> Result<Kept, Stop> {
+        // The form of each version's Placement first: another form stops the deploy whichever version has it
+        for placement in self.versions.iter().filter_map(|v| v.placement.as_ref()) {
+            if placement_words(placement).is_none() {
+                return Err(Stop {
+                    why: format!("Placement is set in a form that this version of Hermet does not know how to keep: {}. A deploy would remove it or change it", display_text(&placement.to_string())),
+                    hint: Some("deploy with a newer version of Hermet that knows this form, or turn Placement off in the Worker's settings in the Cloudflare dashboard and deploy again".to_string()),
+                });
+            }
+        }
         self.versions_agree()?;
         let mut kept = Kept::default();
         let mut keep = |name, value: &Json, lines: Vec<String>| {
@@ -200,15 +216,13 @@ impl Settings {
                     .collect();
                 keep("limits", limits, lines);
             }
-            if let Some(placement) = &version.placement {
-                let words = placement_words(placement).ok_or_else(|| Stop {
-                    why: format!("Placement is set in a form that this version of Hermet does not know how to keep: {}. A deploy would remove it or change it", display_text(&placement.to_string())),
-                    hint: Some("deploy with a newer version of Hermet that knows this form, or turn Placement off in the Worker's settings in the Cloudflare dashboard and deploy again".to_string()),
-                })?;
+            let placement = version.placement.as_ref();
+            if let Some((placement, words)) = placement.zip(placement.and_then(placement_words)) {
                 keep("placement", placement, vec![format!("Placement: {words}")]);
             }
         }
-        if let (Some(observability), false) = (&self.worker.observability, sets_observability) {
+        let worker = self.worker.as_ref();
+        if let (Some(observability), false) = (self.observability(), sets_observability) {
             let lines = PARTS
                 .iter()
                 .filter(|(key, _)| part_on(Some(observability), key))
@@ -216,14 +230,14 @@ impl Settings {
                 .collect();
             keep("observability", observability, lines);
         }
-        if self.worker.logpush {
+        if worker.is_some_and(|w| w.logpush) {
             keep(
                 "logpush",
                 &Json::Bool(true),
                 vec!["Logpush: enabled".to_string()],
             );
         }
-        if let Some(tail) = &self.worker.tail_consumers {
+        if let Some(tail) = worker.and_then(|w| w.tail_consumers.as_ref()) {
             let names: Vec<String> = tail
                 .list()
                 .iter()
@@ -280,16 +294,11 @@ impl Settings {
                 &|value| limit(key, value),
             );
         }
-        compare(
-            "Placement",
-            &|v| v.placement.clone(),
-            &|value| match value {
-                None => "not set".to_string(),
-                Some(p) => {
-                    placement_words(p).unwrap_or_else(|| display_text(&p.to_string()).into_owned())
-                }
-            },
-        );
+        compare("Placement", &|v| v.placement.clone(), &|value| {
+            value
+                .and_then(placement_words)
+                .unwrap_or_else(|| "not set".to_string())
+        });
         if differ.is_empty() {
             return Ok(());
         }
@@ -301,7 +310,11 @@ impl Settings {
 
     /// Whether the Worker has an Observability setting.
     pub(crate) fn has_observability(&self) -> bool {
-        self.worker.observability.is_some()
+        self.observability().is_some()
+    }
+
+    fn observability(&self) -> Option<&Json> {
+        self.worker.as_ref()?.observability.as_ref()
     }
 
     /// What changed in Observability when the upload put the one in `cloudflare.rs` (`declared`) in its place: read from
@@ -316,7 +329,7 @@ impl Settings {
             format!("Cloudflare says that the Worker does not exist ({NO_SUCH_WORKER})")
         })?;
         Ok(changes(
-            self.worker.observability.as_ref(),
+            self.observability(),
             after.observability.as_ref(),
             &Json::parse(declared).unwrap_or(Json::Null),
         ))
@@ -496,7 +509,7 @@ mod tests {
     fn with(versions: Vec<Version>, worker: &str) -> Settings {
         Settings {
             versions,
-            worker: worker_settings_of(Some(&json(worker))).unwrap(),
+            worker: Some(worker_settings_of(Some(&json(worker))).unwrap()),
         }
     }
 
@@ -660,6 +673,48 @@ mod tests {
             ),
             "{why}"
         );
+    }
+
+    /// Each is checked by itself, so the order Cloudflare lists them in does not matter.
+    #[test]
+    fn placement_in_another_form_stops_whichever_version_has_it() {
+        let smart = version("a1", "{}", r#"{"placement":{"mode":"smart"}}"#);
+        let other = version("b2", "{}", r#"{"placement":{"mode":"smart","hint":null}}"#);
+        let stop = |versions| with(versions, UNSET).kept(false).unwrap_err();
+        let first = stop(vec![other.clone(), smart.clone()]);
+        assert!(first.why.contains("does not know how to keep"), "{first:?}");
+        assert_eq!(first, stop(vec![smart, other]));
+    }
+
+    #[test]
+    fn two_answers_that_are_not_about_the_same_worker_stop_the_deploy() {
+        let none = Settings::default();
+        let no_version = with(vec![], r#"{"logpush":true}"#);
+        let deployed = with(vec![version("a1", "{}", "{}")], UNSET);
+        // After each earlier read, the answers that let the deploy go on. The deployments say that there is no such Worker
+        // (-), one without a version (0) or one with a version (1); the settings that there is none (-) or one (0)
+        let cases: [(Option<&Settings>, &[&str]); 4] = [
+            (None, &["--", "00", "10"]),
+            // The session for the public files makes the Worker, and one of the two answers can be from before that
+            (Some(&none), &["--", "-0", "0-", "00", "10"]),
+            (Some(&no_version), &["00", "10"]),
+            (Some(&deployed), &["10"]),
+        ];
+        for (before, go_on) in cases {
+            for case in ["--", "-0", "0-", "00", "1-", "10"] {
+                let versions = match &case[..1] {
+                    "-" => None,
+                    "0" => Some(Vec::new()),
+                    _ => Some(deployed.versions.clone()),
+                };
+                let settings = case.ends_with('0').then(WorkerSettings::default);
+                assert_eq!(
+                    agree(before, versions.as_deref(), settings.as_ref()),
+                    go_on.contains(&case),
+                    "{case} after {before:?}"
+                );
+            }
+        }
     }
 
     #[test]
