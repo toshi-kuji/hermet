@@ -1,16 +1,22 @@
 //! The page: the form, and the photos. The photos are a Server Island: a new one is there at once.
 
-use hermet::{context, Markup};
+use hermet::{context, FormState, Markup};
 
 use crate::bindings::DB;
 
 pub struct HomeView {
     caption: String,
-    problem: Markup,
+    caption_invalid: &'static str,
+    caption_described_by: String,
+    photo_invalid: &'static str,
+    photo_described_by: String,
+    caption_error: Markup,
+    photo_error: Markup,
 }
 hermet::template!(HomeView, "pages/home.html", islands { "photos": crate::pages::home::photos });
 
 struct Problem {
+    id: String,
     why: String,
 }
 hermet::template!(Problem, "pages/home/problem.html");
@@ -32,22 +38,23 @@ struct PhotoView {
 hermet::template!(PhotoView, "pages/home/photo.html");
 
 impl HomeView {
-    /// The page for a form that was refused: the caption as it was typed, and the reason
-    pub fn refused(caption: &str, why: &str) -> Self {
+    /// The page with the form as `state` has it: empty for `FormState::blank("")`, or with what was sent and the reason
+    pub fn of(state: &FormState) -> Self {
+        let problem = |id, why| Problem { id, why };
         HomeView {
-            caption: caption.to_string(),
-            problem: Markup::of(&Problem {
-                why: why.to_string(),
-            }),
+            caption: state.value("caption"),
+            caption_invalid: state.invalid("caption"),
+            caption_described_by: state.described_by("caption", ""),
+            photo_invalid: state.invalid("photo"),
+            photo_described_by: state.described_by("photo", ""),
+            caption_error: state.error("caption", problem),
+            photo_error: state.error("photo", problem),
         }
     }
 }
 
 pub async fn load() -> hermet::Result<HomeView> {
-    Ok(HomeView {
-        caption: String::new(),
-        problem: Markup::empty(),
-    })
+    Ok(HomeView::of(&FormState::blank("")))
 }
 
 pub async fn photos(ctx: context::ServerIsland) -> hermet::Result<Markup> {
