@@ -222,26 +222,114 @@ fn urls(of: &Json) -> Vec<String> {
         .collect()
 }
 
+const PREVIEWS_PER_PAGE: usize = 100;
+
+/// Fetches one page of a Worker's Previews. `Ok(None)` means Cloudflare reports `NO_SUCH_WORKER`.
+fn fetch_previews_page(
+    api: &Api,
+    worker: &str,
+    page: usize,
+    per_page: usize,
+) -> Result<Option<(Vec<Preview>, Option<usize>)>, String> {
+    let path = format!("/workers/workers/{worker}/previews?page={page}&per_page={per_page}");
+    let reply = api.call("GET", &path, &[], Body::None)?;
+    if reply.codes().contains(&access::NO_SUCH_WORKER) {
+        return Ok(None);
+    }
+    let raw = items(&reply, "the Worker's Previews")?;
+    let mut parsed = Vec::with_capacity(raw.len());
+    for item in raw {
+        parsed.push(Preview::of(item).ok_or_else(|| unexpected("a Preview"))?);
+    }
+    Ok(Some((parsed, deploy::total_pages(&reply, per_page))))
+}
+
 /// The Worker's Previews. A Preview is looked for in this list by its whole name: the API also takes the text of an
 /// address in the place of a name, and `feature-a` can be the address of a Preview named `feature/A`.
 fn previews(api: &Api, worker: &str) -> Result<Vec<Preview>, String> {
-    const PER_PAGE: usize = 100;
-    let mut all = Vec::new();
-    for page in 1.. {
-        let path = format!("/workers/workers/{worker}/previews?page={page}&per_page={PER_PAGE}");
-        let reply = api.call("GET", &path, &[], Body::None)?;
-        if reply.codes().contains(&access::NO_SUCH_WORKER) {
+    let Some((mut all, total_pages)) = fetch_previews_page(api, worker, 1, PREVIEWS_PER_PAGE)?
+    else {
+        return Ok(Vec::new());
+    };
+    if let Some(total_pages) = total_pages {
+        if total_pages <= 1 {
+            return Ok(all);
+        }
+        let pages: Vec<usize> = (2..=total_pages).collect();
+        let rest = deploy::run_bounded(&pages, |&page| {
+            fetch_previews_page(api, worker, page, PREVIEWS_PER_PAGE)
+                .map(|opt| opt.map(|(items, _)| items))
+        })?;
+        for page_items in rest {
+            let Some(page_items) = page_items else {
+                break;
+            };
+            all.extend(page_items);
+        }
+        return Ok(all);
+    }
+    if all.len() < PREVIEWS_PER_PAGE {
+        return Ok(all);
+    }
+    for page in 2.. {
+        let Some((page_items, _)) = fetch_previews_page(api, worker, page, PREVIEWS_PER_PAGE)?
+        else {
             break;
-        }
-        let items = items(&reply, "the Worker's Previews")?;
-        for item in items {
-            all.push(Preview::of(item).ok_or_else(|| unexpected("a Preview"))?);
-        }
-        if items.len() < PER_PAGE {
+        };
+        let done = page_items.len() < PREVIEWS_PER_PAGE;
+        all.extend(page_items);
+        if done {
             break;
         }
     }
     Ok(all)
+}
+
+/// Finds a Preview by its exact whole name (`preview.name == name`), stopping as soon as it is found.
+fn find_preview(api: &Api, worker: &str, name: &str) -> Result<Option<Preview>, String> {
+    let Some((page1, total_pages)) = fetch_previews_page(api, worker, 1, PREVIEWS_PER_PAGE)? else {
+        return Ok(None);
+    };
+    let page1_len = page1.len();
+    if let Some(found) = page1.into_iter().find(|preview| preview.name == name) {
+        return Ok(Some(found));
+    }
+    if let Some(total_pages) = total_pages {
+        if total_pages <= 1 {
+            return Ok(None);
+        }
+        let remaining: Vec<usize> = (2..=total_pages).collect();
+        for chunk in remaining.chunks(deploy::MAX_API_CONCURRENCY) {
+            let pages = deploy::run_bounded(chunk, |&page| {
+                fetch_previews_page(api, worker, page, PREVIEWS_PER_PAGE)
+            })?;
+            for page in pages {
+                let Some((items, _)) = page else {
+                    return Ok(None);
+                };
+                if let Some(found) = items.into_iter().find(|preview| preview.name == name) {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        return Ok(None);
+    }
+    if page1_len < PREVIEWS_PER_PAGE {
+        return Ok(None);
+    }
+    for page in 2.. {
+        let Some((items, _)) = fetch_previews_page(api, worker, page, PREVIEWS_PER_PAGE)? else {
+            return Ok(None);
+        };
+        let done = items.len() < PREVIEWS_PER_PAGE;
+        if let Some(found) = items.into_iter().find(|preview| preview.name == name) {
+            return Ok(Some(found));
+        }
+        if done {
+            return Ok(None);
+        }
+    }
+    Ok(None)
 }
 
 fn ok(reply: &Reply) -> Result<&Json, String> {
@@ -329,41 +417,52 @@ fn plan(
             production_secrets: Some(Vec::new()),
         });
     };
-    let preview = previews(api, worker_name)
-        .map_err(stop("the Worker's Previews"))?
-        .into_iter()
-        .find(|preview| preview.name == preview_name);
-    let before = match &preview {
-        Some(Preview {
-            id,
-            deployed: Deployed::At(_),
-            ..
-        }) => {
-            // Without them, whether the Preview has its session key and what to remove is not known
-            last_bindings(api, &latest_path(worker_name, id))
-                .map_err(stop("the Preview's last deployment"))?
-        }
-        // Taken for a first deployment, it would get a new session key and lose its secrets
-        Some(Preview {
-            deployed: Deployed::Unknown,
-            ..
-        }) => {
-            return Err(stop("the Preview")(unexpected("whether it was deployed")));
-        }
-        _ => worker.base.clone(),
+    let read_preview = || -> Result<(Option<Preview>, Vec<(String, Json)>), (&'static str, String, Vec<String>)> {
+        let preview = find_preview(api, worker_name, preview_name)
+            .map_err(stop("the Worker's Previews"))?;
+        let before = match &preview {
+            Some(Preview {
+                id,
+                deployed: Deployed::At(_),
+                ..
+            }) => {
+                // Without them, whether the Preview has its session key and what to remove is not known
+                last_bindings(api, &latest_path(worker_name, id))
+                    .map_err(stop("the Preview's last deployment"))?
+            }
+            // Taken for a first deployment, it would get a new session key and lose its secrets
+            Some(Preview {
+                deployed: Deployed::Unknown,
+                ..
+            }) => {
+                return Err(stop("the Preview")(unexpected("whether it was deployed")));
+            }
+            _ => worker.base.clone(),
+        };
+        Ok((preview, before))
     };
-    let production_secrets = if worker.deployed {
-        api.call(
-            "GET",
-            &format!("/workers/scripts/{worker_name}/secrets"),
-            &[],
-            Body::None,
-        )
-        .ok()
-        .filter(Reply::ok)
-        .and_then(|r| r.result().and_then(deploy::secret_names))
+    let ((preview, before), production_secrets) = if worker.deployed {
+        let (preview_res, secrets) = std::thread::scope(|s| {
+            let secrets = s.spawn(|| {
+                api.call(
+                    "GET",
+                    &format!("/workers/scripts/{worker_name}/secrets"),
+                    &[],
+                    Body::None,
+                )
+                .ok()
+                .filter(Reply::ok)
+                .and_then(|r| r.result().and_then(deploy::secret_names))
+            });
+            let preview_res = read_preview();
+            (
+                preview_res,
+                secrets.join().expect("secrets thread panicked"),
+            )
+        });
+        (preview_res?, secrets)
     } else {
-        Some(Vec::new())
+        (read_preview()?, Some(Vec::new()))
     };
     Ok(Plan {
         worker: Some(worker),
@@ -772,8 +871,8 @@ pub(crate) fn put_secret(
         Some(name) => {
             let shown = display_text(name);
             let of = format!("the Preview {shown} of the Worker {worker_name}");
-            let found = match previews(&api, &worker_name) {
-                Ok(previews) => previews.into_iter().find(|preview| preview.name == name),
+            let found = match find_preview(&api, &worker_name, name) {
+                Ok(found) => found,
                 Err(why) => return failed("the list of Previews", &why, NOTHING_SET),
             };
             let Some(preview) = found else {
@@ -1070,8 +1169,8 @@ fn delete(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     };
     const NOTHING: &str = "Nothing was deleted";
-    let found = match previews(&api, &worker) {
-        Ok(previews) => previews.into_iter().find(|preview| preview.name == name),
+    let found = match find_preview(&api, &worker, name) {
+        Ok(found) => found,
         Err(why) => return failed("the list of Previews", &why, NOTHING),
     };
     let Some(preview) = found else {
@@ -1190,7 +1289,7 @@ mod tests {
             assert_eq!(asked, [WORKER, DOMAINS]);
         }
         let secrets = (SECRETS, good("[]"));
-        for (answers, addresses) in [
+        for (answers, prefix) in [
             (
                 &[
                     (WORKER, on(false)),
@@ -1198,17 +1297,22 @@ mod tests {
                     (PREVIEWS, good("[]")),
                     secrets.clone(),
                 ][..],
-                &[WORKER, DOMAINS, PREVIEWS, SECRETS][..],
+                &[WORKER, DOMAINS][..],
             ),
             (
                 &[(WORKER, on(true)), (PREVIEWS, good("[]")), secrets],
-                &[WORKER, PREVIEWS, SECRETS],
+                &[WORKER][..],
             ),
         ] {
             let (result, asked) = planned(&site, &site, answers);
             assert!(result.is_ok());
             // A site without storage: nothing about storage is asked
-            assert_eq!(asked, addresses);
+            assert_eq!(&asked[..prefix.len()], prefix);
+            let mut tail = asked[prefix.len()..].to_vec();
+            tail.sort();
+            let mut expected_tail = vec![PREVIEWS.to_string(), SECRETS.to_string()];
+            expected_tail.sort();
+            assert_eq!(tail, expected_tail);
         }
         // What is not known is not "no address"
         for answers in [
@@ -1712,6 +1816,336 @@ mod tests {
         assert_eq!(
             address("https://a.example.com", "/blog"),
             "https://a.example.com/blog/"
+        );
+    }
+
+    fn preview_item_json(id: &str, name: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","name":"{name}","slug":"{id}","urls":["https://{id}-shop.x.workers.dev"],"deployed_on":null}}"#
+        )
+    }
+
+    #[test]
+    fn plan_overlaps_preview_lookup_and_production_secrets() {
+        use crate::overlap::Overlap;
+
+        let site = config("");
+        let overlap = Arc::new(Overlap::new(2));
+        let overlap_srv = Arc::clone(&overlap);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            let path = path.trim_start_matches("/accounts/acc");
+            match path {
+                WORKER => on(true),
+                PREVIEWS => overlap_srv.call(|| good("[]")),
+                SECRETS => overlap_srv.call(|| good(r#"[{"name":"STRIPE_KEY"}]"#)),
+                other => panic!("unexpected path: {other}"),
+            }
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let planned_ok = plan(&api, &site, &site, "shop", "fix/A").ok().unwrap();
+        assert_eq!(
+            planned_ok.production_secrets,
+            Some(vec!["STRIPE_KEY".to_string()])
+        );
+        assert_eq!(overlap.peak(), 2);
+        assert!(overlap.kept());
+
+        // Fail-fast: no address skips both PREVIEWS and SECRETS.
+        let (res, asked) = planned(&site, &site, &[(WORKER, on(false)), (DOMAINS, good("[]"))]);
+        assert_eq!(res.err().unwrap().0, "no address for Previews");
+        assert!(!asked.iter().any(|p| p == PREVIEWS || p == SECRETS));
+
+        // Fail-fast: production sharing storage skips both PREVIEWS and SECRETS.
+        const D1: &str = "aaaaaaaa-2222-3333-4444-555555555555";
+        let d1_cfg = config(&format!(
+            r#","d1_databases":[{{"binding":"DB","database_id":"{D1}"}}]"#
+        ));
+        let (res, asked) = planned(
+            &d1_cfg,
+            &site,
+            &[
+                (WORKER, on(true)),
+                (
+                    DEPLOYMENTS,
+                    good(r#"{"deployments":[{"versions":[{"version_id":"a1"}]}]}"#),
+                ),
+                (
+                    V1,
+                    good(&format!(
+                        r#"{{"resources":{{"bindings":[{{"type":"d1","name":"DB","id":"{D1}"}}]}}}}"#
+                    )),
+                ),
+            ],
+        );
+        assert_eq!(res.err().unwrap().0, "comparison with production");
+        assert!(!asked.iter().any(|p| p == PREVIEWS || p == SECRETS));
+    }
+
+    #[test]
+    fn find_preview_exits_early_on_page_one_and_scans_page_two() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Case 1: target on page 1 of a 6-page list with result_info -> 1 request total.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                path.contains("page=1&per_page=100"),
+                "should not fetch beyond page 1: {path}"
+            );
+            let mut items: Vec<String> = (0..99)
+                .map(|i| preview_item_json(&format!("p{i}"), &format!("p-{i}")))
+                .collect();
+            items.push(preview_item_json("target", "fix/A"));
+            (
+                200,
+                format!(
+                    r#"{{"success":true,"errors":[],"result":[{}],"result_info":{{"page":1,"per_page":100,"total_count":600,"total_pages":6}}}}"#,
+                    items.join(",")
+                ),
+            )
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let found = find_preview(&api, "shop", "fix/A").unwrap().unwrap();
+        assert_eq!(found.id, "target");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Case 2: full page 1 without result_info, target on page 1 -> 1 request total.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let server = MockServer::start(move |_method, path| {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            assert!(path.contains("page=1&per_page=100"), "{path}");
+            let mut items: Vec<String> = (0..99)
+                .map(|i| preview_item_json(&format!("p{i}"), &format!("p-{i}")))
+                .collect();
+            items.push(preview_item_json("target", "fix/A"));
+            good(&format!("[{}]", items.join(",")))
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let found = find_preview(&api, "shop", "fix/A").unwrap().unwrap();
+        assert_eq!(found.id, "target");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Case 3: page 1 full with result_info (6 pages), target on page 2 -> stops before page 6.
+        let server = MockServer::start(move |_method, path| {
+            let page: usize = path
+                .split("page=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
+            assert!(
+                page <= 5,
+                "should stop after first chunk [2..=5], got page {page}"
+            );
+            let items: Vec<String> = if page == 2 {
+                let mut v: Vec<String> = (0..99)
+                    .map(|i| preview_item_json(&format!("p2-{i}"), &format!("p2-{i}")))
+                    .collect();
+                v.push(preview_item_json("target2", "fix/A"));
+                v
+            } else {
+                (0..100)
+                    .map(|i| preview_item_json(&format!("p{page}-{i}"), &format!("p{page}-{i}")))
+                    .collect()
+            };
+            (
+                200,
+                format!(
+                    r#"{{"success":true,"errors":[],"result":[{}],"result_info":{{"page":{page},"per_page":100,"total_count":600,"total_pages":6}}}}"#,
+                    items.join(",")
+                ),
+            )
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let found = find_preview(&api, "shop", "fix/A").unwrap().unwrap();
+        assert_eq!(found.id, "target2");
+
+        // Case 4: page 1 full without result_info, target on full page 2 -> stops at page 2 (2 requests).
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let server = MockServer::start(move |_method, path| {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let page: usize = path
+                .split("page=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
+            assert!(page <= 2, "should stop at page 2, got page {page}");
+            let items: Vec<String> = if page == 2 {
+                let mut v: Vec<String> = (0..99)
+                    .map(|i| preview_item_json(&format!("q{i}"), &format!("q-{i}")))
+                    .collect();
+                v.push(preview_item_json("target2", "fix/A"));
+                v
+            } else {
+                (0..100)
+                    .map(|i| preview_item_json(&format!("f{i}"), &format!("f-{i}")))
+                    .collect()
+            };
+            good(&format!("[{}]", items.join(",")))
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let found = find_preview(&api, "shop", "fix/A").unwrap().unwrap();
+        assert_eq!(found.id, "target2");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn previews_paginates_with_result_info_and_bounded_concurrency() {
+        use crate::overlap::Overlap;
+
+        // 6 pages (520 previews): page 1 runs first, then pages 2..=6 run via run_bounded with
+        // MAX_API_CONCURRENCY (4) in flight at once. Page 2 finishes after 3 others, proving order is preserved.
+        let overlap = Arc::new(Overlap::new(deploy::MAX_API_CONCURRENCY));
+        let overlap_srv = Arc::clone(&overlap);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            let page: usize = path
+                .split("page=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
+            let start = (page - 1) * 100;
+            let count = (520usize.saturating_sub(start)).min(100);
+            let items: Vec<String> = (start..start + count)
+                .map(|i| preview_item_json(&format!("id-{i}"), &format!("name-{i}")))
+                .collect();
+            let body = format!(
+                r#"{{"success":true,"errors":[],"result":[{}],"result_info":{{"page":{page},"per_page":100,"total_count":520,"total_pages":6}}}}"#,
+                items.join(",")
+            );
+            if page == 1 {
+                return (200, body);
+            }
+            overlap_srv.call(|| {
+                if page == 2 {
+                    overlap_srv.wait_done(deploy::MAX_API_CONCURRENCY - 1);
+                }
+                (200, body)
+            })
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let all = previews(&api, "shop").expect("multi-page preview list succeeds");
+        assert_eq!(all.len(), 520);
+        for (i, preview) in all.iter().enumerate() {
+            assert_eq!(preview.id, format!("id-{i}"));
+            assert_eq!(preview.name, format!("name-{i}"));
+        }
+        assert_eq!(overlap.peak(), deploy::MAX_API_CONCURRENCY);
+        assert!(overlap.kept());
+    }
+
+    #[test]
+    fn preview_plan_benchmark_confirms_concurrency_and_early_exit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        const DELAY: Duration = Duration::from_millis(50);
+        const VERSIONS: usize = 8;
+        const PREVIEW_PAGES: usize = 6;
+        // Sequential baseline: WORKER (1) + DEPLOYMENTS (1) + 8 versions + 1 queue page + 6 preview pages + SECRETS (1) = 18.
+        const BASELINE_REQUESTS: usize = 1 + 1 + VERSIONS + 1 + PREVIEW_PAGES + 1;
+        // Post-fix: early exit skips pages 2..=6 (5 fewer requests) -> 13 requests in 5 RTTs (~250ms vs ~900ms).
+        const EXPECTED_REQUESTS: usize = BASELINE_REQUESTS - (PREVIEW_PAGES - 1);
+
+        let site = config("");
+        let me = config(r#","queues":{"producers":[{"binding":"JOBS","queue":"jobs"}]}"#);
+        let version_entries: Vec<String> = (0..VERSIONS)
+            .map(|i| format!(r#"{{"version_id":"a{i}"}}"#))
+            .collect();
+        let deployments_resp = good(&format!(
+            r#"{{"deployments":[{{"versions":[{}]}}]}}"#,
+            version_entries.join(",")
+        ));
+        let empty_version = good(r#"{"resources":{"bindings":[]}}"#);
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_srv = Arc::clone(&requests);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            requests_srv.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(DELAY);
+            let path = path.trim_start_matches("/accounts/acc");
+            if path == WORKER {
+                return on(true);
+            }
+            if path == DEPLOYMENTS {
+                return deployments_resp.clone();
+            }
+            if path.starts_with("/workers/scripts/shop/versions/") {
+                return empty_version.clone();
+            }
+            if path == QUEUES {
+                return good("[]");
+            }
+            if path == SECRETS {
+                return good("[]");
+            }
+            if path.starts_with("/workers/workers/shop/previews?") {
+                let page: usize = path
+                    .split("page=")
+                    .nth(1)
+                    .and_then(|s| s.split('&').next())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap();
+                let mut items: Vec<String> = (0..99)
+                    .map(|i| preview_item_json(&format!("p{page}-{i}"), &format!("p{page}-{i}")))
+                    .collect();
+                if page == 1 {
+                    items.push(preview_item_json("p-target", "fix/A"));
+                } else {
+                    items.push(preview_item_json(
+                        &format!("p{page}-99"),
+                        &format!("p{page}-99"),
+                    ));
+                }
+                return (
+                    200,
+                    format!(
+                        r#"{{"success":true,"errors":[],"result":[{}],"result_info":{{"page":{page},"per_page":100,"total_count":{},"total_pages":{PREVIEW_PAGES}}}}}"#,
+                        items.join(","),
+                        PREVIEW_PAGES * 100
+                    ),
+                );
+            }
+            panic!("unexpected path: {path}");
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let started = Instant::now();
+        let planned_ok = plan(&api, &me, &site, "shop", "fix/A").ok().unwrap();
+        let elapsed = started.elapsed();
+        let reqs = requests.load(Ordering::SeqCst);
+
+        assert_eq!(planned_ok.preview.as_ref().unwrap().id, "p-target");
+        eprintln!(
+            "preview::plan benchmark (50ms/req, {VERSIONS} versions, {PREVIEW_PAGES} preview pages, 1 queue page): \
+             baseline={BASELINE_REQUESTS} reqs (~{}ms), post-fix={reqs} reqs ({}ms)",
+            DELAY.as_millis() * BASELINE_REQUESTS as u128,
+            elapsed.as_millis()
+        );
+        assert_eq!(
+            reqs, EXPECTED_REQUESTS,
+            "early exit must stop after preview page 1 (expected {EXPECTED_REQUESTS} requests, got {reqs})"
+        );
+        // Sequential execution of 13 requests at 50ms each takes >= 650ms; parallel execution takes ~250ms (5 RTTs).
+        assert!(
+            elapsed < DELAY * 10,
+            "expected concurrent preview::plan to finish well under sequential time (< {}ms), took {}ms",
+            (DELAY * 10).as_millis(),
+            elapsed.as_millis()
         );
     }
 }
