@@ -64,7 +64,7 @@ try "a file that is neither a workflow nor an action" 1 "neither a workflow" "na
 # The examples name the same commit and version as the workflows
 other=0057852bfaa89a56745cba8c7296529d2fc39830
 pair() { # <name> <expected exit> <expected text or ""> <the workflow's steps> <the example's steps>
-  rm -rf "$work"/*
+  rm -rf "${work:?}"/*
   mkdir -p "$work/workflows" "$work/examples"
   job "$4" > "$work/workflows/w.yml"
   job "$5" > "$work/examples/e.yml"

@@ -15,7 +15,13 @@ trap '[ -n "$found" ] && mv "$found.aside" "$found"; rm -f "$LIMIT_RECORD"' EXIT
 trap 'exit 143' TERM INT HUP
 check "no worker-build is on PATH for this run" "$(command -v worker-build >/dev/null 2>&1 && echo no || echo ok)"
 cache="${XDG_CACHE_HOME:-${LOCALAPPDATA:-$HOME/.cache}}"
-own=$(ls "$cache"/hermet/worker-build/*/bin/worker-build* 2>/dev/null | head -1)
+find_own() {
+  local cand
+  for cand in "$cache"/hermet/worker-build/*/bin/worker-build*; do
+    if [ -e "$cand" ]; then echo "$cand"; return 0; fi
+  done
+}
+own=$(find_own)
 check "hermet's own worker-build is not there yet" "$([ -z "$own" ] && echo ok || echo no)" "$own"
 
 first=$(limit 300 "hermet check --deploy" hermet check --deploy)
@@ -27,7 +33,7 @@ limit 1500 "hermet build (installs worker-build)" hermet build >"$log"
 status=$?
 check "hermet build says it installs worker-build" "$(grep -q '^worker-build: installing' "$log" && echo ok || echo no)"
 check "hermet build ends with the site built" "$([ $status -eq 0 ] && grep -q '^Built mode default' "$log" && echo ok || echo no)" "exit $status: $(grep -E '^(Failed|Problems|Built|error)' "$log" | tail -1 | cut -c1-200)"
-own=$(ls "$cache"/hermet/worker-build/*/bin/worker-build* 2>/dev/null | head -1)
+own=$(find_own)
 check "it is under the cache folder now" "$([ -n "$own" ] && echo ok || echo no)" "$own"
 
 again=$(limit 600 "hermet build (again)" hermet build)

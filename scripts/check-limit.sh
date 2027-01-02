@@ -38,7 +38,7 @@ wait
 EOF
 }
 # Waits until the command has written the ids of all its processes (at most 20 s)
-wait_ids() { local want=$((${1})); for i in $(seq 100); do [ "$(wc -l <"$work/ids" 2>/dev/null | tr -d ' ')" -ge "$want" ] && return 0; sleep 0.2; done; return 1; }
+wait_ids() { local want=$((${1})); for _ in $(seq 100); do [ "$(wc -l <"$work/ids" 2>/dev/null | tr -d ' ')" -ge "$want" ] && return 0; sleep 0.2; done; return 1; }
 expected=$([ -n "$windows" ] && echo 4 || echo 5)
 left() { local n=0 id; while read -r id; do alive "$id" && n=$((n + 1)); done <"$work/ids"; echo "$n"; }
 
@@ -90,7 +90,7 @@ dir=$work windows=$windows bash "$here/limit.sh" 60 "a command that is stopped f
 runner=$!
 wait_ids "$expected" || true
 kill -TERM "$runner"
-for i in $(seq 150); do kill -0 "$runner" 2>/dev/null || break; sleep 0.2; done
+for _ in $(seq 150); do kill -0 "$runner" 2>/dev/null || break; sleep 0.2; done
 wait "$runner"
 status=$?
 sleep 1

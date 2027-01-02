@@ -41,7 +41,7 @@ start() {
   hermet dev --no-build --port "$port" "$@" >"$log" 2>&1 &
   pid=$!
   local began=$SECONDS
-  for i in $(seq 240); do grep -q '^Ready' "$log" && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  for _ in $(seq 240); do grep -q '^Ready' "$log" && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   waited="$((SECONDS - began)) s, $(kill -0 "$pid" 2>/dev/null && echo "still running" || echo "it has ended")"
 }
 # The answer of the site for a path: the status (and the type with a second argument). The format is chosen outside
@@ -55,7 +55,7 @@ answer() {
 # left on any system: the process, a workerd, the port. admin.json must be gone on Linux and macOS
 stop() {
   kill -TERM "$pid" 2>/dev/null
-  for i in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
   sleep 2
   check "hermet dev has ended$1" "$(kill -0 "$pid" 2>/dev/null && echo no || echo ok)"
   check "no workerd is left$1" "$(is "$(workerds)" "$before")" "$(workerds) now, $before before"

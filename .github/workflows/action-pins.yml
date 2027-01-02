@@ -1,10 +1,11 @@
 name: Action pins
 
 # Every action from outside is named by a full commit SHA in the workflows, the composite action and the examples of
-# docs/ci-examples (.github/scripts/check-action-pins.mjs says why and how to move a pin).
+# docs/ci-examples (.github/scripts/check-action-pins.mjs says why and how to move a pin). This workflow also runs
+# actionlint on the workflows and example workflows, and shellcheck on every tracked shell script.
 #
 # It is a workflow of its own because CI (ci.yml) does not start for a pull request that changes only workflows, and
-# that is the kind of pull request that changes a pin. The check needs Node.js and one npm package, the YAML
+# that is the kind of pull request that changes a pin. The pin check needs Node.js and one npm package, the YAML
 # parser, whose version and hash are in .github/scripts/package-lock.json. It builds nothing.
 on:
   push:
@@ -16,6 +17,7 @@ on:
       - ".github/scripts/check-action-pins.test.sh"
       - ".github/scripts/package*.json"
       - "docs/ci-examples/**"
+      - "**/*.sh"
   pull_request:
     paths:
       - ".github/workflows/**"
@@ -24,6 +26,7 @@ on:
       - ".github/scripts/check-action-pins.test.sh"
       - ".github/scripts/package*.json"
       - "docs/ci-examples/**"
+      - "**/*.sh"
   workflow_dispatch:
 
 permissions:
@@ -52,3 +55,37 @@ jobs:
         run: bash .github/scripts/check-action-pins.test.sh
       - name: Every uses of an action from outside names a commit (.github/scripts/check-action-pins.mjs)
         run: node .github/scripts/check-action-pins.mjs
+
+  actionlint:
+    name: Lint workflows and CI examples (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $dir/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/actionlint.tar.gz" -C "$dir" actionlint
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Lint workflow files
+        run: actionlint .github/workflows/*.yml docs/ci-examples/*.yml
+
+  shellcheck:
+    name: Lint shell scripts (shellcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint tracked shell scripts
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=style -x -P SCRIPTDIR

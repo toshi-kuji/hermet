@@ -41,6 +41,16 @@ take on instead?
   the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
+- Other pull request checks in `.github/workflows/ci.yml` and
+  `.github/workflows/action-pins.yml` that you can run locally:
+  - `hermet` feature matrix:
+    `for features in "" markdown locales markdown,locales; do cargo test --locked -p hermet ${features:+--features "$features"}; done`
+  - Dependency allowlist: `node scripts/check-deps.mjs`
+  - Example contrast pairs: `node scripts/check-example-contrast.mjs`
+  - Action SHA pins (install the YAML parser once with `npm ci --prefix .github/scripts --ignore-scripts --no-audit --no-fund`):
+    `bash .github/scripts/check-action-pins.test.sh && node .github/scripts/check-action-pins.mjs`
+  - Workflow linting: `actionlint .github/workflows/*.yml docs/ci-examples/*.yml`
+  - Shell script linting: `git ls-files -z '*.sh' | xargs -0 shellcheck --severity=style -x -P SCRIPTDIR`
 
 ## Releases
 

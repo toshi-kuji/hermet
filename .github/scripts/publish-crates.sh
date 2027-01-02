@@ -28,6 +28,8 @@ set -euo pipefail
 # Only the cargo publish invocation below gets it back in its environment.
 export -n CARGO_REGISTRY_TOKEN
 
+# VERSION is provided by the caller's environment.
+# shellcheck disable=SC2153
 version=${VERSION#v}
 index=${CRATES_INDEX:-https://index.crates.io}
 tries=${INDEX_WAIT_TRIES:-60}      # times the index is read while waiting for a version

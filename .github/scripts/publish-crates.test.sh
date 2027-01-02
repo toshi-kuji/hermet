@@ -92,10 +92,10 @@ steps() {
   local c digest
   for c in $all; do
     : > "$work/outputs"
-    GITHUB_OUTPUT="$work/outputs" env -u CARGO_REGISTRY_TOKEN bash "$here/publish-crates.sh" verify "$c" || return $?
+    PATH="$work/bin:$PATH" GITHUB_OUTPUT="$work/outputs" env -u CARGO_REGISTRY_TOKEN bash "$here/publish-crates.sh" verify "$c" || return $?
     digest=$(sed -n 's/^checksum=//p' "$work/outputs")
     if [ "$CARGO_MODE" = missing ]; then digest=; fi
-    VERIFIED_SHA256="$digest" CARGO_REGISTRY_TOKEN=stand-in bash "$here/publish-crates.sh" publish "$c" || return $?
+    PATH="$work/bin:$PATH" VERIFIED_SHA256="$digest" CARGO_REGISTRY_TOKEN=stand-in bash "$here/publish-crates.sh" publish "$c" || return $?
   done
 }
 # run <name> <cargo mode> <expected exit> <expected number of cargo calls> [text the output must have]
@@ -105,7 +105,7 @@ run() {
   # The script's temporary files go under a folder of this test, which must be empty again when the steps have ended
   mkdir -p "$work/tmp"
   local out rc calls left
-  out=$(export TMPDIR="$work/tmp" PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode REAL_CURL="$real_curl" CURL_COUNT="$work/curl-count" CURL_ARGS="$work/curl-args" \
+  out=$(export TMPDIR="$work/tmp" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode REAL_CURL="$real_curl" CURL_COUNT="$work/curl-count" CURL_ARGS="$work/curl-args" \
         VERSION=v9.9.9 CRATES_INDEX="${INDEX_URL:-http://127.0.0.1:$port}" INDEX_WAIT_TRIES="${WAIT_TRIES:-4}" INDEX_WAIT_SECONDS=1
         steps 2>&1)
   rc=$?
@@ -119,7 +119,7 @@ run() {
   if [ "$rc" = "$want_exit" ] && [ "$calls" = "$want_calls" ] && { [ -z "$want_text" ] || grep -q -F "$want_text" <<< "$out"; }; then
     echo "ok    $name"
   else
-    echo "FAIL  $name: exit $rc (want $want_exit), cargo calls $calls (want $want_calls)${want_text:+, text \"$want_text\"}"; echo "$out" | sed 's/^/        /'
+    echo "FAIL  $name: exit $rc (want $want_exit), cargo calls $calls (want $want_calls)${want_text:+, text \"$want_text\"}"; printf '        %s\n' "${out//$'\n'/$'\n'        }"
     failed=1
   fi
 }
@@ -135,7 +135,11 @@ run "none known to the index (404): four are built and published, in order" ok 0
 order=$(sed -e 's/^cargo package --locked --no-verify/cargo compare/' -e 's/^cargo \([a-z]*\) .*\(hermet-[a-z]*\).*/\1:\2/' "$work/calls" | tr '\n' ' ')
 want=""
 for crate in $all; do want+="package:$crate compare:$crate publish:$crate "; done
-[ "$order" = "$want" ] && echo "ok    each crate is built, then published, in the order of the four" || { echo "FAIL  order: $order"; failed=1; }
+if [ "$order" = "$want" ]; then
+  echo "ok    each crate is built, then published, in the order of the four"
+else
+  echo "FAIL  order: $order"; failed=1
+fi
 if [ "$(grep -c -F -- 'cargo publish --locked --no-verify ' "$work/calls")" -eq 4 ] && [ "$(grep -c -F -- 'cargo package --locked --no-verify ' "$work/calls")" -eq 4 ]; then
   echo "ok    each upload and comparison skips building"
 else
@@ -208,10 +212,14 @@ out=$(PATH="$work/bin:$PATH" REAL_CURL="$real_curl" CURL_COUNT="$work/curl-count
 if [ "$rc" = 1 ] && [ ! -s "$work/calls" ] && grep -q -F "does not run with CARGO_REGISTRY_TOKEN set" <<< "$out"; then
   echo "ok    verify refuses to build with the token set"
 else
-  echo "FAIL  verify with the token set: exit $rc"; echo "$out" | sed 's/^/        /'; failed=1
+  echo "FAIL  verify with the token set: exit $rc"; printf '        %s\n' "${out//$'\n'/$'\n'        }"; failed=1
 fi
 out=$(VERSION=v9.9.9 bash "$here/publish-crates.sh" publish hermet 2>&1); rc=$?
-[ "$rc" != 0 ] && grep -q -F "Not one of the four crates: hermet" <<< "$out" && echo "ok    a crate that is not one of the four is refused" || { echo "FAIL  another crate: exit $rc: $out"; failed=1; }
+if [ "$rc" != 0 ] && grep -q -F "Not one of the four crates: hermet" <<< "$out"; then
+  echo "ok    a crate that is not one of the four is refused"
+else
+  echo "FAIL  another crate: exit $rc: $out"; failed=1
+fi
 
 # The workflow runs these steps in this order, and gives the token to the publish steps only
 workflow="$here/../workflows/release.yml"
@@ -221,10 +229,10 @@ job() { awk -v id="$2:" '/^  [a-z_]+:$/ {show=($1==id)} show' "$1"; }
 secrets_block() {
   awk '/^    secrets:/ {show=1; print; next} !/^      / {show=0} show {print}'
 }
-cargo_secret='    secrets:
-      CRATES_IO_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}'
-website_secret='    secrets:
-      WEBSITE_CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}'
+cargo_secret="    secrets:
+      CRATES_IO_PUBLISH_TOKEN: \${{ secrets.CRATES_IO_PUBLISH_TOKEN }}"
+website_secret="    secrets:
+      WEBSITE_CLOUDFLARE_API_TOKEN: \${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}"
 previous=release
 for name in syntax config build cli; do
   needs=release
@@ -233,7 +241,7 @@ for name in syntax config build cli; do
   if ! grep -Fxq "    needs: $needs" <<< "$call" ||
      ! grep -Fxq "    uses: ./.github/workflows/publish-crate.yml" <<< "$call" ||
      ! grep -Fxq "      crate: hermet-$name" <<< "$call" ||
-     ! grep -Fxq '      version: ${{ needs.release.outputs.version }}' <<< "$call" ||
+     ! grep -Fxq "      version: \${{ needs.release.outputs.version }}" <<< "$call" ||
      [ "$(secrets_block <<< "$call")" != "$cargo_secret" ]; then
     echo "FAIL  release chain at hermet-$name"; failed=1
   fi
@@ -256,12 +264,12 @@ if grep -Fq 'release-checks.sh package' <<< "$checks" &&
    ! grep -Eq 'cargo |release-checks.sh (package|locks)' <<< "$release" &&
    ! grep -Eq 'actions/(cache|download-artifact)|contents: write' "$one" &&
    [ "$(grep -c 'persist-credentials: false' "$one")" = 2 ] &&
-   grep -Fq 'checksum: ${{ steps.package.outputs.checksum }}' <<< "$verify" &&
-   grep -Fq 'publish-crates.sh verify "$CRATE"' <<< "$verify" &&
+   grep -Fq "checksum: \${{ steps.package.outputs.checksum }}" <<< "$verify" &&
+   grep -Fq "publish-crates.sh verify \"\$CRATE\"" <<< "$verify" &&
    grep -Fxq '    needs: verify' <<< "$publish" &&
-   grep -Fq 'VERIFIED_SHA256: ${{ needs.verify.outputs.checksum }}' <<< "$publish" &&
+   grep -Fq "VERIFIED_SHA256: \${{ needs.verify.outputs.checksum }}" <<< "$publish" &&
    [ "$(grep -c 'secrets\.' "$one")" = 1 ] &&
-   grep -Fq 'publish-crates.sh publish "$CRATE"' <<< "$publish"; then
+   grep -Fq "publish-crates.sh publish \"\$CRATE\"" <<< "$publish"; then
   echo "ok    separate runners for builds, tagging and uploads"
 else
   echo "FAIL  check the release jobs, permissions and checksum handoff"; failed=1
@@ -272,8 +280,8 @@ fi
 website="$here/../workflows/website.yml"
 deploy=$(job "$website" deploy)
 plan=$(job "$website" plan)
-if grep -Fq 'REF: ${{ github.ref }}' <<< "$plan" &&
-   grep -Fq 'if [ "$REF" != refs/heads/main ]; then' <<< "$plan" &&
+if grep -Fq "REF: \${{ github.ref }}" <<< "$plan" &&
+   grep -Fq "if [ \"\$REF\" != refs/heads/main ]; then" <<< "$plan" &&
    grep -Fq "needs.plan.result == 'success'" <<< "$deploy"; then
   echo "ok    website deployment requires the exact main branch checked in the plan"
 else
@@ -309,11 +317,11 @@ check_environment() {
     echo "FAIL  check the environment and token mapping for $id in $file"; failed=1
   fi
 }
-cargo_mapping='CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_PUBLISH_TOKEN }}'
+cargo_mapping="CARGO_REGISTRY_TOKEN: \${{ secrets.CRATES_IO_PUBLISH_TOKEN }}"
 # Release has the pre-tag check and five named forwards. Each callee has one use.
 check_environment "$workflow" release crates-io "$cargo_mapping" 6
 check_environment "$one" publish crates-io "$cargo_mapping" 1
-check_environment "$website" deploy website-production 'CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}' 1
+check_environment "$website" deploy website-production "CLOUDFLARE_API_TOKEN: \${{ secrets.WEBSITE_CLOUDFLARE_API_TOKEN }}" 1
 
 # Re-running a failed smoke check must leave publication alone and unblock the website only on success.
 smoke=$(sed -n '/^  smoke:$/,/^  website:$/p' "$workflow")
@@ -321,7 +329,7 @@ fresh="$here/../workflows/fresh-sites.yml"
 if grep -qFx '    needs: [release, cli]' <<< "$smoke" &&
    grep -qFx '    permissions: {}' <<< "$smoke" &&
    grep -qFx '    uses: ./.github/workflows/fresh-sites.yml' <<< "$smoke" &&
-   grep -qFx '      version: ${{ needs.release.outputs.version }}' <<< "$smoke" &&
+   grep -qFx "      version: \${{ needs.release.outputs.version }}" <<< "$smoke" &&
    grep -qFx 'permissions: {}' "$fresh" &&
    grep -qFx '  schedule:' "$fresh" &&
    grep -qF 'cargo install hermet-cli' "$fresh" &&
