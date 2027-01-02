@@ -12,7 +12,7 @@ name: Release steps
 on:
   push:
     branches: [main]
-    paths: &release-paths
+    paths:
       - ".github/workflows/release.yml"
       - ".github/workflows/fresh-sites.yml"
       - ".github/workflows/website.yml"
@@ -24,7 +24,6 @@ on:
       - ".github/scripts/release-checks.sh"
       - ".github/scripts/release-checks.test.sh"
   pull_request:
-    paths: *release-paths
   workflow_dispatch:
 
 permissions:
@@ -37,8 +36,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: filter
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run=false
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              .github/workflows/release.yml|.github/workflows/fresh-sites.yml|.github/workflows/website.yml|.github/workflows/publish-crate.yml|.github/workflows/release-steps.yml|.github/workflows/release-checks.yml|.github/scripts/publish-crates.sh|.github/scripts/publish-crates.test.sh|.github/scripts/release-checks.sh|.github/scripts/release-checks.test.sh)
+                run=true
+                break
+                ;;
+            esac
+          done < <(git -c core.quotePath=false diff --no-renames --name-only -z HEAD^1 HEAD)
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   steps:
     name: The Release workflow's publish steps (order, and where the crates.io token goes)
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -53,3 +86,21 @@ jobs:
         run: bash .github/scripts/publish-crates.test.sh
       - name: The checks before the tag (on copies of the files that name the version; and which checks the workflows run)
         run: bash .github/scripts/release-checks.test.sh
+
+  gate:
+    name: Release steps gate
+    needs: [changes, steps]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required jobs
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"' <<< "$NEEDS_JSON")
+          if [ -n "$bad" ]; then
+            echo "::error::Required jobs did not succeed: $(tr '\n' ' ' <<< "$bad")"
+            exit 1
+          fi

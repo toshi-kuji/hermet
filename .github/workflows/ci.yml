@@ -38,7 +38,7 @@ name: CI
 on:
   push:
     branches: [main]
-    paths: &ci-paths
+    paths:
       - "**"
       - "!**/*.md"
       - "examples/guide/content/**"
@@ -57,7 +57,6 @@ on:
       - "!.github/scripts/cloudflare-baseline.mjs"
       - "!.github/scripts/cloudflare-baseline.test.mjs"
   pull_request:
-    paths: *ci-paths
   workflow_dispatch:
     inputs:
       shop_islands_build:
@@ -92,6 +91,52 @@ env:
 # (The split dates from 2026-11-26, when the repository was private and the jobs counted against a monthly allowance.
 # The repository is public now and that reason is gone; the split stays because the pull request has run the rest.)
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: filter
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run=false
+          while IFS= read -r -d '' file; do
+            matched=false
+            case "$file" in *) matched=true ;; esac
+            case "$file" in *.md) matched=false ;; esac
+            case "$file" in
+              examples/guide/content/*|examples/markdown/content/*|examples/offline/content/*) matched=true ;;
+            esac
+            case "$file" in .github/workflows/*) matched=false ;; esac
+            case "$file" in .github/workflows/ci.yml) matched=true ;; esac
+            case "$file" in
+              website/*|docs/beginners-book/practice/*|docs/ci-examples/*|\
+              .github/scripts/publish-crates.sh|.github/scripts/publish-crates.test.sh|\
+              .github/scripts/release-checks.sh|.github/scripts/release-checks.test.sh|\
+              .github/scripts/cloudflare-baseline.md|.github/scripts/cloudflare-baseline.mjs|\
+              .github/scripts/cloudflare-baseline.test.mjs)
+                matched=false ;;
+            esac
+            if [ "$matched" = true ]; then
+              run=true
+              break
+            fi
+          done < <(git -c core.quotePath=false diff --no-renames --name-only -z HEAD^1 HEAD)
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   # Pull requests can restore caches from the default branch, but not from one another.
   tools:
     name: Populate CI tool caches on main
@@ -111,6 +156,8 @@ jobs:
 
   test:
     name: cargo test and differential tests against a browser (V11)
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -214,7 +261,8 @@ jobs:
   guide:
     name: Static generation sample (examples/guide) - generation and checks (Rust, fhl, and Hermet only)
     # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -253,7 +301,8 @@ jobs:
   samples:
     name: Samples in a running Worker, on hermet dev (shop, law, the forms, the knowledge base, languages; macro and build checks)
     # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -520,7 +569,8 @@ jobs:
     # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only. A job of
     # its own because its tests wait for time limits, such as a window of 60 seconds: in `samples` they were 45% of
     # the job, which was the wait for a pull request's result (Issue #703)
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -586,7 +636,8 @@ jobs:
   browser:
     name: Samples in Chromium, on hermet dev (Client Islands' loading, footnotes, the Service Worker, search, login)
     # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -785,7 +836,8 @@ jobs:
   generator:
     name: The static generator, and hermet dev's stand-ins for Cloudflare's services (public files, R2, D1, KV, Rate Limiting)
     # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1002,7 +1054,8 @@ jobs:
     # A job of its own: it builds four copies of sites with production settings, the longest single check of the
     # workflow (about 3 min 20 s of the 12 min the one job of the samples took, 2026-12-06)
     # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1027,3 +1080,21 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test preview -- --nocapture
+
+  gate:
+    name: CI gate
+    needs: [changes, test, guide, samples, websocket, browser, generator, deploy_mock]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required jobs
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"' <<< "$NEEDS_JSON")
+          if [ -n "$bad" ]; then
+            echo "::error::Required jobs did not succeed: $(tr '\n' ' ' <<< "$bad")"
+            exit 1
+          fi

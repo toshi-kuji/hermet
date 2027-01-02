@@ -217,7 +217,7 @@ jobs:
           [[ "$BRANCH" =~ ^automation/crates-[0-9]+-[0-9]+$ ]]
           actual=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
           [[ -n "$EXPECTED_SHA" && "$actual" == "$EXPECTED_SHA" ]]
-          for workflow in ci.yml website.yml; do
+          for workflow in ci.yml website.yml action-pins.yml readme-sql.yml release-checks.yml release-steps.yml; do
             started=$(gh api "repos/$GH_REPO/actions/workflows/$workflow/runs?head_sha=$EXPECTED_SHA&event=workflow_dispatch&per_page=100" \
               --jq '[.workflow_runs[] | select(.conclusion != "cancelled")] | length')
             if [[ "$started" == 0 ]]; then

@@ -51,18 +51,6 @@ on:
       - ".github/scripts/stage-deploy.mjs"
       - ".github/scripts/stage-deploy.test.mjs"
   pull_request:
-    paths:
-      - "website/**"
-      - "docs/beginners-book/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "scripts/playwright.mjs"
-      - "scripts/with-hermet-dev.sh"
-      - ".github/workflows/website.yml"
-      - ".github/actions/hermet-tools/**"
-      - ".github/scripts/stage-deploy.mjs"
-      - ".github/scripts/stage-deploy.test.mjs"
   workflow_dispatch:
   # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch).
   # Release must pass the secret by name. Both entry points use the website-production
@@ -90,8 +78,42 @@ env:
   PLAYWRIGHT_VERSION: 1.63.0
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: filter
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run=false
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              website/*|docs/beginners-book/*|crates/*|Cargo.toml|Cargo.lock|scripts/playwright.mjs|scripts/with-hermet-dev.sh|.github/workflows/website.yml|.github/actions/hermet-tools/*|.github/scripts/stage-deploy.mjs|.github/scripts/stage-deploy.test.mjs)
+                run=true
+                break
+                ;;
+            esac
+          done < <(git -c core.quotePath=false diff --no-renames --name-only -z HEAD^1 HEAD)
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   plan:
     name: Look for the build of this commit
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -113,8 +135,8 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ]; then
             # GitHub expressions compare strings without regard to case.
             if [ "$REF" != refs/heads/main ]; then
-              # The weekly update of the crates (crates.yml) starts the build of its branch. The deploy job needs main
-              if [[ "$REF" =~ ^refs/heads/automation/crates-[0-9]+-[0-9]+$ ]]; then
+              # Automation update workflows (crates.yml, fhl.yml, workerd.yml) dispatch builds on their branches. The deploy job needs main
+              if [[ "$REF" =~ ^refs/heads/automation/(crates-[0-9]+-[0-9]+|fhl-v[0-9]+\.[0-9]+\.[0-9]+|wrangler-[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
                 echo "build=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -138,8 +160,8 @@ jobs:
 
   build:
     name: Build website/ with hermet
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
+    needs: [changes, plan]
+    if: needs.changes.outputs.run == 'true' && needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -304,3 +326,21 @@ jobs:
             echo "Built by run: ${BUILT_RUN:-$GITHUB_RUN_ID}"
             grep -E "Account: |Uploaded public files|Deployed: |workers.dev URL" "$RUNNER_TEMP/deploy.log" || true
           } >> "$GITHUB_STEP_SUMMARY"
+
+  gate:
+    name: Website gate
+    needs: [changes, plan, build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required jobs
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"' <<< "$NEEDS_JSON")
+          if [ -n "$bad" ]; then
+            echo "::error::Required jobs did not succeed: $(tr '\n' ' ' <<< "$bad")"
+            exit 1
+          fi

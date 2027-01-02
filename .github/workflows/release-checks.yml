@@ -25,15 +25,6 @@ name: Release checks
 # A manual run (workflow_dispatch, on any branch) runs the checks except the one for the tag.
 on:
   pull_request:
-    paths:
-      - "crates/*/Cargo.toml"
-      - "website/Cargo.toml"
-      - ".github/cloudflare-baseline.json"
-      - ".github/scripts/cloudflare-baseline*.mjs"
-      - ".github/scripts/release-checks.sh"
-      - ".github/workflows/cloudflare-baseline.yml"
-      - ".github/workflows/release-checks.yml"
-      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
@@ -46,8 +37,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: filter
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          shopt -s extglob
+          run=false
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              crates/+([^/])/Cargo.toml|website/Cargo.toml|.github/cloudflare-baseline.json|.github/scripts/cloudflare-baseline*([^/]).mjs|.github/scripts/release-checks.sh|.github/workflows/cloudflare-baseline.yml|.github/workflows/release-checks.yml|.github/workflows/release.yml)
+                run=true
+                break
+                ;;
+            esac
+          done < <(git -c core.quotePath=false diff --no-renames --name-only -z HEAD^1 HEAD)
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   checks:
     name: The checks of a release, before the merge
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -129,3 +155,21 @@ jobs:
       - name: The crates can be packaged
         if: steps.what.outputs.run == 'yes'
         run: bash .github/scripts/release-checks.sh package
+
+  gate:
+    name: Release checks gate
+    needs: [changes, checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required jobs
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"' <<< "$NEEDS_JSON")
+          if [ -n "$bad" ]; then
+            echo "::error::Required jobs did not succeed: $(tr '\n' ' ' <<< "$bad")"
+            exit 1
+          fi
