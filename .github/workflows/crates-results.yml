@@ -14,7 +14,7 @@ on:
         type: string
         required: true
   workflow_run:
-    workflows: ["CI", "Website", "CLI on macOS and Windows"]
+    workflows: ["CI", "Website", "Dependency audit", "CLI on macOS and Windows"]
     types: [requested, completed]
     branches: ["automation/crates-*"]
   push:

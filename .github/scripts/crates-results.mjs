@@ -15,6 +15,7 @@ const REPO = process.env.GITHUB_REPOSITORY;
 const ROWS = [
   { name: "Linux CI", workflow: "ci.yml", expected: true },
   { name: "Website", workflow: "website.yml", expected: true },
+  { name: "Dependency audit", workflow: "audit.yml", expected: true },
   { name: "macOS", workflow: "cli-os.yml", job: "macos" },
   { name: "Windows", workflow: "cli-os.yml", job: "windows" },
 ];

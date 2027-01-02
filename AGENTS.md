@@ -41,11 +41,6 @@ take on instead?
   the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
-- After updating any lock file, run `cargo audit`,
-  `cargo audit --file crates/hermet-cli/Cargo.lock`, and
-  `cargo audit --file website/Cargo.lock` to check `Cargo.lock`,
-  `crates/hermet-cli/Cargo.lock`, and `website/Cargo.lock` against RustSec
-  advisories.
 
 ## Releases
 
