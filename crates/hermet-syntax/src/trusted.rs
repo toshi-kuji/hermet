@@ -68,14 +68,12 @@ const CHILDREN: &[(&str, &[&str])] = &[
     ("tr", &["td", "th"]),
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
-/// `aria-labelledby` and `aria-describedby` reference `c-…` ids, `aria-hidden` is `"true"` or `"false"`,
-/// and `hidden` is `""` or `"hidden"`.
+/// `aria-labelledby` and `aria-describedby` reference `c-…` ids, and `aria-hidden` is `"true"` or `"false"`.
 const GLOBAL_ATTRS: &[&str] = &[
     "id",
     "class",
     "lang",
     "title",
-    "hidden",
     "aria-label",
     "aria-labelledby",
     "aria-describedby",
@@ -221,7 +219,6 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
         "headers" | "aria-labelledby" | "aria-describedby" => idrefs_ok(v).then_some(()).ok_or_else(|| format!("{attr} must be one or more c-… ids separated by single spaces: {v:?}")),
         "aria-hidden" => matches!(v, "true" | "false").then_some(()).ok_or_else(|| format!("aria-hidden must be true or false: {v:?}")),
-        "hidden" => matches!(v, "" | "hidden").then_some(()).ok_or_else(|| format!("hidden must be empty or hidden: {v:?}")),
         "tabindex" => (v == "0").then_some(()).ok_or_else(|| format!("tabindex must be 0: {v:?}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
         "role" => {
@@ -622,8 +619,6 @@ mod tests {
             "<table><tbody><tr><th scope=\"row\">a</th><td colspan=\"2\">b</td></tr></tbody></table>",
             "<table><thead><tr><th id=\"c-h1\" scope=\"colgroup\" colspan=\"2\">G</th></tr><tr><th id=\"c-h2\" scope=\"col\">A</th><th id=\"c-h3\" scope=\"col\">B</th></tr></thead><tbody><tr><th scope=\"rowgroup\" headers=\"c-h1\">R</th><td headers=\"c-h1 c-h2\">1</td><td headers=\"c-h1 c-h3\">2</td></tr></tbody></table>",
             "<section aria-labelledby=\"c-sec-1 c-sec-2\" aria-describedby=\"c-fn:1\"><h2 id=\"c-sec-1\">Title</h2><p aria-hidden=\"false\">Body <a href=\"#c-fn:1\" aria-label=\"Back\"><span aria-hidden=\"true\">↩</span></a></p></section>",
-            "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\"><span id=\"c-fn:label\" lang=\"en\" hidden=\"\">Footnotes</span><ol><li id=\"c-fn:1\"><p>Note</p></li></ol></section>",
-            "<span hidden=\"hidden\">Footnotes</span>",
             "<p>改行<br>あり</p><hr>",
             "<p><ruby>漢<rt>かん</rt></ruby></p>",
             "<a href=\"https://elaws.e-gov.go.jp/document?lawid=129AC0000000089\">e-Gov</a>",
@@ -738,14 +733,6 @@ mod tests {
             "<p aria-hidden=\"False\">a</p>",
             "<p aria-hidden=\"true \">a</p>",
             "<p aria-hidden=\"1\">a</p>",
-            // hidden: only "" or "hidden", and must use name="value" syntax
-            "<span hidden>a</span>",
-            "<span hidden=\"until-found\">a</span>",
-            "<span hidden=\"true\">a</span>",
-            "<span hidden=\"false\">a</span>",
-            "<span hidden=\"HIDDEN\">a</span>",
-            "<span hidden=\" \">a</span>",
-            "<span hidden=\"hidden \">a</span>",
             // tabindex: only "0", and only on <div> and <pre>
             "<div tabindex=\"\">a</div>",
             "<div tabindex=\"-1\">a</div>",
@@ -909,11 +896,6 @@ mod tests {
             "<table><tbody><tr><td headers=\"c-h1  c-h2\">a</td></tr></tbody></table>",
             "<section aria-labelledby=\"c-sec-1 c-sec-2\" aria-describedby=\"c-fn:1\"><span aria-hidden=\"true\">x</span><span aria-hidden=\"false\">y</span></section>",
             "<p aria-hidden=\"TRUE\">a</p>",
-            "<span id=\"c-fn:label\" lang=\"en\" hidden=\"\">Footnotes</span>",
-            "<span hidden=\"hidden\">Footnotes</span>",
-            "<span hidden=\"until-found\">Footnotes</span>",
-            "<span hidden=\"true\">Footnotes</span>",
-            "<span hidden>Footnotes</span>",
             "<p aria-labelledby=\"sec-1\">a</p>",
             "<p aria-describedby=\"\">a</p>",
             "<div class=\"md-table\" role=\"region\" aria-label=\"a\" tabindex=\"0\"><table><tbody><tr><td>a</td></tr></tbody></table></div>",
@@ -948,18 +930,6 @@ mod tests {
         assert_eq!(
             validate_trusted_html("<p aria-hidden=\"TRUE\">a</p>").unwrap_err(),
             "aria-hidden must be true or false: \"TRUE\"",
-        );
-        assert_eq!(
-            validate_trusted_html("<span hidden=\"until-found\">a</span>").unwrap_err(),
-            "hidden must be empty or hidden: \"until-found\"",
-        );
-        assert_eq!(
-            validate_trusted_html("<span hidden=\"true\">a</span>").unwrap_err(),
-            "hidden must be empty or hidden: \"true\"",
-        );
-        assert_eq!(
-            validate_trusted_html("<span hidden>a</span>").unwrap_err(),
-            "attributes of <span> must be written as name=\"value\"",
         );
         assert_eq!(
             validate_trusted_html(

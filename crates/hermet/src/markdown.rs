@@ -2638,7 +2638,7 @@ mod read {
         let mut numbered: Vec<(&UniCase<String>, &usize)> = w.numbers.iter().collect();
         numbered.sort_by_key(|(_, n)| **n);
         if !numbered.is_empty() {
-            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" hidden=\"\">Footnotes</span>\n<ol>\n");
+            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<div id=\"c-fn:label\" role=\"region\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></div>\n<ol>\n");
             for (label, n) in numbered {
                 let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference {n}\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>");
                 let note = match w.definitions.remove(label) {
@@ -3046,7 +3046,7 @@ mod tests {
                 "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table></div>\n",
                 "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
                 "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
-                "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" hidden=\"\">Footnotes</span>\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
+                "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<div id=\"c-fn:label\" role=\"region\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></div>\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>\n</li>\n</ol>\n</section>\n",
             )
         );
     }
@@ -3266,7 +3266,7 @@ mod tests {
         );
         // A note without a paragraph at its end gets the link back in one of its own
         let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
-        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" hidden=\"\">Footnotes</span>\n<ol>\n"), "{html}");
+        assert!(html.contains("<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<div id=\"c-fn:label\" role=\"region\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></div>\n<ol>\n"), "{html}");
         assert!(html.contains("<li id=\"c-fn:1\">\n<pre tabindex=\"0\"><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a></p>"), "{html}");
     }
 
@@ -3288,7 +3288,7 @@ mod tests {
         .at("/docs/");
         let read = super::read(&folder, true, Some(&LANGUAGES)).unwrap();
         let page = |url: &str| read.pages.iter().find(|page| page.url() == url).unwrap();
-        let expected_section = "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<span id=\"c-fn:label\" lang=\"en\" hidden=\"\">Footnotes</span>\n<ol>\n";
+        let expected_section = "<section class=\"footnotes\" role=\"doc-endnotes\" aria-labelledby=\"c-fn:label\">\n<div id=\"c-fn:label\" role=\"region\" lang=\"en\" aria-label=\"Footnotes\" aria-hidden=\"true\"></div>\n<ol>\n";
         let expected_back = "<a href=\"#c-fnref:1\" role=\"doc-backlink\" lang=\"en\" aria-label=\"Back to reference 1\"><span aria-hidden=\"true\">\u{21a9}\u{fe0e}</span></a>";
         for url in ["/docs/", "/ja/docs/"] {
             let body = page(url).body();

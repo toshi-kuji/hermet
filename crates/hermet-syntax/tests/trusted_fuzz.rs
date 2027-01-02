@@ -154,11 +154,6 @@ const FRAGMENTS: &[&str] = &[
     "<p aria-hidden=\"yes\">",
     "<p aria-hidden=\"TRUE\">",
     "<p aria-hidden=\"\">",
-    "<span hidden=\"\">",
-    "<span hidden=\"hidden\">",
-    "<span hidden=\"until-found\">",
-    "<span hidden=\"true\">",
-    "<span hidden>",
     "<div role=\"region\" aria-label=\"Table\" tabindex=\"0\">",
     "<pre tabindex=\"0\">",
     "<div tabindex=\"-1\">",
@@ -454,10 +449,6 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
     if rng.next() % 8 == 0 {
         let v = if rng.next() % 2 == 0 { "true" } else { "false" };
         a.push_str(&format!(" aria-hidden=\"{v}\""));
-    }
-    if rng.next() % 8 == 0 {
-        let v = if rng.next() % 2 == 0 { "" } else { "hidden" };
-        a.push_str(&format!(" hidden=\"{v}\""));
     }
     if (tag == "div" || tag == "pre") && rng.next() % 4 == 0 {
         a.push_str(" tabindex=\"0\"");
