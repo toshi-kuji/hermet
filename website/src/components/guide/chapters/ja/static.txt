@@ -143,7 +143,7 @@ Cloudflareの利用量は、元画像と幅の組み合わせごとに、月に1
 `hermet dev`は、画像のサイズを変えません。どの幅でも元画像が表示されます。実際の幅は、デプロイして確かめてください。
 
 The sample [`examples/images`](https://github.com/toshi-kuji/hermet/tree/main/examples/images) has both kinds of originals. The README has the full rules ("Images at several widths").
-サンプルの[`examples/images`](https://github.com/toshi-kuji/hermet/tree/main/examples/images)には、R2と`assets/`の両方の例があります。すべての規則は、READMEの「Images at several widths」（英語）にあります。
+サンプルの[`examples/images`](https://github.com/toshi-kuji/hermet/tree/main/examples/images)には、R2と`assets/`の両方の例があります。すべての規則は、READMEの「{en:Images at several widths}」（英語）にあります。
 
 Files at a fixed URL (`public/`)
 固定のURLで配信するファイル（`public/`）
