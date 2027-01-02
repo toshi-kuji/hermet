@@ -12,6 +12,14 @@ mod figures;
 #[cfg(not(target_arch = "wasm32"))]
 static FIGURES: std::sync::OnceLock<figures::Figures> = std::sync::OnceLock::new();
 
+struct BookIndex {
+    ranges: std::collections::HashMap<String, std::ops::Range<usize>>,
+    headings: Vec<(&'static str, &'static str)>,
+}
+
+static BOOK_INDEX_EN: std::sync::OnceLock<BookIndex> = std::sync::OnceLock::new();
+static BOOK_INDEX_JA: std::sync::OnceLock<BookIndex> = std::sync::OnceLock::new();
+
 pub struct Book {
     title: String,
     path: String,
@@ -139,6 +147,52 @@ fn split(s: &str) -> (&str, &str) {
     s.split_once(" — ")
         .or_else(|| s.split_once('　'))
         .unwrap_or(("", s))
+}
+fn folder_of_url(url: &str) -> &str {
+    url.trim_end_matches('/')
+        .rsplit('/')
+        .nth(1)
+        .expect("section in a chapter or appendices")
+}
+fn folder(entry: &MarkdownEntry) -> &str {
+    folder_of_url(entry.url())
+}
+// A chapter or the appendices are one contiguous run in contents.md.
+fn index_chapter_ranges<'a>(
+    folders: impl IntoIterator<Item = &'a str>,
+) -> std::collections::HashMap<String, std::ops::Range<usize>> {
+    let mut ranges = std::collections::HashMap::new();
+    let mut iter = folders.into_iter().enumerate().peekable();
+    while let Some((start, key)) = iter.next() {
+        let mut end = start + 1;
+        while iter.peek().is_some_and(|&(_, next)| next == key) {
+            iter.next();
+            end += 1;
+        }
+        ranges.entry(key.to_owned()).or_insert(start..end);
+    }
+    ranges
+}
+fn index_chapter_headings(outline: &str) -> Vec<(&str, &str)> {
+    outline
+        .lines()
+        .filter_map(|s| s.strip_prefix("### "))
+        .map(split)
+        .collect()
+}
+fn book_index(
+    locale: Lang,
+    outline: &'static str,
+    entries: &[MarkdownEntry],
+) -> &'static BookIndex {
+    let cell = match locale {
+        Lang::En => &BOOK_INDEX_EN,
+        Lang::Ja => &BOOK_INDEX_JA,
+    };
+    cell.get_or_init(|| BookIndex {
+        ranges: index_chapter_ranges(entries.iter().map(folder)),
+        headings: index_chapter_headings(outline),
+    })
 }
 fn section(e: &MarkdownEntry, ja: bool) -> (&str, &str) {
     let title = e.title();
@@ -293,30 +347,15 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
             toc,
         })
     } else {
-        // A chapter or the appendices are one contiguous run in contents.md.
-        fn folder(entry: &MarkdownEntry) -> &str {
-            entry
-                .url()
-                .trim_end_matches('/')
-                .rsplit('/')
-                .nth(1)
-                .expect("section in a chapter or appendices")
-        }
+        let index = book_index(p.locale(), outline, entries);
         let key = folder(p.entry());
-        let start = entries.iter().position(|e| folder(e) == key).unwrap();
-        let n = entries[start..]
-            .iter()
-            .take_while(|e| folder(e) == key)
-            .count();
+        let range = index.ranges[key].clone();
         let (chapter, name) = if let Some(num) = key.strip_prefix("chapter-") {
             let num = num.parse::<usize>().expect("numbered chapter directory");
-            split(
-                outline
-                    .lines()
-                    .filter_map(|s| s.strip_prefix("### "))
-                    .nth(num - 1)
-                    .expect("chapter in contents.md"),
-            )
+            num.checked_sub(1)
+                .and_then(|i| index.headings.get(i))
+                .copied()
+                .expect("chapter in contents.md")
         } else {
             (tr("Appendices", "付録"), tr("Reference", "資料集"))
         };
@@ -344,7 +383,7 @@ pub fn page(p: &MarkdownPage<Lang>) -> Book {
                 .expect("valid book image dimensions and sources"),
             #[cfg(target_arch = "wasm32")]
             body: Markup::empty(),
-            list: list(&entries[start..start + n]),
+            list: list(&entries[range]),
             home: url(&format!("{home}#contents")),
             contents,
             top: tr("Back to top", "ページ上部へ"),
@@ -675,5 +714,94 @@ mod tests {
                 .copied(),
             Some("tree")
         );
+    }
+
+    #[test]
+    fn chapter_headings_index_real_en_and_ja_outlines() {
+        let en_outline = include_str!("../../../docs/beginners-book/en/contents.md");
+        let ja_outline = include_str!("../../../docs/beginners-book/ja/contents.md");
+
+        for outline in [en_outline, ja_outline] {
+            let headings = index_chapter_headings(outline);
+            assert_eq!(headings.len(), 40);
+            for (idx, &heading) in headings.iter().enumerate() {
+                let expected = split(
+                    outline
+                        .lines()
+                        .filter_map(|s| s.strip_prefix("### "))
+                        .nth(idx)
+                        .expect("chapter in contents.md"),
+                );
+                assert_eq!(heading, expected);
+            }
+            assert!(0usize
+                .checked_sub(1)
+                .and_then(|i| headings.get(i))
+                .is_none());
+            assert!((headings.len() + 1)
+                .checked_sub(1)
+                .and_then(|i| headings.get(i))
+                .is_none());
+        }
+
+        assert!(index_chapter_headings("").is_empty());
+    }
+
+    #[test]
+    fn chapter_ranges_index_real_en_and_ja_contents() {
+        let locales = [
+            (
+                "/book/",
+                include_str!("../../../docs/beginners-book/en/contents.md"),
+            ),
+            (
+                "/ja/book/",
+                include_str!("../../../docs/beginners-book/ja/contents.md"),
+            ),
+        ];
+
+        for (prefix, outline) in locales {
+            let urls: Vec<String> = outline
+                .lines()
+                .filter(|l| l.starts_with("- ["))
+                .map(|line| {
+                    let name = line.split_once("](").unwrap().1.split(')').next().unwrap();
+                    let stem = name.strip_suffix(".md").unwrap();
+                    format!("{prefix}{stem}/")
+                })
+                .collect();
+            assert_eq!(urls.len(), 346);
+
+            let ranges = index_chapter_ranges(urls.iter().map(|u| folder_of_url(u)));
+            assert_eq!(ranges.len(), 41);
+            assert_eq!(ranges["appendices"].len(), 13);
+
+            for url in &urls {
+                let key = folder_of_url(url);
+                let start = urls.iter().position(|u| folder_of_url(u) == key).unwrap();
+                let n = urls[start..]
+                    .iter()
+                    .take_while(|u| folder_of_url(u) == key)
+                    .count();
+                assert_eq!(ranges[key], start..start + n);
+            }
+        }
+    }
+
+    #[test]
+    fn chapter_ranges_keeps_first_contiguous_run_and_handles_empty() {
+        assert!(index_chapter_ranges(std::iter::empty()).is_empty());
+
+        let urls = [
+            "/book/chapter-01/01-01/",
+            "/book/chapter-01/01-02/",
+            "/book/chapter-02/02-01/",
+            "/book/chapter-01/01-03/",
+            "/book/chapter-01/01-04/",
+        ];
+        let ranges = index_chapter_ranges(urls.iter().copied().map(folder_of_url));
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges["chapter-01"], 0..2);
+        assert_eq!(ranges["chapter-02"], 2..3);
     }
 }
