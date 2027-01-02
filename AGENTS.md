@@ -41,6 +41,17 @@ take on instead?
   the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
+- To verify MSRV compatibility locally (Rust 1.91, with the
+  `wasm32-unknown-unknown` target installed), run the same checks as the `msrv`
+  job in `.github/workflows/ci.yml`:
+  - Root workspace: `cargo +1.91 check --locked`,
+    `cargo +1.91 check --locked -p hermet` (and with `--features markdown`,
+    `--features locales`, `--features markdown,locales`), and
+    `cargo +1.91 check --locked -p hermet --target wasm32-unknown-unknown`
+    (`hermet-build --features experimental-island-bundle` requires Rust 1.98+
+    via `oxc` and is checked on `stable`).
+  - CLI workspace:
+    `cargo +1.91 check --locked --manifest-path crates/hermet-cli/Cargo.toml`.
 
 ## Releases
 

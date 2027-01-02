@@ -38,6 +38,7 @@ defaults:
 env:
   # Prefer versions that support the rust-version of the workspace (1.91 in the root and the CLI). A preference and not
   # a guarantee: Cargo takes a version that needs a newer Rust when no other fits, and a crate may not say what it needs.
+  # Dispatched runs of .github/workflows/ci.yml enforce MSRV compilation in its `msrv` job so this workflow still builds nothing.
   # The website names no rust-version, so there Cargo compares with the Rust this job installs.
   CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
   CARGO_TERM_COLOR: never
