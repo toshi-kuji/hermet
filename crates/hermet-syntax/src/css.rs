@@ -32,6 +32,8 @@ pub struct Scoped {
 
 /// The renamed name of a local class, derived from the path relative to the project's `src/` and the original name.
 pub fn local_class_name(rel: &str, class: &str) -> String {
+    #[cfg(test)]
+    tests::LOCAL_CLASS_NAME_CALLS.with(|n| n.set(n.get() + 1));
     let digest = sha256(format!("{rel}\0{class}").as_bytes());
     format!(
         "{class}_{:02x}{:02x}{:02x}",
@@ -45,6 +47,7 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
     let mut classes = BTreeSet::new();
     let mut page_classes = BTreeSet::new();
     let mut keyframes = BTreeSet::new();
+    let mut renamed: HashMap<String, String> = HashMap::new();
     let root_classes: BTreeSet<&str> = scan
         .root_class_ranges
         .iter()
@@ -54,21 +57,38 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
                 .filter(|t| !t.contains(['{', '}']))
         })
         .collect();
-    // First pass: check that it can be read, and collect local classes
-    for (css, line) in &scan.styles {
-        parse_stylesheet(
-            css,
+    // Single pass: validate CSS, collect local/page classes and keyframes, and format with renamed local classes
+    let mut css = String::new();
+    for (text, line) in &scan.styles {
+        let parsed = parse_stylesheet(
+            text,
             *line,
             &root_classes,
-            &mut |c, of, out| {
-                match of {
-                    ClassOf::File => classes.insert(c.to_string()),
-                    ClassOf::Page => page_classes.insert(c.to_string()),
-                };
-                out.push_str(c);
+            &mut |c, of, out| match of {
+                ClassOf::File => {
+                    if let Some(existing) = renamed.get(c) {
+                        out.push_str(existing);
+                    } else {
+                        let new_name = local_class_name(rel, c);
+                        out.push_str(&new_name);
+                        classes.insert(c.to_string());
+                        renamed.insert(c.to_string(), new_name);
+                    }
+                }
+                ClassOf::Page => {
+                    if !page_classes.contains(c) {
+                        page_classes.insert(c.to_string());
+                    }
+                    out.push_str(c);
+                }
             },
             &mut keyframes,
         )?;
+        if css.is_empty() {
+            css = parsed;
+        } else {
+            css.push_str(&parsed);
+        }
     }
     // A class cannot be both: the file's own is renamed in its class attributes, and the condition would look for the name
     // as written, on <html> or <body>, and never find it
@@ -85,17 +105,6 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
         return Err(SyntaxError { line: scan.html[..at].matches('\n').count() + 1, msg: "quote the class attribute (an unquoted class cannot be rewritten to local class names)".into() });
     }
     if classes.is_empty() {
-        let mut css = String::new();
-        let mut ignore = BTreeSet::new();
-        for (text, line) in &scan.styles {
-            css.push_str(&parse_stylesheet(
-                text,
-                *line,
-                &root_classes,
-                &mut |c, _, out| out.push_str(c),
-                &mut ignore,
-            )?);
-        }
         return Ok(Scoped {
             html: scan.html,
             css,
@@ -124,28 +133,6 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
                 ),
             });
         }
-    }
-    // Second pass: build the renamed CSS
-    let renamed: HashMap<&str, String> = classes
-        .iter()
-        .map(|c| (c.as_str(), local_class_name(rel, c)))
-        .collect();
-    let mut css = String::new();
-    let mut ignore = BTreeSet::new();
-    for (text, line) in &scan.styles {
-        css.push_str(&parse_stylesheet(
-            text,
-            *line,
-            &root_classes,
-            &mut |c, of, out| {
-                if of == ClassOf::File {
-                    out.push_str(renamed.get(c).map(String::as_str).unwrap_or(c));
-                } else {
-                    out.push_str(c);
-                }
-            },
-            &mut ignore,
-        )?);
     }
     let html = rewrite_class_attrs(&scan.html, &scan.class_ranges, &renamed);
     Ok(Scoped {
@@ -1166,7 +1153,7 @@ fn scan_html(src: &str) -> Result<HtmlScan, SyntaxError> {
 fn rewrite_class_attrs(
     html: &str,
     ranges: &[(usize, usize)],
-    renamed: &HashMap<&str, String>,
+    renamed: &HashMap<String, String>,
 ) -> String {
     let mut out = String::with_capacity(html.len());
     let mut last = 0;
@@ -1289,6 +1276,8 @@ fn parse_stylesheet(
     rename: &mut dyn FnMut(&str, ClassOf, &mut String),
     keyframes: &mut BTreeSet<String>,
 ) -> Result<String, SyntaxError> {
+    #[cfg(test)]
+    tests::PARSE_STYLESHEET_CALLS.with(|n| n.set(n.get() + 1));
     let mut r = Reader {
         s: css,
         b: css.as_bytes(),
@@ -3905,6 +3894,94 @@ mod tests {
                 .contains("is a class of this file in one rule and a class of the page"),
             "{err:?}"
         );
+    }
+
+    thread_local! {
+        pub(super) static PARSE_STYLESHEET_CALLS: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+        pub(super) static LOCAL_CLASS_NAME_CALLS: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
+    fn count_scope_file(rel: &str, src: &str) -> (Result<Scoped, SyntaxError>, usize, usize) {
+        PARSE_STYLESHEET_CALLS.with(|n| n.set(0));
+        LOCAL_CLASS_NAME_CALLS.with(|n| n.set(0));
+        let res = scope_file(rel, src);
+        let parses = PARSE_STYLESHEET_CALLS.with(|n| n.get());
+        let hashes = LOCAL_CLASS_NAME_CALLS.with(|n| n.get());
+        (res, parses, hashes)
+    }
+
+    #[test]
+    fn scope_file_parses_each_style_block_and_hashes_each_local_class_once() {
+        // Styled template with 3 Light DOM <style> blocks, 1 Shadow DOM <style>, repeated local
+        // classes across rules/media queries/blocks, and a page class condition (html.dark).
+        let src = concat!(
+            "<style>\n",
+            ".card { padding: 1rem; }\n",
+            ".card.featured { border-color: #333; }\n",
+            "html.dark .card { background: #111; }\n",
+            "</style>\n",
+            "<div class=\"card featured\"><span class=\"badge\">New</span></div>\n",
+            "<template shadowrootmode=\"open\"><style>.shadow { color: green; }</style><div class=\"shadow\">S</div></template>\n",
+            "<style>\n",
+            ".badge { font-size: 0.75rem; }\n",
+            ".card .badge { font-weight: 700; }\n",
+            "</style>\n",
+            "<style>\n",
+            "@media (min-width: 720px) { .card { padding: 2rem; } .featured { margin: 1rem; } }\n",
+            "</style>\n",
+        );
+        let (res, parses, hashes) = count_scope_file("pages/Catalog.html", src);
+        let scoped = res.unwrap();
+        assert_eq!(
+            parses, 3,
+            "expected 1 parse_stylesheet call per Light DOM <style> block"
+        );
+        assert_eq!(
+            hashes, 3,
+            "expected 1 local_class_name call per unique local class (card, featured, badge)"
+        );
+        assert_eq!(scoped.classes.len(), 3);
+        assert_eq!(scoped.inline_styles, vec![".shadow { color: green; }"]);
+        let card = local_class_name("pages/Catalog.html", "card");
+        let featured = local_class_name("pages/Catalog.html", "featured");
+        let badge = local_class_name("pages/Catalog.html", "badge");
+        assert!(scoped.css.contains(&format!("html.dark .{card}")));
+        assert!(scoped.css.contains(&format!(".{card}.{featured}")));
+        assert!(scoped.css.contains(&format!(".{card} .{badge}")));
+        assert!(scoped
+            .html
+            .contains(&format!("class=\"{card} {featured}\"")));
+        assert!(scoped.html.contains(&format!("class=\"{badge}\"")));
+
+        // Keyframes-only <style> blocks (empty local classes branch) must also parse once per block.
+        let kf_src = concat!(
+            "<style>@keyframes fade { from { opacity: 0; } to { opacity: 1; } }</style>\n",
+            "<style>@keyframes slide { from { transform: translateX(0); } to { transform: translateX(4px); } }</style>\n",
+            "<div>Hello</div>\n",
+        );
+        let (res, parses, hashes) = count_scope_file("pages/Anim.html", kf_src);
+        let scoped = res.unwrap();
+        assert_eq!(
+            parses, 2,
+            "expected 1 parse_stylesheet call per keyframes-only <style> block"
+        );
+        assert_eq!(
+            hashes, 0,
+            "expected 0 local_class_name calls when there are no local classes"
+        );
+        assert!(scoped.classes.is_empty());
+        assert_eq!(scoped.keyframes.len(), 2);
+        assert!(scoped.css.contains("@keyframes fade"));
+        assert!(scoped.css.contains("@keyframes slide"));
+
+        // Plain HTML without <style> blocks must not invoke parse_stylesheet or local_class_name.
+        let (res, parses, hashes) =
+            count_scope_file("pages/Plain.html", "<div class=\"plain\">Hello</div>");
+        assert!(res.is_ok());
+        assert_eq!(parses, 0);
+        assert_eq!(hashes, 0);
     }
 
     #[test]
