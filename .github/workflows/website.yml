@@ -160,6 +160,11 @@ jobs:
       - name: cargo fmt --check
         working-directory: website
         run: cargo fmt --check
+      # The compiler is part of the key of the cache (.github/actions/hermet-tools/action.yml says why)
+      - name: Read the Rust version
+        id: rust
+        run: |
+          rustc -Vv | awk '/^release:/ {r=$2} /^commit-hash:/ {h=$2} END {print "key=" r "-" h}' >> "$GITHUB_OUTPUT"
       # Only PR checks can reuse tools and targets. Push and dispatch builds can be published.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'pull_request'
@@ -170,9 +175,9 @@ jobs:
             ~/.cache/hermet
             crates/hermet-cli/target
             website/target
-          key: website-v2-${{ runner.os }}-${{ hashFiles('website/Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+          key: website-v2-${{ runner.os }}-${{ steps.rust.outputs.key }}-${{ hashFiles('website/Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
           restore-keys: |
-            website-v2-${{ runner.os }}-
+            website-v2-${{ runner.os }}-${{ steps.rust.outputs.key }}-
       - name: hermet (the CLI of this commit)
         run: |
           cargo build --locked --manifest-path crates/hermet-cli/Cargo.toml
@@ -263,7 +268,7 @@ jobs:
             ~/.cache/hermet
             crates/hermet-cli/target
             website/target
-          key: website-v2-${{ runner.os }}-${{ hashFiles('website/Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+          key: website-v2-${{ runner.os }}-${{ steps.rust.outputs.key }}-${{ hashFiles('website/Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
           lookup-only: true
       - name: Save website build cache on main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.website-cache-lookup.outputs.cache-hit != 'true'
@@ -275,7 +280,7 @@ jobs:
             ~/.cache/hermet
             crates/hermet-cli/target
             website/target
-          key: website-v2-${{ runner.os }}-${{ hashFiles('website/Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+          key: website-v2-${{ runner.os }}-${{ steps.rust.outputs.key }}-${{ hashFiles('website/Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
 
   deploy:
     name: Publish to Cloudflare (hermet.build)

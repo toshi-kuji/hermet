@@ -121,6 +121,11 @@ jobs:
         run: |
           cargo fmt --check
           cargo fmt --check --manifest-path crates/hermet-cli/Cargo.toml
+      # The compiler is part of the key of the cache (.github/actions/hermet-tools/action.yml says why)
+      - name: Read the Rust version
+        id: rust
+        run: |
+          rustc -Vv | awk '/^release:/ {r=$2} /^commit-hash:/ {h=$2} END {print "key=" r "-" h}' >> "$GITHUB_OUTPUT"
       # The CLI is a separate workspace (crates/hermet-cli/target). Cache that too (2026-11-23. Before, it was not cached, the CLI's dependencies
       # (HTTP and TLS) were rebuilt every time, and the CLI tests took about 68 s)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -130,9 +135,9 @@ jobs:
             ~/.cargo/git
             target
             crates/hermet-cli/target
-          key: test-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+          key: test-v2-${{ runner.os }}-${{ steps.rust.outputs.key }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
           restore-keys: |
-            test-v2-${{ runner.os }}-
+            test-v2-${{ runner.os }}-${{ steps.rust.outputs.key }}-
       - name: cargo test
         run: cargo test --locked
       # hermet alone (-p hermet), in each combination of its opt-in features: the workspace's cargo test builds hermet once,
