@@ -343,6 +343,9 @@ Cloudflareでは、Workers FreeでもWorkers Paidでも、[`_headers`の規則�
 You can also put the render program in a package of its own. For example, [`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide) keeps the code that converts Markdown to HTML in a separate package.
 描画プログラムは、独立したパッケージに置くこともできます。たとえば[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)は、MarkdownをHTMLに変換するコードを別のパッケージに分けています。
 
+`hermet dev` compiles the render program into `target/hermet-render` in the site folder, even when the rest of Cargo's output goes elsewhere (in a workspace, for example). In that case, `cargo clean` does not delete it. You can delete the folder yourself.
+`hermet dev`は、描画プログラムをサイトのフォルダの`target/hermet-render`にコンパイルします。Cargoのほかの出力先が別の場所になる場合（ワークスペースなど）も同じです。その場合、`cargo clean`を実行しても、このフォルダは削除されません。手動で削除できます。
+
 A render program can give a template HTML that it makes at build time, for example a page body converted from Markdown: `hermet::built_html(converted)`. Hermet checks the HTML against the same list as HTML read from D1 or KV. If it passes, you get a `TrustedHtml`, and a template's `{field}` takes it without escaping. If it does not pass, the error names the tag or attribute. Only a render program has this function; a Worker does not. Rewrite what your converter writes outside the list before the call. [`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide) does this.
 描画プログラムは、Markdownから変換したページの本文のように、ビルド時に作ったHTMLをテンプレートに渡せます: `hermet::built_html(converted)`。Hermetは、D1やKVから読んだHTMLと同じ一覧で検査します。通れば`TrustedHtml`になり、テンプレートの`{field}`にエスケープなしで入ります。通らなければ、エラーにタグか属性の名前が出ます。この関数があるのは描画プログラムだけで、Workerにはありません。変換プログラムが一覧にないものを書く場合は、呼び出す前に書き換えてください。[`examples/guide`](https://github.com/toshi-kuji/hermet/tree/main/examples/guide)がその例です。
 
