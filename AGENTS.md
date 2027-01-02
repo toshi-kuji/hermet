@@ -41,6 +41,10 @@ take on instead?
   the root, `crates/hermet-cli` and `website`. CI checks the format.
 - `cargo test --locked` at the root does not test the CLI
   (`--manifest-path crates/hermet-cli/Cargo.toml`), the website or the examples.
+- Keep the crates in `crates/` working with the Rust version they name
+  (`rust-version`). Newer features of Rust and newer dependencies can break it.
+- When you add a test, check that CI runs it: find its name in the log of the run.
+- After you change a workflow, run `actionlint`.
 
 ## Releases
 
