@@ -1065,6 +1065,16 @@ impl Resolved {
             .collect()
     }
 
+    /// [`Resolved::upload_metadata_with`] without settings to keep.
+    pub fn upload_metadata_with_secrets(
+        &self,
+        main_module: &str,
+        assets: Option<&AssetsUpload>,
+        secrets: &[(&str, &str)],
+    ) -> String {
+        self.upload_metadata_with(main_module, assets, secrets, &[])
+    }
+
     /// [`Resolved::upload_metadata`] with Secrets the upload itself sets (name and value): each becomes a
     /// `secret_text` binding of the Worker in the same step as its code, and the Worker's other Secrets are kept
     /// (`keep_bindings`). `hermet deploy` sends a Worker's first session key this way, so no version of the Worker
@@ -2592,7 +2602,7 @@ id = "kv-alice"
         // A secret the upload itself sets: one more binding, before the others, and the Worker's other secrets are
         // still kept. Without one, the metadata is the same text as above
         let with_key =
-            me.upload_metadata_with("index.js", None, &[("HERMET_SESSION_KEY_1", "k\"1")], &[]);
+            me.upload_metadata_with_secrets("index.js", None, &[("HERMET_SESSION_KEY_1", "k\"1")]);
         assert!(with_key.contains(r#""bindings":[{"name":"HERMET_SESSION_KEY_1","type":"secret_text","text":"k\"1"},{"name":"GREETING","#), "{with_key}");
         assert!(
             with_key.ends_with(r#""keep_bindings":["secret_text","secret_key"]}"#),
