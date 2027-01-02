@@ -11,7 +11,7 @@
 #   through hermet-check-public (plan 5.8, 6.1), then served by hermet dev and asked for (tests/dev.mjs; Node.js runs that
 #   script only). Deploys are in deploy-guide.yml (manual runs)
 #
-# The jobs (2026-12-06): `test` (cargo test and the differential tests), `guide`, and five that were one job until then,
+# The jobs (2026-12-06): `test` (cargo test and the differential tests), `msrv` (cargo check on the declared rust-version), `guide`, and five that were one job until then,
 # named after the shop it began with: `samples` (the samples in a running Worker), `websocket` (the WebSocket routes and
 # the sessions; part of `samples` until 2026-12-31), `browser` (the samples that need Chromium), `generator` (the static
 # generator and hermet dev's stand-ins) and `deploy_mock`. That one job ran its
@@ -85,8 +85,8 @@ env:
   CARGO_TERM_COLOR: always
   PLAYWRIGHT_VERSION: 1.63.0
 
-# Which jobs run on a push to main: `test` and the tool cache warmup. The others (`guide`, `samples`, `websocket`, `browser`, `generator`, `deploy_mock`)
-# ran on the pull request that was merged, and run on manual runs (workflow_dispatch). `test` runs again on main because a pull request was checked against main as it
+# Which jobs run on a push to main: `test`, `msrv`, and the tool cache warmup. The others (`guide`, `samples`, `websocket`, `browser`, `generator`, `deploy_mock`)
+# ran on the pull request that was merged, and run on manual runs (workflow_dispatch). `test` and `msrv` run again on main because a pull request was checked against main as it
 # was at its last run (a pull request run checks the merge of the branch into main, refs/pull/<n>/merge): what main got
 # after that has not been checked together with it.
 # (The split dates from 2026-11-26, when the repository was private and the jobs counted against a monthly allowance.
@@ -212,6 +212,71 @@ jobs:
         run: |
           HERMET_TRUSTED_CASES=60000 HERMET_TRUSTED_OUT="$RUNNER_TEMP/trusted.jsonl" cargo test --locked -p hermet-syntax --test trusted_fuzz -- --nocapture
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-syntax/tests/trusted_browser.mjs "$RUNNER_TEMP/trusted.jsonl"
+
+  msrv:
+    name: MSRV check (rust-version)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read and verify rust-version across crates/
+        id: msrv
+        run: |
+          shopt -s nullglob
+          manifests=(crates/*/Cargo.toml)
+          if [[ ${#manifests[@]} -eq 0 ]]; then
+            echo "::error::No crate manifests found under crates/"
+            exit 1
+          fi
+          msrv=""
+          for manifest in "${manifests[@]}"; do
+            found=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$manifest" | head -1)
+            if [[ -z "$found" ]]; then
+              echo "::error::$manifest does not declare rust-version"
+              exit 1
+            fi
+            if [[ -z "$msrv" ]]; then
+              msrv="$found"
+            elif [[ "$found" != "$msrv" ]]; then
+              echo "::error::$manifest declares rust-version = \"$found\", expected \"$msrv\""
+              exit 1
+            fi
+          done
+          if [[ ! "$msrv" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Unexpected rust-version format: $msrv"
+            exit 1
+          fi
+          echo "version=$msrv" >> "$GITHUB_OUTPUT"
+          echo "Using declared rust-version: $msrv"
+      - name: Rust (MSRV)
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: rustup toolchain install "$MSRV" --profile minimal --target wasm32-unknown-unknown && rustup default "$MSRV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            crates/hermet-cli/target
+          key: msrv-v1-${{ runner.os }}-${{ steps.msrv.outputs.version }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+      - name: cargo check (root workspace crates)
+        run: cargo check --locked
+      - name: cargo check (hermet with each combination of markdown and locales)
+        run: |
+          for features in "" markdown locales markdown,locales; do
+            echo "::group::features: ${features:-none}"
+            cargo check --locked -p hermet ${features:+--features "$features"}
+            echo "::endgroup::"
+          done
+      - name: cargo check (hermet for wasm32-unknown-unknown)
+        run: cargo check --locked -p hermet --target wasm32-unknown-unknown
+      # hermet-build's opt-in `experimental-island-bundle` feature pulls in oxc_* 0.159, which requires rustc 1.98.0;
+      # it is not part of the default build and is checked on stable in the `test` job above.
+      - name: cargo check (CLI, separate workspace)
+        run: cargo check --locked --manifest-path crates/hermet-cli/Cargo.toml
 
   guide:
     name: Static generation sample (examples/guide) - generation and checks (Rust, fhl, and Hermet only)
