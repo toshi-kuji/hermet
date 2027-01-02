@@ -72,6 +72,27 @@ pub const GROUPS: &[Group] = &[
                 },
             },
             Question {
+                id: "rust",
+                en: Text {
+                    question: "Why Rust?",
+                    answer: &[
+                        P("Hermet is built specifically for Cloudflare Workers. Rust is one of the languages Cloudflare officially supports for Workers, and Cloudflare maintains its own Rust SDK, workers-rs. This was a major reason we chose Rust."),
+                        P("Rust's type system also fits Hermet's design well. For example, trying to access a visitor's session from a shared page's `load` or referring to a nonexistent field in an HTML template results in a compile-time error."),
+                        P("One trade-off is the time it takes to learn Rust if you're new to it."),
+                    ],
+                    more: "",
+                },
+                ja: Text {
+                    question: "なぜRustなのですか？",
+                    answer: &[
+                        P("HermetはCloudflare Workers専用のフレームワークです。RustはCloudflareがWorkersで公式にサポートする言語の1つで、Rust SDKのworkers-rsもCloudflare自身が開発しています。これがRustを選んだ大きな理由です。"),
+                        P("Rustの型システムは、Hermetの設計にもよく合っています。たとえば、共有ページの`load`から訪問者のセッションを読み取ろうとしたり、HTMLテンプレートから存在しないフィールドを参照したりすると、コンパイルエラーになります。"),
+                        P("一方で、Rustに馴染みのない開発者には、学習コストがかかります。"),
+                    ],
+                    more: "",
+                },
+            },
+            Question {
                 id: "javascript",
                 en: Text {
                     question: "Does Hermet replace JavaScript?",
