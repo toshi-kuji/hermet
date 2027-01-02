@@ -63,6 +63,21 @@ impl Chapter {
             .1
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn nodes(&self) -> std::result::Result<&'static [crate::llms::Node], &'static str> {
+        use hermet::Template;
+        static NODES: [std::sync::OnceLock<std::result::Result<Vec<crate::llms::Node>, String>>;
+            CHAPTERS.len()] = [const { std::sync::OnceLock::new() }; CHAPTERS.len()];
+        let at = CHAPTERS
+            .iter()
+            .position(|c| c.slug == self.slug)
+            .unwrap_or_else(|| panic!("{} is not in CHAPTERS", self.slug));
+        NODES[at]
+            .get_or_init(|| crate::llms::parse(&(self.body)().to_html()))
+            .as_deref()
+            .map_err(String::as_str)
+    }
+
     fn text(&self, lang: Lang) -> Text {
         let english = Text {
             nav: self.nav,
@@ -89,18 +104,18 @@ impl Chapter {
     }
 
     /// The chapter's text. A text that has no Japanese, or a Japanese text the chapter no longer has, stops the build.
+    #[cfg(test)]
     fn body(&self, lang: Lang) -> Markup {
-        let english = (self.body)();
         match lang {
-            Lang::En => english,
-            #[cfg(not(target_arch = "wasm32"))]
+            Lang::En => (self.body)(),
             Lang::Ja => {
-                use hermet::Template;
-                let page = self.words().fill(&english.to_html());
-                page.unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug))
+                let nodes = self.nodes().expect("valid guide chapter");
+                let (page, _) = self
+                    .words()
+                    .fill_nodes(nodes)
+                    .unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", self.slug));
+                page
             }
-            #[cfg(target_arch = "wasm32")]
-            Lang::Ja => english,
         }
     }
 
@@ -363,13 +378,21 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
         }
         None => Markup::empty(),
     };
-    let body = here.body(lang);
     // Static generation runs natively. Keep the chapter parser out of the Worker.
     #[cfg(not(target_arch = "wasm32"))]
-    let outline =
-        {
-            use hermet::Template;
-            let headings = crate::llms::headings(&body.to_html()).expect("valid guide chapter");
+    let (body, outline) = {
+        let nodes = here.nodes().expect("valid guide chapter");
+        let (body, headings) = match lang {
+            Lang::En => (
+                (here.body)(),
+                crate::llms::headings_from_nodes(nodes).expect("valid guide chapter"),
+            ),
+            Lang::Ja => here
+                .words()
+                .fill_nodes(nodes)
+                .unwrap_or_else(|why| panic!("chapters/ja/{}.txt: {why}", here.slug)),
+        };
+        let outline =
             if headings.len() < 4 {
                 Markup::empty()
             } else {
@@ -385,10 +408,11 @@ pub async fn chapter(ctx: context::BundledPage<Lang>) -> Result<Option<ChapterPa
                     title: lang.pick("On this page", "このページの目次"),
                     links,
                 })
-            }
-        };
+            };
+        (body, outline)
+    };
     #[cfg(target_arch = "wasm32")]
-    let outline = Markup::empty();
+    let (body, outline) = ((here.body)(), Markup::empty());
     let other = lang.pick(Lang::Ja, Lang::En);
     let index = lang.link("/guide");
     Ok(Some(ChapterPage {
@@ -465,16 +489,19 @@ pub fn llms_index() -> std::result::Result<String, String> {
 /// heading and the summary of `llms.txt`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn llms_full() -> std::result::Result<String, String> {
-    use hermet::Template;
-    let sections: Vec<crate::llms::Section> = CHAPTERS
+    let sections: Vec<crate::llms::NodeSection<'_>> = CHAPTERS
         .iter()
-        .map(|c| crate::llms::Section {
-            title: c.title,
-            path: format!("/guide/{}", c.slug),
-            html: (c.body)().to_html(),
+        .map(|c| {
+            let path = c.path();
+            let nodes = c.nodes().map_err(|why| format!("{path}: {why}"))?;
+            Ok(crate::llms::NodeSection {
+                title: c.title,
+                path,
+                nodes,
+            })
         })
-        .collect();
-    crate::llms::full(crate::llms::intro(LLMS_INDEX)?, &sections)
+        .collect::<std::result::Result<_, String>>()?;
+    crate::llms::full_from_nodes(crate::llms::intro(LLMS_INDEX)?, &sections)
 }
 
 #[cfg(test)]
@@ -672,6 +699,62 @@ mod tests {
         assert!(
             index.contains("](https://hermet.build/llms-full.txt): ")
                 && !index.contains("<!-- chapters -->")
+        );
+    }
+
+    #[test]
+    fn fill_nodes_headings_match_llms_headings_for_all_japanese_chapters() {
+        use hermet::Template;
+        for c in &CHAPTERS {
+            let nodes = c.nodes().expect("valid guide chapter");
+            let (markup, headings) = c.words().fill_nodes(nodes).unwrap();
+            let from_html = crate::llms::headings(&markup.to_html()).unwrap();
+            assert_eq!(headings, from_html, "{}", c.slug);
+        }
+    }
+
+    #[test]
+    fn llms_full_from_cached_nodes_matches_html_full() {
+        use hermet::Template;
+        let sections: Vec<crate::llms::Section> = CHAPTERS
+            .iter()
+            .map(|c| crate::llms::Section {
+                title: c.title,
+                path: c.path(),
+                html: (c.body)().to_html(),
+            })
+            .collect();
+        let expected =
+            crate::llms::full(crate::llms::intro(LLMS_INDEX).unwrap(), &sections).unwrap();
+        assert_eq!(llms_full().unwrap(), expected);
+    }
+
+    #[test]
+    fn guide_generation_parses_each_chapter_at_most_once() {
+        let run_build_pass = || {
+            for c in &CHAPTERS {
+                let nodes = c.nodes().expect("valid guide chapter");
+                let _ = crate::llms::headings_from_nodes(nodes).unwrap();
+                let _ = c.words().fill_nodes(nodes).unwrap();
+            }
+            let _ = llms_full().unwrap();
+        };
+
+        crate::llms::reset_parse_calls();
+        run_build_pass();
+        let first_pass = crate::llms::parse_calls();
+        assert!(
+            first_pass <= CHAPTERS.len(),
+            "expected at most {} parses on first pass, got {first_pass}",
+            CHAPTERS.len()
+        );
+
+        crate::llms::reset_parse_calls();
+        run_build_pass();
+        assert_eq!(
+            crate::llms::parse_calls(),
+            0,
+            "expected 0 parses on second pass once chapter nodes are cached"
         );
     }
 }

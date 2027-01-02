@@ -69,14 +69,18 @@ impl Words {
         }
     }
 
-    /// The chapter in Japanese. `html` is the chapter in English.
-    pub fn fill(&self, html: &str) -> Result<Markup, String> {
+    /// The chapter in Japanese, along with its top-level `h2` and `h3` headings for the page outline.
+    pub fn fill_nodes(
+        &self,
+        nodes: &[Node],
+    ) -> Result<(Markup, Vec<(&'static str, String, String)>), String> {
         let mut fill = Fill {
             words: self,
             used: BTreeSet::new(),
             missing: Vec::new(),
+            headings: Vec::new(),
         };
-        let page = fill.blocks(&parse(html)?)?;
+        let page = fill.blocks(nodes, true)?;
         if !fill.missing.is_empty() {
             return Err(format!(
                 "no Japanese for these texts of the chapter:\n{}",
@@ -95,6 +99,14 @@ impl Words {
                 unused.join("\n")
             ));
         }
+        Ok((page, fill.headings))
+    }
+
+    /// The chapter in Japanese. `html` is the chapter in English.
+    #[allow(dead_code)]
+    pub fn fill(&self, html: &str) -> Result<Markup, String> {
+        let nodes = parse(html)?;
+        let (page, _) = self.fill_nodes(&nodes)?;
         Ok(page)
     }
 }
@@ -103,6 +115,7 @@ struct Fill<'a> {
     words: &'a Words,
     used: BTreeSet<String>,
     missing: Vec<String>,
+    headings: Vec<(&'static str, String, String)>,
 }
 
 impl Fill<'_> {
@@ -118,12 +131,8 @@ impl Fill<'_> {
         english
     }
 
-    /// The content of an element that holds a line of text.
-    fn line(&mut self, nodes: &[Node]) -> Result<Markup, String> {
-        self.run(&nodes.iter().collect::<Vec<_>>())
-    }
-
-    fn run(&mut self, nodes: &[&Node]) -> Result<Markup, String> {
+    /// The translated text of a line (with marks), or `None` if empty.
+    fn line_text(&mut self, nodes: &[&Node]) -> Result<Option<String>, String> {
         let mut english = String::new();
         let mut words = false;
         for node in nodes {
@@ -131,26 +140,56 @@ impl Fill<'_> {
         }
         let english = english.split_whitespace().collect::<Vec<_>>().join(" ");
         if english.is_empty() {
-            return Ok(Markup::empty());
+            return Ok(None);
         }
-        let text = if words {
+        Ok(Some(if words {
             self.japanese(english)
         } else {
             english
+        }))
+    }
+
+    /// The content of an element that holds a line of text.
+    fn line(&mut self, nodes: &[Node]) -> Result<Markup, String> {
+        self.run(&nodes.iter().collect::<Vec<_>>())
+    }
+
+    fn run(&mut self, nodes: &[&Node]) -> Result<Markup, String> {
+        let Some(text) = self.line_text(nodes)? else {
+            return Ok(Markup::empty());
         };
-        // The title of a note comes first in it
-        if let Some((title, rest)) = text
-            .strip_prefix("__")
-            .and_then(|text| text.split_once("__"))
-        {
-            return Ok(Markup::each([
-                Markup::of(&Bold {
-                    text: text::inline(Lang::Ja, title),
-                }),
-                text::inline(Lang::Ja, rest),
-            ]));
+        Ok(render_line(&text))
+    }
+
+    fn heading(
+        &mut self,
+        level: &'static str,
+        id: Option<&str>,
+        children: &[Node],
+        top_level: bool,
+    ) -> Result<Markup, String> {
+        let refs: Vec<&Node> = children.iter().collect();
+        let Some(text) = self.line_text(&refs)? else {
+            if top_level {
+                self.headings
+                    .push((level, id.unwrap_or_default().to_owned(), String::new()));
+            }
+            return Ok(Markup::empty());
+        };
+        let markup = render_line(&text);
+        if top_level {
+            if text
+                .strip_prefix("__")
+                .and_then(|text| text.split_once("__"))
+                .is_some()
+            {
+                return Err("<b> inside code".to_string());
+            }
+            let title = text::plain(&text)?;
+            self.headings
+                .push((level, id.unwrap_or_default().to_owned(), title));
         }
-        Ok(text::inline(Lang::Ja, &text))
+        Ok(markup)
     }
 
     /// A text in an attribute, which has no marks.
@@ -164,7 +203,7 @@ impl Fill<'_> {
     }
 
     /// Elements with text between them (the chapter, a list, a table, an item, a note).
-    fn blocks(&mut self, nodes: &[Node]) -> Result<Markup, String> {
+    fn blocks(&mut self, nodes: &[Node], top_level: bool) -> Result<Markup, String> {
         let mut out = Vec::new();
         let mut run: Vec<&Node> = Vec::new();
         for node in nodes {
@@ -175,7 +214,7 @@ impl Fill<'_> {
                     children,
                 } if !matches!(tag.as_str(), "code" | "a" | "strong" | "b") => {
                     out.push(self.run(&std::mem::take(&mut run))?);
-                    out.push(self.block(tag, attrs, children)?);
+                    out.push(self.block(tag, attrs, children, top_level)?);
                 }
                 _ => run.push(node),
             }
@@ -189,30 +228,39 @@ impl Fill<'_> {
         tag: &str,
         attrs: &[(String, String)],
         children: &[Node],
+        top_level: bool,
     ) -> Result<Markup, String> {
         let id = attr(attrs, "id").map(str::to_string);
         let class = attr(attrs, "class");
         Ok(match (tag, id, class) {
             ("p", None, _) => Markup::of(&Paragraph { text: self.line(children)? }),
             ("p", Some(id), _) => Markup::of(&ParagraphId { id, text: self.line(children)? }),
-            ("h2", None, _) => Markup::of(&Heading2 { text: self.line(children)? }),
-            ("h2", Some(id), _) => Markup::of(&Heading2Id { id, text: self.line(children)? }),
-            ("h3", Some(id), _) => Markup::of(&Heading3 { id, text: self.line(children)? }),
-            ("ul", ..) => Markup::of(&List { text: self.blocks(children)? }),
-            ("ol", _, None) => Markup::of(&Numbered { text: self.blocks(children)? }),
-            ("ol", _, Some("doc-steps")) => Markup::of(&Steps { text: self.blocks(children)? }),
-            ("li", ..) => Markup::of(&Item { text: self.blocks(children)? }),
+            ("h2", id, _) => {
+                let text = self.heading("2", id.as_deref(), children, top_level)?;
+                match id {
+                    None => Markup::of(&Heading2 { text }),
+                    Some(id) => Markup::of(&Heading2Id { id, text }),
+                }
+            }
+            ("h3", Some(id), _) => {
+                let text = self.heading("3", Some(&id), children, top_level)?;
+                Markup::of(&Heading3 { id, text })
+            }
+            ("ul", ..) => Markup::of(&List { text: self.blocks(children, false)? }),
+            ("ol", _, None) => Markup::of(&Numbered { text: self.blocks(children, false)? }),
+            ("ol", _, Some("doc-steps")) => Markup::of(&Steps { text: self.blocks(children, false)? }),
+            ("li", ..) => Markup::of(&Item { text: self.blocks(children, false)? }),
             ("div", _, Some("doc-table")) => match children {
-                [Node::Element { tag, children, .. }] if tag == "table" => Markup::of(&Table { label: self.label(attrs, "aria-label")?, text: self.blocks(children)? }),
+                [Node::Element { tag, children, .. }] if tag == "table" => Markup::of(&Table { label: self.label(attrs, "aria-label")?, text: self.blocks(children, false)? }),
                 _ => return Err("a doc-table that holds something besides one table".to_string()),
             },
-            ("thead", ..) => Markup::of(&TableHead { text: self.blocks(children)? }),
-            ("tbody", ..) => Markup::of(&TableBody { text: self.blocks(children)? }),
-            ("tr", ..) => Markup::of(&Row { text: self.blocks(children)? }),
+            ("thead", ..) => Markup::of(&TableHead { text: self.blocks(children, false)? }),
+            ("tbody", ..) => Markup::of(&TableBody { text: self.blocks(children, false)? }),
+            ("tr", ..) => Markup::of(&Row { text: self.blocks(children, false)? }),
             ("th", ..) => Markup::of(&HeaderCell { text: self.line(children)? }),
             ("td", ..) => Markup::of(&Cell { label: self.label(attrs, "data-label")?, text: self.line(children)? }),
             ("div", id, Some("doc-note")) => {
-                let text = self.blocks(children)?;
+                let text = self.blocks(children, false)?;
                 match (id, attr(attrs, "data-kind")) {
                     (None, None) => Markup::of(&Note { text }),
                     (Some(id), None) => Markup::of(&NoteId { id, text }),
@@ -406,6 +454,22 @@ impl Fill<'_> {
         }
         out
     }
+}
+
+fn render_line(text: &str) -> Markup {
+    // The title of a note comes first in it
+    if let Some((title, rest)) = text
+        .strip_prefix("__")
+        .and_then(|text| text.split_once("__"))
+    {
+        return Markup::each([
+            Markup::of(&Bold {
+                text: text::inline(Lang::Ja, title),
+            }),
+            text::inline(Lang::Ja, rest),
+        ]);
+    }
+    text::inline(Lang::Ja, text)
 }
 
 /// Adds a node of a line to `out` with marks, and says whether it has words outside code.
@@ -678,5 +742,37 @@ let id = /* the row */; // 200
                 .unwrap(),
             "twice: One"
         );
+    }
+
+    #[test]
+    fn fill_nodes_collects_top_level_headings_matching_llms_headings() {
+        let html = r#"<h2 id="a">Two <code>x</code></h2><div class="doc-note"><h2 id="nested">Nested</h2></div><h3 id="b">In English</h3>"#;
+        let words = words(
+            "Two `x`\n2つの`x`と\\*\n\nNested\n入れ子\n\nIn English\n{en:Hermet `v1`}について",
+        );
+        let nodes = parse(html).unwrap();
+        let (markup, headings) = words.fill_nodes(&nodes).unwrap();
+        assert_eq!(headings, crate::llms::headings(&markup.to_html()).unwrap());
+        assert_eq!(
+            headings,
+            vec![
+                ("2", "a".to_string(), "2つのxと*".to_string()),
+                ("3", "b".to_string(), "Hermet v1について".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn fill_nodes_rejects_unsupported_tags_in_headings() {
+        let nodes = parse(r#"<h2 id="a">Title</h2>"#).unwrap();
+        for (translated, expected) in [
+            ("**太字**", "<strong> inside code"),
+            ("[リンク](/faq)", "<a> inside code"),
+            ("{en:[Link](/faq)}", "<a> inside code"),
+            ("__見出し__続き", "<b> inside code"),
+        ] {
+            let w = words(Box::leak(format!("Title\n{translated}").into_boxed_str()));
+            assert_eq!(w.fill_nodes(&nodes).err().unwrap(), expected);
+        }
     }
 }

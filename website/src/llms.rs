@@ -9,18 +9,45 @@
 pub const ORIGIN: &str = "https://hermet.build";
 
 /// One chapter to include: the heading of its page, its path (`/guide/pages`) and its body as HTML.
+#[allow(dead_code)]
 pub struct Section {
     pub title: &'static str,
     pub path: String,
     pub html: String,
 }
 
+/// One chapter to include from already-parsed DOM nodes.
+pub struct NodeSection<'a> {
+    pub title: &'static str,
+    pub path: String,
+    pub nodes: &'a [Node],
+}
+
 /// `llms-full.txt`: `intro` (the heading and the summary of `llms.txt`), then each chapter under a `##` heading with
 /// its URL. The chapters' own headings go one level lower than on the page (`<h2>` is `###`).
+#[allow(dead_code)]
 pub fn full(intro: &str, sections: &[Section]) -> Result<String, String> {
+    let parsed: Vec<Vec<Node>> = sections
+        .iter()
+        .map(|section| parse(&section.html).map_err(|why| format!("{}: {why}", section.path)))
+        .collect::<Result<_, _>>()?;
+    let node_sections: Vec<NodeSection<'_>> = sections
+        .iter()
+        .zip(&parsed)
+        .map(|(section, nodes)| NodeSection {
+            title: section.title,
+            path: section.path.clone(),
+            nodes,
+        })
+        .collect();
+    full_from_nodes(intro, &node_sections)
+}
+
+/// `llms-full.txt` from pre-parsed chapter DOM nodes.
+pub fn full_from_nodes(intro: &str, sections: &[NodeSection<'_>]) -> Result<String, String> {
     let mut out = format!("{}\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n", intro.trim_end());
     for section in sections {
-        let body = markdown(&section.html, &section.path)
+        let body = markdown_from_nodes(section.nodes, &section.path)
             .map_err(|why| format!("{}: {why}", section.path))?;
         out.push_str(&format!(
             "\n## {}\n\nSource: <{ORIGIN}{}>\n\n{body}\n",
@@ -104,15 +131,28 @@ fn entries_only(manuscript: &str) -> Result<(), String> {
 }
 
 /// A chapter's HTML as Markdown. `path` is the chapter's own path, for links to a heading of the same chapter (`#id`).
+#[allow(dead_code)]
 pub fn markdown(html: &str, path: &str) -> Result<String, String> {
     let nodes = parse(html)?;
-    Ok(blocks(&nodes, path)?.join("\n\n"))
+    markdown_from_nodes(&nodes, path)
+}
+
+/// A chapter's parsed DOM nodes as Markdown.
+pub fn markdown_from_nodes(nodes: &[Node], path: &str) -> Result<String, String> {
+    Ok(blocks(nodes, path)?.join("\n\n"))
 }
 
 /// Reuse the chapter parser for the static page outline. Keep inline code as plain text.
+#[allow(dead_code)]
 pub fn headings(html: &str) -> Result<Vec<(&'static str, String, String)>, String> {
+    let nodes = parse(html)?;
+    headings_from_nodes(&nodes)
+}
+
+/// Collect top-level `h2` and `h3` headings from parsed chapter DOM nodes. Keep inline code as plain text.
+pub fn headings_from_nodes(nodes: &[Node]) -> Result<Vec<(&'static str, String, String)>, String> {
     let mut headings = Vec::new();
-    for node in parse(html)? {
+    for node in nodes {
         let Node::Element {
             tag,
             attrs,
@@ -127,10 +167,10 @@ pub fn headings(html: &str) -> Result<Vec<(&'static str, String, String)>, Strin
             _ => continue,
         };
         let mut title = String::new();
-        plain(&children, &mut title)?;
+        plain(children, &mut title)?;
         headings.push((
             level,
-            attr(&attrs, "id").unwrap_or_default().to_owned(),
+            attr(attrs, "id").unwrap_or_default().to_owned(),
             title,
         ));
     }
@@ -175,7 +215,24 @@ const TAGS: [(&str, &[&str]); 20] = [
     ("b", &[]),
 ];
 
+#[cfg(test)]
+thread_local! {
+    static PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn parse_calls() -> usize {
+    PARSE_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub fn reset_parse_calls() {
+    PARSE_CALLS.with(|count| count.set(0));
+}
+
 pub fn parse(html: &str) -> Result<Vec<Node>, String> {
+    #[cfg(test)]
+    PARSE_CALLS.with(|count| count.set(count.get() + 1));
     // The open elements (name, attributes, children so far), innermost last; the first entry holds the top level
     type Open = (String, Vec<(String, String)>, Vec<Node>);
     let mut open: Vec<Open> = vec![(String::new(), Vec::new(), Vec::new())];

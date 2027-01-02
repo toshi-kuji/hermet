@@ -140,6 +140,77 @@ pub fn inline(lang: Lang, text: &str) -> Markup {
     Markup::each(parts)
 }
 
+/// Plain text of a line with inline marks, keeping code spans and language spans as text and rejecting markup
+/// elements that `llms::headings` does not allow (`<strong>`, `<a>`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn plain(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    plain_into(text, &mut out)?;
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn plain_into(text: &str, out: &mut String) -> Result<(), String> {
+    let mut rest = text;
+    while let Some(at) = rest.find(['`', '[', '*', '\\', '{']) {
+        let (before, mark) = rest.split_at(at);
+        out.push_str(before);
+        if let Some(escaped) = mark.strip_prefix('\\') {
+            let (character, after) = escaped
+                .split_at_checked(1)
+                .unwrap_or_else(|| panic!("a \\ at the end: {text}"));
+            out.push_str(character);
+            rest = after;
+            continue;
+        }
+        if mark.starts_with('`') {
+            let quote = &mark[..mark.len() - mark.trim_start_matches('`').len()];
+            let (code, after) = mark[quote.len()..]
+                .split_once(quote)
+                .unwrap_or_else(|| panic!("a ` that is not closed: {text}"));
+            let code = if quote.len() > 1 {
+                code.trim_matches(' ')
+            } else {
+                code
+            };
+            out.push_str(code);
+            rest = after;
+        } else if let Some(strong) = mark.strip_prefix("**") {
+            let _ = strong
+                .split_once("**")
+                .unwrap_or_else(|| panic!("a ** that is not closed: {text}"));
+            return Err("<strong> inside code".to_string());
+        } else if let Some(link) = mark.strip_prefix('[') {
+            let (_, link) = link
+                .split_once("](")
+                .unwrap_or_else(|| panic!("a [ that is no link: {text}"));
+            let _ = link
+                .split_once(')')
+                .unwrap_or_else(|| panic!("a link that is not closed: {text}"));
+            return Err("<a> inside code".to_string());
+        } else if let Some(tagged) = mark.strip_prefix('{') {
+            let end =
+                closing_brace(tagged).unwrap_or_else(|| panic!("a {{ that is not closed: {text}"));
+            let (inner, after) = (&tagged[..end], &tagged[end + 1..]);
+            let (tag, content) = inner
+                .split_once(':')
+                .unwrap_or_else(|| panic!("a language mark without a tag: {text}"));
+            let _ =
+                language_tag(tag).unwrap_or_else(|| panic!("unknown language tag `{tag}`: {text}"));
+            assert!(!content.is_empty(), "empty language mark: {text}");
+            if single_link(content).is_some() {
+                return Err("<a> inside code".to_string());
+            }
+            plain_into(content, out)?;
+            rest = after;
+        } else {
+            panic!("a * alone: {text}");
+        }
+    }
+    out.push_str(rest);
+    Ok(())
+}
+
 /// The byte index of the `}` that closes a `{...}` mark, skipping escaped characters, code spans and nested `{...}`.
 fn closing_brace(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -349,5 +420,21 @@ mod tests {
     #[should_panic(expected = "empty language mark")]
     fn empty_language_mark_panics() {
         let _ = inline(Lang::Ja, "{en:}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn plain_extracts_heading_text_and_rejects_unsupported_tags() {
+        assert_eq!(
+            plain(r#"2 \* 3, `x<y>`, `` a`b `` and {en:for `a { b }` and \[::1]}"#).unwrap(),
+            "2 * 3, x<y>, a`b and for a { b } and [::1]"
+        );
+        assert_eq!(plain("**bold**").unwrap_err(), "<strong> inside code");
+        assert_eq!(plain("[link](/faq)").unwrap_err(), "<a> inside code");
+        assert_eq!(plain("{en:[link](/faq)}").unwrap_err(), "<a> inside code");
+        assert_eq!(
+            plain("{en:see **bold**}").unwrap_err(),
+            "<strong> inside code"
+        );
     }
 }
