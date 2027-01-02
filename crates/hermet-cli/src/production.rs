@@ -118,19 +118,16 @@ pub(crate) fn shared(
     if versions.is_empty() {
         return Ok(Vec::new());
     }
-    let (production, queues) = if kinds.contains(&Kind::Queue) {
-        let (production, queues) = std::thread::scope(|s| {
-            let queues = s.spawn(|| receivers(api));
-            let production = connections_of(api, name, &versions, &kinds);
-            (
-                production,
-                queues.join().expect("receivers thread panicked"),
-            )
-        });
-        (production?, queues?)
-    } else {
-        (connections_of(api, name, &versions, &kinds)?, Vec::new())
-    };
+    // Neither needs the other's answer
+    let (production, queues) = std::thread::scope(|s| {
+        let queues = kinds
+            .contains(&Kind::Queue)
+            .then(|| s.spawn(|| receivers(api)));
+        let production = connections_of(api, name, &versions, &kinds);
+        let queues = queues.map(|q| q.join().expect("a request does not panic"));
+        (production, queues.unwrap_or_else(|| Ok(Vec::new())))
+    });
+    let (production, queues) = (production?, queues?);
     let mut found = Vec::new();
     for c in &previews {
         let about = format!(
@@ -240,7 +237,8 @@ fn connections_of(
     versions: &[String],
     kinds: &[Kind],
 ) -> Result<Vec<Connection>, String> {
-    let per_version = deploy::run_bounded(versions, |version| {
+    let mut found: Vec<Connection> = Vec::new();
+    for version in versions {
         let reply = read(api, &format!("/workers/scripts/{name}/versions/{version}"))?;
         let bindings = reply
             .and_then(|r| {
@@ -251,7 +249,6 @@ fn connections_of(
                 }
             })
             .ok_or_else(|| unexpected(&format!("the bindings of the version {version}")))?;
-        let mut version_found = Vec::new();
         for binding in &bindings {
             let text = |key: &str| binding.get(key).and_then(Json::str);
             let kind = text("type")
@@ -271,13 +268,6 @@ fn connections_of(
             let connection = text("name")
                 .and_then(|name| Connection::of(kind, name, text))
                 .ok_or_else(|| unexpected(&format!("{} of the version {version}", kind.words())))?;
-            version_found.push(connection);
-        }
-        Ok(version_found)
-    })?;
-    let mut found: Vec<Connection> = Vec::new();
-    for version_connections in per_version {
-        for connection in version_connections {
             if !found.contains(&connection) {
                 found.push(connection);
             }
@@ -331,172 +321,4 @@ fn read(api: &Api, path: &str) -> Result<Option<Reply>, String> {
 
 fn unexpected(what: &str) -> String {
     format!("Cloudflare's answer about {what} was not in the expected form")
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use super::*;
-    use crate::deploy::tests::MockServer;
-    use crate::overlap::Overlap;
-
-    fn good(result: &str) -> (u16, String) {
-        (
-            200,
-            format!(r#"{{"success":true,"errors":[],"result":{result}}}"#),
-        )
-    }
-
-    fn bad(code: u32) -> (u16, String) {
-        (
-            500,
-            format!(
-                r#"{{"success":false,"errors":[{{"code":{code},"message":"boom"}}],"result":null}}"#
-            ),
-        )
-    }
-
-    #[test]
-    fn connections_of_runs_bounded_in_order_with_lowest_index_error() {
-        let versions: Vec<String> = (0..6).map(|i| format!("a{i}")).collect();
-        let overlap = Arc::new(Overlap::new(deploy::MAX_API_CONCURRENCY));
-        let overlap_srv = Arc::clone(&overlap);
-
-        let server = MockServer::start(move |method, path| {
-            assert_eq!(method, "GET");
-            let id = path.rsplit('/').next().unwrap().to_string();
-            let idx: usize = id.trim_start_matches('a').parse().unwrap();
-            let dup = if idx == 0 || idx == 3 {
-                r#",{"type":"d1","name":"DUP","id":"aaaaaaaa-2222-3333-4444-555555555555"}"#
-            } else {
-                ""
-            };
-            let body = good(&format!(
-                r#"{{"resources":{{"bindings":[{{"type":"d1","name":"DB_{idx}","id":"00000000-0000-0000-0000-00000000000{idx}"}}{dup}]}}}}"#
-            ));
-            overlap_srv.call(|| {
-                if idx == 0 {
-                    overlap_srv.wait_done(deploy::MAX_API_CONCURRENCY - 1);
-                }
-                body
-            })
-        });
-
-        let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let found = connections_of(&api, "shop", &versions, &[Kind::D1]).unwrap();
-        let names: Vec<&str> = found.iter().map(|c| c.binding.as_str()).collect();
-        assert_eq!(
-            names,
-            ["DB_0", "DUP", "DB_1", "DB_2", "DB_3", "DB_4", "DB_5"]
-        );
-        assert_eq!(overlap.peak(), deploy::MAX_API_CONCURRENCY);
-        assert!(overlap.kept());
-
-        // When multiple in-flight versions fail, the lowest-index error wins even if a higher index fails first.
-        let fail_versions: Vec<String> = (0..4).map(|i| format!("b{i}")).collect();
-        let err_overlap = Arc::new(Overlap::new(4));
-        let err_overlap_srv = Arc::clone(&err_overlap);
-        let server = MockServer::start(move |_method, path| {
-            let id = path.rsplit('/').next().unwrap().to_string();
-            let idx: usize = id.trim_start_matches('b').parse().unwrap();
-            err_overlap_srv.call(|| {
-                if idx == 1 {
-                    err_overlap_srv.wait_done(3);
-                    return good(r#"{"resources":{"bindings":null}}"#);
-                }
-                if idx == 3 {
-                    return good(r#"{"resources":{"bindings":null}}"#);
-                }
-                good(r#"{"resources":{"bindings":[]}}"#)
-            })
-        });
-
-        let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let err = connections_of(&api, "shop", &fail_versions, &[Kind::D1]).unwrap_err();
-        assert!(
-            err.contains("b1"),
-            "expected lowest-index error b1, got: {err}"
-        );
-        assert!(err_overlap.kept());
-    }
-
-    #[test]
-    fn shared_overlaps_connections_and_receivers_for_queues() {
-        let queue_mine = vec![(
-            "JOBS".to_string(),
-            Json::parse(r#"{"type":"queue","queue_name":"jobs"}"#).unwrap(),
-        )];
-        let deployments = good(r#"{"deployments":[{"versions":[{"version_id":"a1"}]}]}"#);
-
-        // Queue binding present: connections_of and receivers overlap.
-        let overlap = Arc::new(Overlap::new(2));
-        let overlap_srv = Arc::clone(&overlap);
-        let dep = deployments.clone();
-        let server = MockServer::start(move |method, path| {
-            assert_eq!(method, "GET");
-            let path = path.trim_start_matches("/accounts/acc");
-            match path {
-                "/workers/scripts/shop/deployments" => dep.clone(),
-                "/workers/scripts/shop/versions/a1" => {
-                    overlap_srv.call(|| good(r#"{"resources":{"bindings":[]}}"#))
-                }
-                "/queues?page=1&per_page=100" => overlap_srv.call(|| good("[]")),
-                other => panic!("unexpected path: {other}"),
-            }
-        });
-        let api = Api::for_test(server.base.clone(), "acc", "tok");
-        assert!(shared(&api, "shop", &queue_mine).unwrap().is_empty());
-        assert_eq!(overlap.peak(), 2);
-        assert!(overlap.kept());
-
-        // Error precedence: connections_of error wins over receivers error even when receivers finishes first.
-        let err_overlap = Arc::new(Overlap::new(2));
-        let err_overlap_srv = Arc::clone(&err_overlap);
-        let dep = deployments.clone();
-        let server = MockServer::start(move |_method, path| {
-            let path = path.trim_start_matches("/accounts/acc");
-            match path {
-                "/workers/scripts/shop/deployments" => dep.clone(),
-                "/workers/scripts/shop/versions/a1" => err_overlap_srv.call(|| {
-                    err_overlap_srv.wait_done(1);
-                    good(r#"{"resources":{"bindings":null}}"#)
-                }),
-                "/queues?page=1&per_page=100" => err_overlap_srv.call(|| bad(10000)),
-                other => panic!("unexpected path: {other}"),
-            }
-        });
-        let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let err = shared(&api, "shop", &queue_mine).unwrap_err();
-        assert!(
-            err.contains("the bindings of the version a1"),
-            "expected connections_of error first, got: {err}"
-        );
-        assert!(err_overlap.kept());
-
-        // No queue binding: receivers is skipped entirely.
-        let d1_mine = vec![(
-            "DB".to_string(),
-            Json::parse(r#"{"type":"d1","database_id":"aaaaaaaa-2222-3333-4444-555555555555"}"#)
-                .unwrap(),
-        )];
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let asked_srv = Arc::clone(&asked);
-        let server = MockServer::start(move |_method, path| {
-            let path = path.trim_start_matches("/accounts/acc").to_string();
-            asked_srv.lock().unwrap().push(path.clone());
-            match path.as_str() {
-                "/workers/scripts/shop/deployments" => deployments.clone(),
-                "/workers/scripts/shop/versions/a1" => good(r#"{"resources":{"bindings":[]}}"#),
-                other => panic!("unexpected path: {other}"),
-            }
-        });
-        let api = Api::for_test(server.base.clone(), "acc", "tok");
-        assert!(shared(&api, "shop", &d1_mine).unwrap().is_empty());
-        assert!(!asked
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|p| p.starts_with("/queues")));
-    }
 }

@@ -1578,7 +1578,7 @@ fn print_failure(step: &str, why: &str, done: &[&str], domain_lines: &[String]) 
 }
 
 /// Maximum number of independent Cloudflare API requests run concurrently in one batch.
-pub(crate) const MAX_API_CONCURRENCY: usize = 4;
+const MAX_API_CONCURRENCY: usize = 4;
 
 fn api_ok(r: Result<Reply, String>) -> Result<Reply, String> {
     match r {
@@ -2039,7 +2039,7 @@ type QueueAt = (String, String, Vec<(String, Option<String>)>);
 /// Total number of pages reported by Cloudflare's `result_info`, if present.
 /// Uses `total_pages` when available, or computes `ceil(total_count / per_page)` (defaulting `per_page` to
 /// `default_per_page` when omitted). Returns `None` when neither `total_pages` nor `total_count` is present.
-pub(crate) fn total_pages(reply: &Reply, default_per_page: usize) -> Option<usize> {
+fn queue_total_pages(reply: &Reply, default_per_page: usize) -> Option<usize> {
     let info = reply.json.as_ref()?.get("result_info")?;
     let uint = |key: &str| -> Option<u64> {
         let n = info.get(key)?.number()?;
@@ -2077,7 +2077,7 @@ fn fetch_queues_page(
     let Some(Json::Arr(items)) = reply.result() else {
         return Err("Cloudflare's answer about the queues was not a list".to_string());
     };
-    Ok((items.clone(), total_pages(&reply, per_page)))
+    Ok((items.clone(), queue_total_pages(&reply, per_page)))
 }
 
 /// A queue of Cloudflare's list, without the consumers that cannot be told by an ID.
