@@ -10287,7 +10287,7 @@ pub async fn gate(
     ctx: Context,
 ) -> Result<Response> {
     match site_url(req.url()?)? {
-        Ok(url) => run_app(app.borrow(), req, env, ctx, url, None).await,
+        Ok(url) => gate_response(app.borrow(), req, env, ctx, url, None).await,
         Err(outside) => Ok(outside),
     }
 }
@@ -10315,7 +10315,7 @@ async fn gate_with_inner(
         Err(outside) => return Ok(outside),
     };
     if middleware.before.is_empty() && middleware.after.is_empty() {
-        return run_app(app, req, env, ctx, url, None).await;
+        return gate_response(app, req, env, ctx, url, None).await;
     }
     let incoming = Incoming::from(&req, &url);
     let mut stopped = None;
@@ -10353,7 +10353,7 @@ async fn gate_with_inner(
     }
     let mut response = match stopped {
         Some(response) => response,
-        None => run_app(app, req, env, ctx, url, Some(incoming.method())).await?,
+        None => gate_response(app, req, env, ctx, url, Some(incoming.method())).await?,
     };
     for after in &middleware.after {
         let extra = after(incoming.clone()).await?;
@@ -10905,6 +10905,20 @@ fn page_response_headers(
         headers.set("x-hermet-shared-renderer-cache-control", &cc)?;
     }
     Ok(headers)
+}
+
+/// [`run_app`], for the entries of the Gate. Boxed: the code of an `async fn` is compiled in the crate that awaits it, and the
+/// site would compile the whole Gate again at each change of its own code (about 1 of 6.6 seconds of a release build of the
+/// site `hermet new` makes, Issue #762). In a box, it is compiled once, with this crate.
+fn gate_response<'a>(
+    app: &'a App,
+    req: Request,
+    env: Env,
+    ctx: Context,
+    url: worker::Url,
+    method: Option<&'a str>,
+) -> futures_util::future::LocalBoxFuture<'a, Result<Response>> {
+    Box::pin(run_app(app, req, env, ctx, url, method))
 }
 
 async fn run_app(
