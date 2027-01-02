@@ -363,7 +363,10 @@ impl Site {
             Some(a) => command.env("CLOUDFLARE_ACCOUNT_ID", a),
             None => command.env_remove("CLOUDFLARE_ACCOUNT_ID"),
         };
-        command.env_remove("CF_API_TOKEN");
+        command
+            .env_remove("CF_API_TOKEN")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS");
         if token {
             command.env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token");
         } else {

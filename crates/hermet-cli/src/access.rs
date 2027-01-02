@@ -126,17 +126,17 @@ fn verify(api: &Api) -> Token {
         api.call_root("/user/tokens/verify"),
         api.call("GET", "/tokens/verify", &[], Body::None),
     ];
-    for reply in answers.iter().flatten().filter(|reply| reply.ok()) {
-        match reply
+    if let Some(reply) = answers.iter().flatten().find(|reply| reply.ok()) {
+        return match reply
             .result()
             .and_then(|r| r.get("status"))
             .and_then(Json::str)
         {
-            Some("active") => return Token::Active,
-            Some("disabled") => return Token::Status("disabled"),
-            Some("expired") => return Token::Status("expired"),
-            _ => return Token::Unknown,
-        }
+            Some("active") => Token::Active,
+            Some("disabled") => Token::Status("disabled"),
+            Some("expired") => Token::Status("expired"),
+            _ => Token::Unknown,
+        };
     }
     let turned_away = |answer: &Result<Reply, String>| {
         answer
