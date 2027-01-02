@@ -23,7 +23,7 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 26] = [
+const SUPPORTED: [&str; 27] = [
     "account_id",
     "name",
     "main",
@@ -50,6 +50,7 @@ const SUPPORTED: [&str; 26] = [
     "routes",
     "assets",
     "observability",
+    "limits",
 ];
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
@@ -208,6 +209,15 @@ impl Resolved {
         let (routes_detached, shared_session_hosts) =
             (list("routes_detached")?, list("shared_session_hosts")?);
         let preview_domains_detached = list("preview_domains_detached")?;
+        let cpu_ms_default = match json.get("cpu_ms_default") {
+            None => false,
+            Some(Json::Bool(on)) => *on,
+            Some(_) => {
+                return Err(
+                    "the resolved configuration's cpu_ms_default is not true or false".to_string(),
+                )
+            }
+        };
         let preview_domain = match json.get("preview_domain") {
             None => None,
             Some(Json::Str(domain)) => Some(domain.clone()),
@@ -230,6 +240,7 @@ impl Resolved {
             shared_session_hosts,
             preview_domain,
             preview_domains_detached,
+            cpu_ms_default,
         })
     }
 
@@ -355,6 +366,9 @@ pub struct Resolved {
     pub preview_domain: Option<String>,
     /// `Worker::preview_domain_detached(…)`: the domains for Previews alone that a deploy removes when they are this Worker's
     pub preview_domains_detached: Vec<String>,
+    /// `Worker::cpu_ms_default()`: a deploy takes the Worker's own CPU limit away. One in milliseconds is in `table`
+    /// ([`Resolved::cpu_limit`] has both)
+    pub cpu_ms_default: bool,
     /// `Config::service_worker(…)`: the site's Service Worker, written by static generation. Hermet's own, like `web_analytics`
     pub service_worker: Option<ServiceWorker>,
     /// `Worker::websockets(…)`: what the mode does with the site's WebSocket routes. `None` when it does not say.
@@ -369,6 +383,15 @@ pub enum ServiceWorker {
     Scope(String),
     /// The site stops using one: `/sw.js` removes the Service Worker registered before
     Removed,
+}
+
+/// What `cloudflare.rs` says of the Worker's CPU limit, when it says anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuLimit {
+    /// `Worker::cpu_ms(…)`
+    Ms(i64),
+    /// `Worker::cpu_ms_default()`: no limit of the Worker's own
+    Default,
 }
 
 /// The two settings of a Worker beside its domains and routes: its `workers.dev` address and its preview URLs.
@@ -708,6 +731,7 @@ fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
         ("durable_objects", &["bindings"][..]),
         ("build", &["command"][..]),
         ("assets", &ASSETS_SUPPORTED[..]),
+        ("limits", &["cpu_ms"][..]),
     ] {
         if let Some(t) = me.table.get(table).and_then(|v| v.as_table()) {
             for key in t.keys().filter(|k| !allowed.contains(&k.as_str())) {
@@ -737,12 +761,21 @@ fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
             out.push(mine(w("deploy.account_id_invalid", "account_id", "account_id must be a string of alphanumeric characters (the Cloudflare account ID)")));
         }
     }
-    // [observability] stays a table (as in Wrangler, it goes into the upload metadata as is)
-    if me.table.get("observability").is_some_and(|v| !v.is_table()) {
+    // [observability] stays a table (as in Wrangler, it goes into the upload metadata as is), and so does [limits]
+    for key in ["observability", "limits"] {
+        if me.table.get(key).is_some_and(|v| !v.is_table()) {
+            out.push(mine(w(
+                "deploy.not_table",
+                key,
+                format!("{key} must be a table"),
+            )));
+        }
+    }
+    if lookup(&me.table, &["limits", "cpu_ms"]).is_some_and(|v| !v.is_integer()) {
         out.push(mine(w(
-            "deploy.not_table",
-            "observability",
-            "observability must be a table",
+            "deploy.not_integer",
+            "limits.cpu_ms",
+            "limits.cpu_ms must be a whole number",
         )));
     }
     // The [assets] values copied into the upload settings must be strings (as in Wrangler, they are passed to the API as is)
@@ -1081,7 +1114,8 @@ impl Resolved {
     /// runs without one. The text this returns holds the values: it is sent, and written nowhere.
     ///
     /// `kept`: settings of the Worker that `cloudflare.rs` does not set, each as its name and its JSON text. An upload
-    /// removes what it leaves out, so `hermet deploy` reads them first and sends them back here.
+    /// removes what it leaves out, so `hermet deploy` reads them first and sends them back here. `limits` in it stands
+    /// for all the limits, the CPU limit of `cloudflare.rs` included.
     pub fn upload_metadata_with(
         &self,
         main_module: &str,
@@ -1099,6 +1133,9 @@ impl Resolved {
         // Previously it was "not applied, with a warning", so the deployed Worker's logging settings differed from wrangler.toml)
         if let Some(v) = self.observability_json() {
             fields.push(format!("\"observability\":{v}"));
+        }
+        if !kept.iter().any(|(name, _)| *name == "limits") {
+            fields.extend(self.limits_field());
         }
         for (name, value) in kept {
             fields.push(format!("{}:{value}", json_string(name)));
@@ -1152,6 +1189,8 @@ impl Resolved {
             .collect();
         let mut fields = self.upload_fields(main_module);
         fields.push(format!("\"env\":{{{}}}", env.join(",")));
+        // The CPU limit of cloudflare.rs. The limits of the Preview itself are not read, and production's are not sent
+        fields.extend(self.limits_field());
         if let Some(jwt) = jwt {
             fields.push(format!(
                 "\"assets\":{{\"jwt\":{},\"config\":{{{}}}}}",
@@ -1175,6 +1214,23 @@ impl Resolved {
     /// `Worker::observability(…)`, as JSON.
     pub fn observability_json(&self) -> Option<String> {
         self.table.get("observability").map(to_json)
+    }
+
+    /// What `cloudflare.rs` says of the CPU limit. `None`: nothing, so a deploy keeps the limit the Worker has.
+    pub fn cpu_limit(&self) -> Option<CpuLimit> {
+        if self.cpu_ms_default {
+            return Some(CpuLimit::Default);
+        }
+        let ms = lookup(&self.table, &["limits", "cpu_ms"])?.as_integer()?;
+        Some(CpuLimit::Ms(ms))
+    }
+
+    /// The limits `cloudflare.rs` sets, as a field of an upload's metadata.
+    fn limits_field(&self) -> Option<String> {
+        match self.cpu_limit()? {
+            CpuLimit::Ms(ms) => Some(format!("\"limits\":{{\"cpu_ms\":{ms}}}")),
+            CpuLimit::Default => None,
+        }
     }
 
     fn assets_config(&self) -> Vec<String> {
@@ -1777,6 +1833,7 @@ id = "kv-alice"
             routes_detached: Vec::new(),
             preview_domain: None,
             preview_domains_detached: Vec::new(),
+            cpu_ms_default: false,
             shared_session_hosts: Vec::new(),
         }
     }
@@ -2629,6 +2686,52 @@ id = "kv-alice"
             r#"{"enabled":true,"previews_enabled":false}"#
         );
         assert_eq!(me.main(), Some("build/index.js"));
+    }
+
+    /// The CPU limit goes into the metadata of an upload and of a Preview's deployment. Limits that are kept have it
+    /// already, so the field is there once.
+    #[test]
+    fn the_cpu_limit_is_applied() {
+        let w = with("[limits]\ncpu_ms = 100");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let mut me = resolved(&w);
+        assert_eq!(me.cpu_limit(), Some(CpuLimit::Ms(100)));
+        let limits = r#""limits":{"cpu_ms":100}"#;
+        let preview = |me: &Resolved| me.preview_metadata("index.js", None, &[], &[], &[]);
+        assert!(me.upload_metadata("index.js", None).contains(limits));
+        assert!(preview(&me).contains(limits));
+        let all = r#"{"cpu_ms":100,"subrequests":40}"#;
+        let kept = me.upload_metadata_with("index.js", None, &[], &[("limits", all.into())]);
+        assert!(
+            kept.contains(all) && kept.matches("limits").count() == 1,
+            "{kept}"
+        );
+        // Cloudflare's default, and nothing written: no limit is sent
+        me.table.remove("limits");
+        for (default, says) in [(true, Some(CpuLimit::Default)), (false, None)] {
+            me.cpu_ms_default = default;
+            assert_eq!(me.cpu_limit(), says);
+            assert!(!me.upload_metadata("index.js", None).contains("limits"));
+            assert!(!preview(&me).contains("limits"));
+        }
+        // How the configuration runner hands it over
+        for (key, says) in [
+            ("", None),
+            (r#","cpu_ms_default":true"#, Some(CpuLimit::Default)),
+        ] {
+            let text = format!(r#"{{"mode":"default","wrangler":{{"name":"w"}}{key}}}"#);
+            let me = Resolved::from_config_json(&text, false).unwrap();
+            assert_eq!(me.cpu_limit(), says);
+        }
+        assert_eq!(codes(&with("limits = 100")), ["deploy.not_table"]);
+        assert_eq!(
+            codes(&with("[limits]\ncpu_ms = \"100\"")),
+            ["deploy.not_integer"]
+        );
+        assert_eq!(
+            codes(&with("[limits]\nsubrequests = 40")),
+            ["deploy.unsupported_key"]
+        );
     }
 
     /// observability goes into the metadata as a table, as in Wrangler 4.172.1
