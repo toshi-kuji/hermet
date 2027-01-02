@@ -435,6 +435,27 @@ impl Artifacts {
     }
 }
 
+/// Returns the Wasm-referenced public URLs absent from `entries` (which must be sorted by `path`).
+/// When `entries` is `None` (`[assets]` is not enabled), every referenced URL is reported as missing.
+fn missing_public_urls<'a>(
+    urls: impl IntoIterator<Item = String> + 'a,
+    entries: Option<&'a [assets::Entry]>,
+) -> impl Iterator<Item = String> + 'a {
+    if let Some(entries) = entries {
+        debug_assert!(
+            entries.windows(2).all(|w| w[0].path <= w[1].path),
+            "public manifest entries must be sorted by path"
+        );
+    }
+    urls.into_iter().filter(move |url| {
+        !entries.is_some_and(|entries| {
+            entries
+                .binary_search_by(|e| e.path.as_str().cmp(url.as_str()))
+                .is_ok()
+        })
+    })
+}
+
 /// Checks the public directory and reads what is to be sent. `None` if something is wrong or missing (the reason is printed,
 /// ending with `stopped`). Every command that builds, runs or sends a Worker comes through here, before a build record is
 /// written and before anything is uploaded. Nothing is written, except that after a build whose Worker names a file that
@@ -530,6 +551,7 @@ pub(crate) fn artifacts(
         .to_string();
     // The JS and CSS files the Worker was built with, and the files of assets/ it names, read from its Wasm, against the public directory: a page would name
     // a file that is not there, and the browser would get a 404 (Issue #495)
+    let public_entries = public.as_ref().map(|(entries, _, _)| entries.as_slice());
     let mut missing = Vec::new();
     for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
         let named = target::public_files_in_wasm(&module.bytes).and_then(|mut files| {
@@ -537,11 +559,7 @@ pub(crate) fn artifacts(
             Ok(files)
         });
         match named {
-            Ok(files) => missing.extend(files.into_iter().filter(|url| {
-                !public
-                    .iter()
-                    .any(|(entries, _, _)| entries.iter().any(|e| e.path == *url))
-            })),
+            Ok(files) => missing.extend(missing_public_urls(files, public_entries)),
             Err(why) => {
                 println!("Failed: {why} ({name}). {stopped}");
                 return Ok(None);
@@ -4539,5 +4557,86 @@ pub(crate) mod tests {
         assert_eq!(queues[0].0, "q-0");
         assert_eq!(queues[202].0, "q-202");
         assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+    }
+
+    fn manifest_entry(path: &str) -> assets::Entry {
+        assets::Entry {
+            path: path.to_string(),
+            hash: "0".repeat(32),
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn missing_public_urls_reports_none_when_all_present() {
+        let entries = [
+            manifest_entry("/assets/a.png"),
+            manifest_entry("/assets/b.svg"),
+            manifest_entry("/static/app.js"),
+            manifest_entry("/static/style.css"),
+        ];
+        let urls = std::collections::BTreeSet::from([
+            "/assets/a.png".to_string(),
+            "/static/app.js".to_string(),
+            "/static/style.css".to_string(),
+        ]);
+        let missing: Vec<String> = missing_public_urls(urls, Some(&entries)).collect();
+        assert!(
+            missing.is_empty(),
+            "expected no missing URLs, got {missing:?}"
+        );
+    }
+
+    #[test]
+    fn missing_public_urls_reports_absent_urls_in_input_order() {
+        let entries = [
+            manifest_entry("/assets/logo.svg"),
+            manifest_entry("/static/app.js"),
+        ];
+        let urls = [
+            "/static/z-missing.css".to_string(),
+            "/assets/logo.svg".to_string(),
+            "/assets/a-missing.png".to_string(),
+            "/static/app.js".to_string(),
+            "/static/m-missing.js".to_string(),
+        ];
+        let missing: Vec<String> = missing_public_urls(urls, Some(&entries)).collect();
+        assert_eq!(
+            missing,
+            vec![
+                "/static/z-missing.css",
+                "/assets/a-missing.png",
+                "/static/m-missing.js",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_public_urls_handles_empty_entries_and_none_manifest() {
+        let urls = std::collections::BTreeSet::from([
+            "/assets/hero.webp".to_string(),
+            "/static/app.js".to_string(),
+        ]);
+        let expected = vec![
+            "/assets/hero.webp".to_string(),
+            "/static/app.js".to_string(),
+        ];
+
+        let from_empty: Vec<String> = missing_public_urls(urls.clone(), Some(&[])).collect();
+        assert_eq!(from_empty, expected);
+
+        let from_none: Vec<String> = missing_public_urls(urls, None).collect();
+        assert_eq!(from_none, expected);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "public manifest entries must be sorted by path")]
+    fn missing_public_urls_panics_in_debug_on_unsorted_entries() {
+        let unsorted = [
+            manifest_entry("/static/b.js"),
+            manifest_entry("/assets/a.png"),
+        ];
+        let _ = missing_public_urls(std::iter::empty(), Some(&unsorted));
     }
 }
