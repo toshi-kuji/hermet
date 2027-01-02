@@ -11,6 +11,10 @@ pub const WEBHOOK_TOLERANCE_SECS: u64 = 300;
 
 /// HMAC-SHA256 (RFC 2104). SHA-256 comes from hermet-syntax.
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    hermet_syntax::hmac_sha256(key, message)
+}
+
+fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     const BLOCK: usize = 64;
     let mut k = [0u8; BLOCK];
     if key.len() > BLOCK {
@@ -18,13 +22,23 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     } else {
         k[..key.len()].copy_from_slice(key);
     }
-    let mut inner = Vec::with_capacity(BLOCK + message.len());
-    inner.extend(k.iter().map(|b| b ^ 0x36));
-    inner.extend_from_slice(message);
-    let mut outer = Vec::with_capacity(BLOCK + 32);
-    outer.extend(k.iter().map(|b| b ^ 0x5c));
-    outer.extend_from_slice(&hermet_syntax::sha256(&inner));
-    hermet_syntax::sha256(&outer)
+    let mut ipad = [0u8; BLOCK];
+    let mut opad = [0u8; BLOCK];
+    for i in 0..BLOCK {
+        ipad[i] = k[i] ^ 0x36;
+        opad[i] = k[i] ^ 0x5c;
+    }
+    let mut inner = hermet_syntax::Sha256::new();
+    inner.update(&ipad);
+    for part in parts {
+        inner.update(part);
+    }
+    let inner_digest = inner.finalize();
+
+    let mut outer = hermet_syntax::Sha256::new();
+    outer.update(&opad);
+    outer.update(&inner_digest);
+    outer.finalize()
 }
 
 /// Constant-time comparison. It does not exit early on a difference, so the time taken does not leak how many bytes matched.
@@ -118,14 +132,10 @@ pub fn verify_stripe(
         return Err(VerifyError::Malformed);
     }
     let t: u64 = timestamp.parse().map_err(|_| VerifyError::Malformed)?;
-    let mut signed = Vec::with_capacity(timestamp.len() + 1 + body.len());
-    signed.extend_from_slice(timestamp.as_bytes());
-    signed.push(b'.');
-    signed.extend_from_slice(body);
     // Check the signature first and only then the timestamp (answering "too old" from the timestamp alone would let anyone probe the time window without a signature)
     let mut matched = false;
     for secret in secrets {
-        let want = hmac_sha256(secret.as_bytes(), &signed);
+        let want = hmac_sha256_parts(secret.as_bytes(), &[timestamp.as_bytes(), b".", body]);
         for got in &signatures {
             matched |= constant_time_eq(&want, got);
         }

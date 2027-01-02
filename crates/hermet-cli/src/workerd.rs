@@ -255,17 +255,36 @@ fn verify_executable(path: &Path, expected: &str) -> Result<(), String> {
 // The largest pinned archive is about 49 MiB. Limit the stream even without Content-Length.
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 
-fn read_package(input: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    input
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read the workerd package ({e})"))?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("the workerd package exceeds {limit} bytes"));
+fn stream_package(
+    mut input: impl std::io::Read,
+    mut output: impl std::io::Write,
+    limit: u64,
+) -> Result<[u8; 32], String> {
+    let mut hasher = hermet_syntax::Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    let mut total = 0u64;
+    loop {
+        let remaining = limit - total;
+        let max_read = remaining.saturating_add(1).min(buf.len() as u64) as usize;
+        let n = match input.read(&mut buf[..max_read]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("cannot read the workerd package ({e})")),
+        };
+        total += n as u64;
+        if total > limit {
+            return Err(format!("the workerd package exceeds {limit} bytes"));
+        }
+        hasher.update(&buf[..n]);
+        output
+            .write_all(&buf[..n])
+            .map_err(|e| format!("cannot write the workerd package ({e})"))?;
     }
-    Ok(bytes)
+    output
+        .flush()
+        .map_err(|e| format!("cannot write the workerd package ({e})"))?;
+    Ok(hasher.finalize())
 }
 
 /// Downloads the package at `url`, checks its SHA-256, unpacks the executable and moves it to `bin`.
@@ -297,16 +316,32 @@ fn download(url: &str, sha256: &str, folder: &Path, bin: &Path) -> Result<(), St
             response.status().as_u16()
         ));
     }
-    let bytes = read_package(response, MAX_PACKAGE_BYTES)
-        .map_err(|e| format!("downloading workerd failed ({e}). {hint}"))?;
-    let got = hermet_syntax::hex(&hermet_syntax::sha256(&bytes));
-    if got != sha256 {
-        return Err(format!("the downloaded workerd package is not the pinned one: its SHA-256 is {got}, expected {sha256}. Nothing was unpacked"));
-    }
-    // Unpack beside the final place, then move the executable in (a run that stops halfway leaves no half-written executable there)
+    // Stream into a temporary folder beside the final place, verify the SHA-256 before unpacking,
+    // then move the executable in (a run that stops halfway leaves no half-written executable there)
     let work = folder.with_file_name(format!("{VERSION}.tmp-{}", std::process::id()));
-    let result = unpack(&bytes, &work, bin);
+    let parent_existed = work.parent().is_some_and(Path::exists);
+    let result = (|| -> Result<(), String> {
+        let io = |what: &str, e: std::io::Error| format!("{what} ({e})");
+        fs::create_dir_all(&work)
+            .map_err(|e| io(&format!("cannot create {}", work.display()), e))?;
+        let archive = work.join("workerd.tgz");
+        let mut file = fs::File::create(&archive)
+            .map_err(|e| io(&format!("cannot write {}", archive.display()), e))?;
+        let digest = stream_package(response, &mut file, MAX_PACKAGE_BYTES)
+            .map_err(|e| format!("downloading workerd failed ({e}). {hint}"))?;
+        drop(file);
+        let got = hermet_syntax::hex(&digest);
+        if got != sha256 {
+            return Err(format!("the downloaded workerd package is not the pinned one: its SHA-256 is {got}, expected {sha256}. Nothing was unpacked"));
+        }
+        unpack(&work, bin)
+    })();
     let _ = fs::remove_dir_all(&work);
+    if result.is_err() && !parent_existed {
+        if let Some(parent) = work.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
     result?;
     println!(
         "workerd {VERSION}: SHA-256 checked, kept at {}",
@@ -315,11 +350,8 @@ fn download(url: &str, sha256: &str, folder: &Path, bin: &Path) -> Result<(), St
     Ok(())
 }
 
-fn unpack(tgz: &[u8], work: &Path, bin: &Path) -> Result<(), String> {
+fn unpack(work: &Path, bin: &Path) -> Result<(), String> {
     let io = |what: &str, e: std::io::Error| format!("{what} ({e})");
-    fs::create_dir_all(work).map_err(|e| io(&format!("cannot create {}", work.display()), e))?;
-    let archive = work.join("workerd.tgz");
-    fs::write(&archive, tgz).map_err(|e| io(&format!("cannot write {}", archive.display()), e))?;
     let member = format!("package/bin/{}", file_name());
     // Like every program the CLI starts: without the Cloudflare credentials of this process's environment.
     // tar runs in the folder and is given names without a folder: GNU tar (the one a Git Bash PATH finds first on
@@ -412,10 +444,33 @@ mod tests {
 
     #[test]
     fn package_limit_reads_at_most_one_extra_byte() {
-        assert_eq!(read_package(&b"abcd"[..], 4).unwrap(), b"abcd");
+        let mut out = Vec::new();
+        let digest = stream_package(&b"abcd"[..], &mut out, 4).unwrap();
+        assert_eq!(out, b"abcd");
+        assert_eq!(digest, hermet_syntax::sha256(b"abcd"));
+
         let mut input = &b"abcdef"[..];
-        assert!(read_package(&mut input, 4).unwrap_err().contains("exceeds"));
+        let mut out = Vec::new();
+        assert!(stream_package(&mut input, &mut out, 4)
+            .unwrap_err()
+            .contains("exceeds"));
         assert_eq!(input, b"f");
+    }
+
+    #[test]
+    fn streamed_package_hash_matches_verify_executable() {
+        let root = std::env::temp_dir().join(format!(
+            "hermet-workerd-stream-{}",
+            getrandom::u64().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join(file_name());
+        let bytes: Vec<u8> = (0..(70 * 1024usize)).map(|i| (i % 251) as u8).collect();
+        let mut file = fs::File::create(&path).unwrap();
+        let digest = stream_package(&bytes[..], &mut file, MAX_PACKAGE_BYTES).unwrap();
+        drop(file);
+        verify_executable(&path, &hermet_syntax::hex(&digest)).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// A package whose SHA-256 is not the pinned one is refused before anything is unpacked or kept

@@ -25,7 +25,7 @@ use std::{
     process::Command,
 };
 
-use hermet_syntax::sha256;
+use hermet_syntax::{sha256, sha256_reader, Sha256};
 
 use crate::{hex, json::Json};
 
@@ -52,6 +52,35 @@ fn folder(root: &Path, worker_build: &Command) -> PathBuf {
     root.join(".hermet/worker-build").join(name)
 }
 
+/// Hashes an executable tool in 32 KiB chunks, returning `None` if the file cannot be read
+/// or begins with `#!` (a script can start any other program, which this does not see).
+fn hash_tool(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    let mut prefix = [0u8; 2];
+    let mut prefix_len = 0usize;
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Some(hex(&hasher.finalize())),
+            Ok(n) => {
+                if prefix_len < 2 {
+                    let take = n.min(2 - prefix_len);
+                    prefix[prefix_len..prefix_len + take].copy_from_slice(&buf[..take]);
+                    prefix_len += take;
+                    if prefix_len == 2 && &prefix == b"#!" {
+                        return None;
+                    }
+                }
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
 impl Inputs {
     /// `None` when they cannot be told.
     pub(crate) fn of(root: &Path, worker_build: &Command) -> Option<Inputs> {
@@ -64,11 +93,6 @@ impl Inputs {
     }
 
     fn text(root: &Path, worker_build: &Command) -> Option<String> {
-        // A script can start any other program, which this does not see
-        let tool = |path: &Path| {
-            let bytes = fs::read(path).ok().filter(|b| !b.starts_with(b"#!"))?;
-            Some(hex(&sha256(&bytes)))
-        };
         let mut text = format!("hermet {}\n", env!("CARGO_PKG_VERSION"));
         for arg in worker_build.get_args() {
             let _ = writeln!(text, "argument {arg:?}");
@@ -83,7 +107,7 @@ impl Inputs {
         let site = crate::cargo_folder(root);
         let path = env.get(path_name(&env));
         let program = executable(&site, worker_build.get_program(), path)?;
-        let _ = writeln!(text, "worker-build {}", tool(&program)?);
+        let _ = writeln!(text, "worker-build {}", hash_tool(&program)?);
         for (name, value) in &env {
             let upper = name.to_string_lossy().to_uppercase();
             let read = ["WASM", "BINARYEN", "COREDUMP", "RUN_TO_COMPLETION"];
@@ -94,7 +118,7 @@ impl Inputs {
             let _ = writeln!(text, "{name:?} {value_hash}");
             if upper.ends_with("_BIN") {
                 let named = executable(&site, value, path)?;
-                let _ = writeln!(text, "{name:?} is {}", tool(&named)?);
+                let _ = writeln!(text, "{name:?} is {}", hash_tool(&named)?);
             }
         }
         Some(text)
@@ -206,7 +230,12 @@ fn put(from: &Path, build: &Path) -> std::io::Result<()> {
 /// package in `root`, one line for each: the Wasm, the `package.json` beside a crate's `Cargo.toml` (wasm-bindgen reads the
 /// npm packages of a crate from it, and only its path is in the Wasm), the `Cargo.toml` files and `Cargo.lock`.
 pub(crate) fn compiled(root: &Path, messages: &[u8]) -> Option<String> {
-    let file = |path: &Path| fs::read(path).ok().map(|bytes| hex(&sha256(&bytes)));
+    let file = |path: &Path| {
+        fs::File::open(path)
+            .and_then(sha256_reader)
+            .ok()
+            .map(|digest| hex(&digest))
+    };
     let site = fs::canonicalize(root.join("Cargo.toml")).ok()?;
     let mut wasm = Vec::new();
     let mut packages = Vec::new();
@@ -296,7 +325,8 @@ fn hashes(dir: &Path) -> std::io::Result<String> {
                 folders.push(path);
             } else {
                 let rel = path.strip_prefix(dir).unwrap_or(&path);
-                lines.push(format!("{} {rel:?}\n", hex(&sha256(&fs::read(&path)?))));
+                let digest = sha256_reader(fs::File::open(&path)?)?;
+                lines.push(format!("{} {rel:?}\n", hex(&digest)));
             }
         }
     }
@@ -602,5 +632,53 @@ fn main() {
         }
         fs::remove_dir_all(site.0.join("build/index_bg.wasm.notes")).unwrap();
         assert!(site.started() && !site.started());
+    }
+
+    #[test]
+    fn streaming_hashes_and_shebang_check_match_slice_sha256() {
+        let dir = std::env::temp_dir().join(format!("hermet-kept-stream-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Empty, 1-byte '#', and >32 KiB binary files all hash identically to sha256(&bytes)
+        let large_bin: Vec<u8> = (0..(70 * 1024usize)).map(|i| (i % 251) as u8).collect();
+        for (name, bytes) in [
+            ("empty", b"".as_slice()),
+            ("one-hash", b"#".as_slice()),
+            ("large-bin", large_bin.as_slice()),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(hash_tool(&path), Some(hex(&sha256(bytes))), "{name}");
+        }
+
+        // Exact 2-byte '#!' and >32 KiB '#!' scripts are both rejected
+        let mut large_script = b"#!/bin/sh\n".to_vec();
+        large_script.resize(70 * 1024, b'a');
+        for (name, bytes) in [
+            ("short-script", b"#!".as_slice()),
+            ("large-script", large_script.as_slice()),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(hash_tool(&path), None, "{name}");
+        }
+
+        // `hashes` produces the exact same sorted format as hashing each file's bytes
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("large.wasm"), &large_bin).unwrap();
+        fs::write(out_dir.join("small.js"), b"export default {};").unwrap();
+        let expected = format!(
+            "{} \"large.wasm\"\n{} \"small.js\"\n",
+            hex(&sha256(&large_bin)),
+            hex(&sha256(b"export default {};"))
+        );
+        let mut expected_lines: Vec<&str> = expected.lines().collect();
+        expected_lines.sort();
+        let expected_sorted = format!("{}\n", expected_lines.join("\n"));
+        assert_eq!(hashes(&out_dir).unwrap(), expected_sorted);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
