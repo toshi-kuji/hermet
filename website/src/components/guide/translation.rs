@@ -14,7 +14,7 @@
 //! An English text without its Japanese stops the build, and so does a text the chapter no longer has. A change to the
 //! English is therefore a change to the Japanese too.
 
-use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 
 use hermet::Markup;
 
@@ -27,6 +27,7 @@ pub struct Words {
     /// The name in the contents, the title and the summary
     names: [(&'static str, &'static str); 3],
     pairs: Vec<(&'static str, &'static str)>,
+    index: HashMap<&'static str, usize>,
 }
 
 impl Words {
@@ -48,16 +49,16 @@ impl Words {
             return Err("the chapter's name, title and summary come first".to_string());
         }
         let pairs = entries.split_off(3);
-        if let Some((_, (english, _))) = pairs
-            .iter()
-            .enumerate()
-            .find(|(at, (english, _))| pairs[..*at].iter().any(|(other, _)| other == english))
-        {
-            return Err(format!("twice: {english}"));
+        let mut index = HashMap::with_capacity(pairs.len());
+        for (at, &(english, _)) in pairs.iter().enumerate() {
+            if index.insert(english, at).is_some() {
+                return Err(format!("twice: {english}"));
+            }
         }
         Ok(Self {
             names: [entries[0], entries[1], entries[2]],
             pairs,
+            index,
         })
     }
 
@@ -73,8 +74,9 @@ impl Words {
     pub fn fill(&self, html: &str) -> Result<Markup, String> {
         let mut fill = Fill {
             words: self,
-            used: BTreeSet::new(),
+            used: vec![false; self.pairs.len()],
             missing: Vec::new(),
+            missing_seen: HashSet::new(),
         };
         let page = fill.blocks(&parse(html)?)?;
         if !fill.missing.is_empty() {
@@ -86,8 +88,8 @@ impl Words {
         let unused: Vec<&str> = self
             .pairs
             .iter()
-            .map(|(english, _)| *english)
-            .filter(|english| !fill.used.contains(*english))
+            .zip(fill.used)
+            .filter_map(|((english, _), used)| (!used).then_some(*english))
             .collect();
         if !unused.is_empty() {
             return Err(format!(
@@ -101,21 +103,23 @@ impl Words {
 
 struct Fill<'a> {
     words: &'a Words,
-    used: BTreeSet<String>,
+    used: Vec<bool>,
     missing: Vec<String>,
+    missing_seen: HashSet<String>,
 }
 
 impl Fill<'_> {
     /// The Japanese of an English text, both with marks.
-    fn japanese(&mut self, english: String) -> String {
-        if let Some((_, japanese)) = self.words.pairs.iter().find(|(other, _)| *other == english) {
-            self.used.insert(english);
-            return japanese.to_string();
+    fn japanese(&mut self, english: &str) -> String {
+        if let Some(&at) = self.words.index.get(english) {
+            self.used[at] = true;
+            return self.words.pairs[at].1.to_string();
         }
-        if !self.missing.contains(&english) {
-            self.missing.push(english.clone());
+        if !self.missing_seen.contains(english) {
+            self.missing_seen.insert(english.to_string());
+            self.missing.push(english.to_string());
         }
-        english
+        english.to_string()
     }
 
     /// The content of an element that holds a line of text.
@@ -134,7 +138,7 @@ impl Fill<'_> {
             return Ok(Markup::empty());
         }
         let text = if words {
-            self.japanese(english)
+            self.japanese(&english)
         } else {
             english
         };
@@ -157,7 +161,7 @@ impl Fill<'_> {
     fn label(&mut self, attrs: &[(String, String)], name: &str) -> Result<String, String> {
         let english = attr(attrs, name).ok_or_else(|| format!("no {name}"))?;
         Ok(if english.contains(char::is_alphabetic) {
-            self.japanese(english.to_string())
+            self.japanese(english)
         } else {
             english.to_string()
         })
@@ -357,7 +361,7 @@ impl Fill<'_> {
             if path || !label.contains(char::is_alphabetic) {
                 out.push_str(label);
             } else {
-                let japanese = self.japanese(label.to_string());
+                let japanese = self.japanese(label);
                 out.push_str(&japanese);
                 // What follows on the line stays below what it was below: a Japanese character is about 5/3 as wide
                 let width = |text: &str| {
@@ -398,7 +402,7 @@ impl Fill<'_> {
             let (comment, after) = comment.split_at(end);
             out.push_str(before);
             out.push_str(&if comment.contains(char::is_alphabetic) {
-                self.japanese(comment.to_string())
+                self.japanese(comment)
             } else {
                 comment.to_string()
             });
@@ -677,6 +681,32 @@ let id = /* the row */; // 200
                 .err()
                 .unwrap(),
             "twice: One"
+        );
+    }
+
+    #[test]
+    fn duplicate_key_reports_first_duplicate_in_file_order() {
+        let file = "A\n1\n\nB\n2\n\nC\n3\n\nFirst\n一\n\nSecond\n二\n\nSecond\n二b\n\nFirst\n一b";
+        assert_eq!(Words::read(file).err().unwrap(), "twice: Second");
+    }
+
+    #[test]
+    fn missing_keys_are_deduplicated_in_first_seen_order() {
+        let html = "<p>Beta</p><p>Alpha</p><p>Beta</p><p>Gamma</p><p>Alpha</p>";
+        let words = words("Unused\n未使用");
+        assert_eq!(
+            words.fill(html).err().unwrap(),
+            "no Japanese for these texts of the chapter:\nBeta\nAlpha\nGamma"
+        );
+    }
+
+    #[test]
+    fn unused_keys_are_reported_in_file_order() {
+        let html = "<p>Used</p>";
+        let words = words("Zebra\nシマウマ\n\nUsed\n使用\n\nAlpha\nアルファ\n\nMiddle\n中央");
+        assert_eq!(
+            words.fill(html).err().unwrap(),
+            "the chapter no longer has these texts:\nZebra\nAlpha\nMiddle"
         );
     }
 }
