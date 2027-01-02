@@ -124,8 +124,8 @@ Settings that a deploy keeps
 You can set these in the Cloudflare dashboard. When `cloudflare.rs` does not set them, `hermet deploy` keeps them as they are on a Worker that exists: limits (CPU time and subrequests), Observability (Workers Logs, Traces and Issues), Logpush, Placement and Tail Workers. The result says what was kept.
 次の設定は、Cloudflareのダッシュボードで変更できます。上限（CPU時間とサブリクエスト数）、Observability（Workers Logs、Traces、Issues）、Logpush、Placement、Tail Workersです。`cloudflare.rs`に書いていなければ、`hermet deploy`は、すでにあるWorkerの設定をそのまま維持します。維持した設定は、結果に表示されます。
 
-Only Observability can be written in `cloudflare.rs` today. `.observability(…)` replaces the whole setting, and the result says what that changed. To turn it off, write `.observability(Json::obj([("enabled", false.into())]))`. Taking the line out leaves it on.
-このうち、いま`cloudflare.rs`に書けるのはObservabilityだけです。`.observability(…)`を書くと、設定全体が置き換わり、何が変わったかが結果に表示されます。無効にするには、`.observability(Json::obj([("enabled", false.into())]))`と書きます。行を消しただけでは、有効のままです。
+The [CPU limit](#the-cpu-limit) and Observability can be written in `cloudflare.rs`. `.observability(…)` replaces the whole setting, and the result says what that changed. To turn it off, write `.observability(Json::obj([("enabled", false.into())]))`. Taking the line out leaves it on.
+このうち、[CPU時間の上限](#the-cpu-limit)とObservabilityは`cloudflare.rs`に書けます。`.observability(…)`を書くと、設定全体が置き換わり、何が変わったかが結果に表示されます。無効にするには、`.observability(Json::obj([("enabled", false.into())]))`と書きます。行を消しただけでは、有効のままです。
 
 Cloudflare saves the logs of a Worker only when Workers Logs is on. To find out later why a page answered 500, turn it on before you need it.
 CloudflareがWorkerのログを保存するのは、Workers Logsが有効なときだけです。ページが500を返した原因をあとから調べられるように、あらかじめ有効にしておいてください。
@@ -133,14 +133,44 @@ CloudflareがWorkerのログを保存するのは、Workers Logsが有効なと�
 Do not change these settings while a deploy runs. A change made right before the Worker is uploaded can be overwritten.
 デプロイの実行中は、これらの設定を変えないでください。Workerをアップロードする直前の変更は、上書きされることがあります。
 
-During a gradual deployment, the deploy stops if the versions that serve your site have different limits or Placement. Finish the gradual deployment first.
-段階的デプロイの途中で、配信中のバージョンの上限やPlacementが違っていると、デプロイは止まります。先に段階的デプロイを終えてください。
+During a gradual deployment, the deploy stops if the versions that serve your site have different limits or Placement. Finish the gradual deployment first. If only the CPU limit differs, you can also write it in `cloudflare.rs`.
+段階的デプロイの途中で、配信中のバージョンの上限やPlacementが違っていると、デプロイは止まります。先に段階的デプロイを終えてください。違いがCPU時間の上限だけなら、`cloudflare.rs`に上限を書く方法もあります。
 
 Smart Placement, a region, an HTTP host and a TCP host are kept. The deploy stops at any other form of Placement.
 Placementは、Smart Placement、リージョン、HTTPのホスト、TCPのホストなら維持されます。それ以外の形式のときは、デプロイが止まります。
 
 Wrangler differs: it removes these settings when its configuration file leaves them out.
 Wranglerでは動作が異なり、設定ファイルに書いていないと、これらの設定は削除されます。
+
+The CPU limit
+CPU時間の上限
+
+You can limit the CPU time that one invocation of the Worker may use, in milliseconds. Waiting for a `fetch`, a database or a KV read is not CPU time.
+Workerの1回の呼び出しで使えるCPU時間に、ミリ秒単位で上限を設定できます。`fetch`やデータベース、KVの読み取りを待つ時間は、CPU時間に含まれません。
+
+`.cpu_ms(…)` takes 1 to 300,000. The deploy sets this limit on a new Worker and on one that exists.
+`.cpu_ms(…)`に書けるのは、1から300,000までです。新しいWorkerにも、すでにあるWorkerにも、デプロイのときにこの上限が設定されます。
+
+`.cpu_ms_default()` removes the limit set on the Worker, so that Cloudflare's default applies. Taking `.cpu_ms(…)` out leaves the limit as it is.
+`.cpu_ms_default()`は、Workerに設定した上限を外し、Cloudflareの既定に戻します。`.cpu_ms(…)`の行を消しただけでは、上限はそのまま残ります。
+
+If both are written, the last one holds. Neither changes the limit on subrequests.
+両方を書いたときは、あとに書いたほうが有効です。どちらも、サブリクエスト数の上限は変えません。
+
+Previews get the limit written in `cloudflare.rs`. They do not get one that is set only on production's Worker.
+`cloudflare.rs`に書いた上限は、Previewにも適用されます。本番のWorkerだけに設定した上限は、Previewには適用されません。
+
+Cloudflare's own limits hold beside it. On Workers Free, an invocation gets 10 ms. On Workers Paid, the default is 30 seconds and the most is 5 minutes. A cron trigger that runs at intervals of one hour or more has a separate limit of 15 minutes. See [Cloudflare's documentation](https://developers.cloudflare.com/workers/platform/limits/#cpu-time).
+これとは別に、Cloudflare自体の上限もあります。Workers Freeでは、1回の呼び出しにつき10ミリ秒です。Workers Paidでは、既定が30秒、最大が5分です。1時間以上の間隔で動くcronトリガーには、別に15分の上限があります。詳しくは[Cloudflareのドキュメント](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)を見てください。
+
+A request that goes over the limit ends with Cloudflare's error 1102. Cloudflare allows a Worker to go over it now and then, and stops one that keeps doing so.
+上限を超えたリクエストは、Cloudflareのエラー1102で終わります。たまに超える程度なら許容されますが、超え続けるWorkerは止められます。
+
+It limits one invocation and not what your account spends. Many requests can still add up to a large bill.
+これは1回の呼び出しごとの上限で、アカウントの支出の上限ではありません。リクエストが多ければ、請求額が大きくなることはあります。
+
+`hermet dev` does not apply it. Look at the CPU time of the deployed Worker before you choose a low value.
+`hermet dev`では、この上限は適用されません。小さい値にする前に、デプロイしたWorkerのCPU時間を確かめてください。
 
 Separate environments (production and development)
 環境を分ける（本番と開発）

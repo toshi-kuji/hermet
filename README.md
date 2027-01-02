@@ -344,6 +344,7 @@ Three files of the minimal site differ: `src/components/mod.rs` has the type of 
 | | (the other site routes a path to it) | `Config::base_path("/blog")` beside `.worker(…)`, for a whole site under a path (Hermet's own) ([a whole site under a path](#a-whole-site-under-a-path-base_path)) |
 | Public files | `assets: { htmlHandling, notFoundHandling }` | `.assets(Assets::new().html_handling(…).not_found_handling(…))` |
 | Observability | `observability: { … }` | `.observability(Json::obj([…]))`, in Wrangler's key names |
+| The CPU limit | `limits: { cpuMs }` | `.cpu_ms(50)`; `.cpu_ms_default()` goes back to Cloudflare's default (Hermet's own) ([the CPU limit](#the-cpu-limit)) |
 | What Previews use instead | (`previews` in Wrangler's configuration file) | `Site::new(default).preview(preview)`, with `Preview::new().env(DB, …)` ([storage for Previews](#storage-for-previews)) |
 | The account | `accountId` beside `worker` | `Config::account_id(…)` beside `.worker(…)` |
 
@@ -4671,7 +4672,7 @@ The first `hermet dev` after the upgrade recompiles dependencies without debug i
 
 With `Worker::domains`, `hermet deploy` used to remove a domain that serves Cloudflare's Worker Previews alone, and to stop at a listed domain that serves Previews too. Both now stay as they are. A domain that serves production and Previews and is not in the list stops the deploy, where it was removed before: name it in the list, or change it in the Cloudflare dashboard.
 
-`hermet deploy` now [keeps five kinds of settings](#settings-that-a-deploy-keeps) of a Worker that exists when `cloudflare.rs` does not set them: limits, Observability, Logpush, Placement and Tail Workers. Earlier versions removed them without saying so.
+`hermet deploy` now [keeps five kinds of settings](#settings-that-a-deploy-keeps) of a Worker that exists when `cloudflare.rs` does not set them: limits, Observability, Logpush, Placement and Tail Workers. Earlier versions removed them without saying so. The [CPU limit](#the-cpu-limit) can now be written in `cloudflare.rs` too, with `.cpu_ms(…)`.
 
 - **Check these settings in the Cloudflare dashboard if you ever set them there.** An earlier deploy may have removed them. Upgrading does not bring them back, so set them again once.
 - Taking `.observability(…)` out of `cloudflare.rs` no longer turns Observability off. Write `.observability(Json::obj([("enabled", false.into())]))` to turn it off.
@@ -4954,8 +4955,8 @@ hermet deploy --mode dev --no-build
   | Written | As written | As written |
   | Left out | Cloudflare's default | Stays as it is |
 
-  - Only Observability can be written today. `.observability(…)` replaces the whole setting, and its fields are not merged with the current ones. To turn Observability off, write `.observability(Json::obj([("enabled", false.into())]))`. Taking the line out leaves the setting on.
-  - The result says what was kept, and what `.observability(…)` changed. A Worker without these settings gets no such lines.
+  - The CPU limit and Observability can be written. For the CPU limit, see [below](#the-cpu-limit). `.observability(…)` replaces the whole setting, and its fields are not merged with the current ones. To turn Observability off, write `.observability(Json::obj([("enabled", false.into())]))`. Taking the line out leaves the setting on.
+  - The result says what was kept, and what the CPU limit and `.observability(…)` in `cloudflare.rs` changed. A Worker without these settings gets no such lines.
 
     ```text
     CPU limit: 50 ms (preserved)
@@ -4964,11 +4965,34 @@ hermet deploy --mode dev --no-build
     ```
 
   - The values are read before anything is written, and again after the static files are sent and before the Worker is removed from a queue. If the first read fails, nothing is written. If the second fails, the static files may already be on Cloudflare, but the queues and the Worker are not changed. **A change you make between the second read and the upload can still be overwritten**, so do not change these settings while a deploy runs.
-  - Limits and Placement are read from the versions that serve production. During a gradual deployment, if they are not the same in every version, the deploy stops and names the versions. Finish the gradual deployment first.
+  - Limits and Placement are read from the versions that serve production. During a gradual deployment, if they are not the same in every version, the deploy stops and names the versions. Finish the gradual deployment first. If only the CPU limit differs, you can also write `.cpu_ms(…)` or `.cpu_ms_default()`.
   - Placement is kept as Smart Placement, a region, an HTTP host or a TCP host. The deploy stops at any other form, and names it, because it could not keep it.
   - These reads are sent up to three times when the connection fails or times out, or when Cloudflare answers 502, 503 or 504. On 429, the deploy waits as long as `Retry-After` says, up to 60 seconds. If Cloudflare asks for longer, it stops. Any other failure stops it at once. Nothing that writes is sent again automatically.
   - With `.observability(…)` on a Worker that had the setting, one more read after the upload finds what changed. If that read fails, the deploy goes on and prints a warning: the Worker was updated, and only this check is missing.
   - Wrangler (4.177.0) differs: it sends only what its configuration file has, so these settings are removed when the file leaves them out.
+- <a id="the-cpu-limit"></a>**The CPU limit** is the most CPU time one invocation of the Worker may use. Waiting for a `fetch`, a database or a KV read is not CPU time. Set it on the Worker in `cloudflare.rs`, in milliseconds:
+
+  ```rust
+  Worker::new("my-site").cpu_ms(50)
+  ```
+
+  | In `cloudflare.rs` | New Worker | Worker that exists |
+  |---|---|---|
+  | Neither | Cloudflare's default | Stays as it is |
+  | `.cpu_ms(50)` | 50 ms | 50 ms |
+  | `.cpu_ms_default()` | Cloudflare's default | The limit set on the Worker is removed, and Cloudflare's default applies |
+
+  - Taking `.cpu_ms(…)` out does not remove the limit. Write `.cpu_ms_default()` for that.
+  - The last of the two that is written holds. A mode can change what a function shared by the modes sets.
+  - Neither changes the limit on subrequests.
+  - `hermet check` takes 1 to 300,000 (five minutes).
+  - The result names a change: `CPU limit: 50 ms → 100 ms (.cpu_ms in cloudflare.rs)`.
+  - During a gradual deployment, either one decides the limit, so versions that differ only in it do not stop the deploy.
+  - [Previews](#hermet-preview) get the limit written in `cloudflare.rs`. They do not get one that is set only on production's Worker.
+  - Cloudflare's own limits hold beside it ([Cloudflare's documentation](https://developers.cloudflare.com/workers/platform/limits/#cpu-time), January 2027). On Workers Free, an invocation gets 10 ms. On Workers Paid, the default is 30 seconds and the most is 5 minutes. A cron trigger that runs at intervals of one hour or more has a separate limit of 15 minutes. We have not checked whether Cloudflare takes `.cpu_ms(…)` on Workers Free.
+  - A request that goes over the limit ends with Cloudflare's error 1102. Cloudflare allows a Worker to go over it now and then, and stops one that keeps doing so.
+  - **It limits one invocation and not what your account spends.** Many requests can still add up to a large bill.
+  - `hermet dev` and `wrangler dev` do not apply it. Look at the CPU time of the deployed Worker before you choose a low value.
 - How the build runs depends on the site's configuration.
   - No public files: `worker-build` is started directly, with its arguments passed as a list (no command interpreter in between).
   - Public files without static generation (sites like `examples/shop` that serve Client Island JS from Static Assets): `worker-build` writes to `.hermet/public`, and its contents go through the same checks as static generation (the same as `hermet-check-public`).
