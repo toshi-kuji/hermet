@@ -18,7 +18,6 @@ hermet::template!(Photos, "pages/home/photos.html");
 struct PhotoView {
     photo: Url,
     photo_srcset: Srcset,
-    caption: String,
 }
 hermet::template!(PhotoView, "pages/home/photo.html");
 
@@ -31,25 +30,20 @@ pub async fn load() -> hermet::Result<HomeView> {
 }
 
 pub async fn photos(ctx: context::ServerIsland) -> hermet::Result<Markup> {
-    let bucket = ctx.bindings().r2(bindings::PHOTOS)?;
-    let stored = bucket.list().prefix("photos/").limit(30).execute().await?;
+    let stored = ctx
+        .bindings()
+        .r2(bindings::PHOTOS)?
+        .list()
+        .prefix("photos/")
+        .limit(30)
+        .execute()
+        .await?;
     let mut photos = Vec::new();
     for object in stored.objects() {
         let key = object.key();
-        let caption = match key.strip_prefix("photos/") {
-            Some(id) => match bucket.get(format!("captions/{id}")).execute().await? {
-                Some(sidecar) => match sidecar.body() {
-                    Some(body) => body.text().await?,
-                    None => String::new(),
-                },
-                None => String::new(),
-            },
-            None => String::new(),
-        };
         photos.push(PhotoView {
             photo: images::PHOTOS.src(&key)?,
             photo_srcset: images::PHOTOS.srcset(&key)?,
-            caption,
         });
     }
     Ok(Markup::of(&Photos {

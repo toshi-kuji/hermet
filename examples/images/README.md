@@ -7,8 +7,8 @@ One file for each picture, and each browser gets it at a width that fits its scr
 - [src/images.rs](src/images.rs): the two image routes, with their widths. `PHOTOS` is for what visitors send: the
   originals are in R2 and are not public. `PICTURES` is for a picture of the site itself, in `assets/`
 - [src/manifest.rs](src/manifest.rs): serves both, and says which part of the bucket images may be made from
-- [src/upload.rs](src/upload.rs): takes a photo and its caption with `Form::upload`, storing the file under `photos/` and
-  the caption under `captions/` in R2: the widths come from the route
+- [src/upload.rs](src/upload.rs): takes a photo with `Form::upload`. It stores the file and nothing about it: the widths
+  come from the route
 - [src/pages/home/photo.html](src/pages/home/photo.html): `src`, `srcset` and the `sizes` of this layout
 - [src/pages/harbor.rs](src/pages/harbor.rs): a page generated at build time, with the same picture
 
