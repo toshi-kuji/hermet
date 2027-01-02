@@ -82,8 +82,14 @@ Checks the API token with calls that only read. If the token is not valid or can
 Reads the account's queues. If a queue the mode sends to or receives from is not there, a queue it receives from has another consumer, or the Worker is the consumer of a queue the mode does not name, it stops before writing anything
 アカウントのキューを読みます。モードが送信または受信するキューがないとき、受信するキューに別のコンシューマーがいるとき、モードに書かれていないキューのコンシューマーがこのWorkerになっているときは、何も書き込まずに止まります
 
+Reads the [settings it keeps](#settings-that-a-deploy-keeps) on a Worker that exists. If they cannot be read or kept, it stops before writing anything
+すでにあるWorkerでは、[維持する設定](#settings-that-a-deploy-keeps)を読みます。読めないときや、維持できない設定があるときは、何も書き込まずに止まります
+
 Uploads the static files (only those that Cloudflare does not have yet)
 静的ファイルをアップロードします（Cloudflareにまだないものだけ）
+
+Reads those settings again
+維持する設定を、もう一度読みます
 
 Removes the Worker from the queues the mode declares as detached (`triggers::queue_detached`), and from no other
 モードで切り離すと宣言したキュー（`triggers::queue_detached`）からだけ、Workerを外します
@@ -111,6 +117,30 @@ The account to deploy to is chosen in this order: the `cloudflare.rs` setting `C
 
 If it fails partway, look at the printed result to see which steps were applied. Fix the cause, then run the same command again. For some of Cloudflare's error codes, Hermet adds a line of its own that says what happened and what to change: a Worker larger than Cloudflare takes (10027), code that fails when the Worker is loaded (10021), a variable or secret that is too large (10054) or too many of them (10055), an account that has as many Workers as its plan allows (10037), and another change of the Worker running at the same time (10035), and a token without permission to upload the Worker (10000). `secret put` and `session-key add` add the same line for the codes that apply to them. The line holds nothing of Cloudflare's answer, so it is printed also where that answer is not shown.
 途中で失敗したときは、表示された結果で、どの手順まで反映されたかを確認します。原因を直してから、同じコマンドをもう一度実行してください。Cloudflareのエラーコードのうちいくつかには、何が起きたかと何を変えればよいかを書いた1行を、Hermetが加えます。Cloudflareが受け付ける大きさを超えたWorker（10027）、Workerの読み込み時に失敗するコード（10021）、大きすぎる変数やシークレット（10054）、多すぎる変数やシークレット（10055）、プランの上限までWorkerがあるアカウント（10037）、同時に行われているWorkerの別の変更（10035）、Workerをアップロードする権限のないトークン（10000）です。`secret put`と`session-key add`でも、当てはまるコードに同じ行を加えます。この行にはCloudflareの応答の内容が入らないので、応答を表示しない場面でも表示されます。
+
+Settings that a deploy keeps
+デプロイで維持される設定
+
+You can set these in the Cloudflare dashboard. When `cloudflare.rs` does not set them, `hermet deploy` keeps them as they are on a Worker that exists: limits (CPU time and subrequests), Observability (Workers Logs, Traces and Issues), Logpush, Placement and Tail Workers. The result says what was kept.
+次の設定は、Cloudflareのダッシュボードで変更できます。上限（CPU時間とサブリクエスト数）、Observability（Workers Logs、Traces、Issues）、Logpush、Placement、Tail Workersです。`cloudflare.rs`に書いていなければ、`hermet deploy`は、すでにあるWorkerの設定をそのまま維持します。維持した設定は、結果に表示されます。
+
+Only Observability can be written in `cloudflare.rs` today. `.observability(…)` replaces the whole setting, and the result says what that changed. To turn it off, write `.observability(Json::obj([("enabled", false.into())]))`. Taking the line out leaves it on.
+このうち、いま`cloudflare.rs`に書けるのはObservabilityだけです。`.observability(…)`を書くと、設定全体が置き換わり、何が変わったかが結果に表示されます。無効にするには、`.observability(Json::obj([("enabled", false.into())]))`と書きます。行を消しただけでは、有効のままです。
+
+Cloudflare saves the logs of a Worker only when Workers Logs is on. To find out later why a page answered 500, turn it on before you need it.
+CloudflareがWorkerのログを保存するのは、Workers Logsが有効なときだけです。ページが500を返した原因をあとから調べられるように、あらかじめ有効にしておいてください。
+
+Do not change these settings while a deploy runs. A change made right before the Worker is uploaded can be overwritten.
+デプロイの実行中は、これらの設定を変えないでください。Workerをアップロードする直前の変更は、上書きされることがあります。
+
+During a gradual deployment, the deploy stops if the versions that serve your site have different limits or Placement. Finish the gradual deployment first.
+段階的デプロイの途中で、配信中のバージョンの上限やPlacementが違っていると、デプロイは止まります。先に段階的デプロイを終えてください。
+
+Smart Placement, a region, an HTTP host and a TCP host are kept. The deploy stops at any other form of Placement.
+Placementは、Smart Placement、リージョン、HTTPのホスト、TCPのホストなら維持されます。それ以外の形式のときは、デプロイが止まります。
+
+Wrangler differs: it removes these settings when its configuration file leaves them out.
+Wranglerでは動作が異なり、設定ファイルに書いていないと、これらの設定は削除されます。
 
 Separate environments (production and development)
 環境を分ける（本番と開発）
