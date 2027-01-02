@@ -472,6 +472,9 @@ fn steps(
         ))
     };
     let settings = development.then(|| crate::CargoSettings::of(root));
+    if development {
+        make_render_target(root).map_err(at(Step::Render))?;
+    }
     let argv = render_command(root, package, settings.as_ref(), &out);
     // The render program leaves every Client Island script and scoped stylesheet in the pages and writes their lists
     // to these files: the unused ones are taken out after the assembly, below
@@ -822,7 +825,32 @@ fn drop_unused_styles(out: &Path, list: &str) -> Result<(), String> {
 }
 
 /// Where Cargo builds the render program of `hermet dev` ([`generate_development`]), relative to the site folder.
-pub const RENDER_TARGET: &str = ".hermet/render-target";
+///
+/// The Worker is compiled at the same time. Before its first run of a build script, Cargo looks through the package's
+/// folder, and where that is a folder inside a Git repository it goes into `.hermet` too, which Git ignores. Cargo and rustc
+/// make and remove folders while they build, and one that is gone when the other Cargo opens it ends that one with an
+/// error. So this build is not in `.hermet` but in `target`, in a folder Cargo does not look into ([`make_render_target`]).
+pub const RENDER_TARGET: &str = "target/hermet-render";
+
+/// Makes [`RENDER_TARGET`] before either Cargo starts: a Cargo that makes its own folder makes it under another name
+/// first. The `.gitignore` in it keeps the other Cargo out where no `.gitignore` of the site names `target` (Cargo's own
+/// can be elsewhere, in a workspace or with `CARGO_TARGET_DIR`). A `target` made here is left out of Git as well, and
+/// marked as Cargo marks one: a cache, for the tools that leave caches out.
+fn make_render_target(root: &Path) -> Result<(), String> {
+    let (target, render) = (root.join("target"), root.join(RENDER_TARGET));
+    let new = !target.exists();
+    let made = fs::create_dir_all(&render).and_then(|()| {
+        if new {
+            fs::write(target.join("CACHEDIR.TAG"), CACHE_TAG)?;
+            fs::write(target.join(".gitignore"), "*\n")?;
+        }
+        fs::write(render.join(".gitignore"), "*\n")
+    });
+    made.map_err(|e| format!("cannot make {}: {e}", render.display()))
+}
+
+/// The signature is that of <https://bford.info/cachedir/>.
+const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by hermet.\n# For information about cache directory tags see https://bford.info/cachedir/\n";
 
 /// Copy of the public directory and record from before generation (`.hermet/previous`, containing `public/` and the record; no `public/` if there was no public directory).
 const PREVIOUS: &str = "previous";
@@ -2967,6 +2995,65 @@ mod tests {
         fn one_ended(&self) {
             self.0.lock().unwrap().1 += 1;
         }
+    }
+
+    /// The Cargo that compiles the Worker looks through the site's folder before the first run of its build script. In a
+    /// folder inside a Git repository it goes into `.hermet` too. Folders that come and go in the render program's build do
+    /// not stop it (seen in CI on 2027-01-02, when that build was in `.hermet`: "Failed to read the directory"). The site's
+    /// `.gitignore` names no `target` here, and nothing of it is for Git either.
+    #[test]
+    #[cfg(unix)]
+    fn a_change_in_the_render_programs_build_does_not_stop_the_other_cargo() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let site =
+            site_with_render_program(&format!("first-start-{}/site", std::process::id()), "");
+        let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+        write(&site.join("Cargo.toml"), &format!("{toml}\n[workspace]\n"));
+        write(&site.join("build.rs"), "fn main() {}\n");
+        write(&site.join(".gitignore"), ".hermet/\n");
+        let run = |program: &str, args: &[&str]| {
+            let out = Command::new(program)
+                .args(args)
+                .current_dir(&site)
+                .env_remove("CARGO_TARGET_DIR")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{program} {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        make_render_target(&site).unwrap();
+        run("git", &["init", "-q", ".."]);
+        run("git", &["add", "."]);
+        assert!(!run("git", &["ls-files"]).contains("target/"));
+        // A build of its own, which looks through the folder each time: its build directory is a new one
+        let elsewhere = tmp("first-start-cargo");
+        let (ended, folders) = (AtomicBool::new(false), site.join(RENDER_TARGET));
+        std::thread::scope(|threads| {
+            for n in 0..4 {
+                let (folder, ended) = (folders.join(n.to_string()), &ended);
+                threads.spawn(move || {
+                    while !ended.load(Ordering::Relaxed) {
+                        fs::create_dir_all(folder.join("a/b")).unwrap();
+                        fs::remove_dir_all(&folder).unwrap();
+                    }
+                });
+            }
+            let builds = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for _ in 0..5 {
+                    let _ = fs::remove_dir_all(&elsewhere);
+                    let to = elsewhere.to_str().unwrap();
+                    run("cargo", &["build", "-q", "--lib", "--target-dir", to]);
+                }
+            }));
+            ended.store(true, Ordering::Relaxed);
+            if let Err(why) = builds {
+                std::panic::resume_unwind(why);
+            }
+        });
     }
 
     /// The render program is compiled and run while the Worker is built, and both commands are given the one limit
