@@ -299,6 +299,51 @@ On 2026-12-05, `tests/offline.mjs` of `examples/offline` ran in Chromium (Chrome
 
 Not checked: in Safari itself, anything but the first installation and opening pages offline (a failed installation, a new version, another scope and the removal are checked in Playwright's WebKit only); Safari's Private Browsing; a proxied domain with Web Analytics on (the version header, and the installation); whether any Cloudflare feature changes a file other than HTML on its way out, which would keep a version from being installed; a render package of its own in a browser (the build's part is covered by `service_worker::tests` in hermet-build).
 
+## Worker Previews (`hermet preview`)
+
+**On Cloudflare** (2027-01-01; throwaway Workers on `workers.dev`, and one domain for Previews; Chromium). The sites were the blog template of `hermet new`, and the knowledge-base sample with an R2 bucket, a queue, a Durable Object and another Rate Limiting namespace added.
+
+- **A static site**: on a new branch of a site that was deployed, `hermet preview` without options or settings made the Preview, named after the branch. It asked Cloudflare nothing about storage.
+- **Production**: its deployments, versions, bindings, settings, secrets' names, schedules, domains and `workers.dev` settings, and the status, headers and contents of its pages, were the same before and after a Preview was made, used, updated and deleted.
+- **Storage**: what was written through a Preview to D1, KV, R2, a queue and a Durable Object was not in production's, and the other way round. Two Previews had Durable Object storage of their own. With the limit of a Preview used up (5 of 80 calls passed), production's calls passed. An article changed in the Previews' database was shown by the Preview and not by production, so the cache of pages is not shared either.
+- **Sessions**: a login went on after an update. The cookie of a Preview was not accepted by production or by another Preview that used the same KV namespace, and production's was accepted by no Preview. With a session key in the Previews Base, a Preview of a site without sessions was made without that key; the update that added a login made one of its own, and a login went on after the next update.
+- **Pages**: CSS in the page and as a file, an image, a Client Island that calls an API, and the login form, at the root of the host and under `/blog`. No error in the console.
+- **`noindex` and canonical URLs**: on `workers.dev` and on the domain for Previews, `X-Robots-Tag: noindex` was on rendered pages, an API's answer, a 404, CSS, JavaScript and an image (on generated pages, looked at on `workers.dev` only), and the canonical URLs and the sitemap named production's address. The domain answered some minutes after the deploy that added it, once its certificate was there.
+- **Before the first deploy** of a Worker with a Durable Object: the Preview was made, and the deploy after it made production.
+- **Secrets** (`hermet secret put <KEY> --preview`, on a site with sessions): before the first deploy, the command made the Worker, and the Preview made after it read the secret. With `--name`, a new secret and a changed one were read by that Preview within seconds, its other secret stayed, and a login went on, also after the next `hermet preview`. A change of the shared secret did not reach the Preview that existed. Production's secrets, versions and deployments were the same before and after.
+
+What Cloudflare's answers showed about an update: a secret that is not sent is gone, unless the Preview was made while the Worker had a Previews Base. `{"type":"inherit"}` keeps it, and refuses a name that only production has. `null`, which takes a binding off, is refused for a Preview made without a Previews Base (code 10021, `'env.NAME' must be an object`).
+
+What they showed about secrets: a request with one secret, to the Previews Base or to a Preview's latest deployment, leaves the others as they are. The Previews Base also takes a value over 5 KB, and then every Preview made with it is refused (code 10054), so the command checks the size itself. A Preview takes over the Previews Base as it is when the Preview is made, not when it is first deployed.
+
+Not checked: Firefox and Safari; the email a Preview sends; Workers AI and Images in a Preview; `cloudflare_access` with an application that covers a Preview's host.
+
+### CPU and heap profiles of a Preview
+
+Run on 2027-01-01 through Cloudflare's API (`POST …/previews/<id>/deployments/<id or latest>/profile`), on a throwaway Worker on `workers.dev`, with the release build `hermet preview` makes and no change to how the site is built unless the table says so. Requests to one API route were sent before and during each capture, each with a query of its own. The profiles were read with `go tool pprof`. The CPU time is what the samples add up to in one capture.
+
+| Site | Captures | CPU time in one capture | What the profile named |
+|---|---|---|---|
+| Two short loops of arithmetic, three times as much work in one as in the other | 16, of 3 seconds | 60–171 ms | `_worker_fetch`, the Worker's entry, with 77–92%. Neither the route nor the two functions |
+| A search: 1,500 products are written as text, parsed, their words counted, and ranked | 8, of 4 seconds | 49–134 ms | The route (`ApiRoute<…::manifest::cpu, …>::get_at`), with 82–93% including what it calls, and functions of the standard library (`Matches::count`, `RandomState::hash_one`, the sort). None of the site's four functions |
+| The same search, with the names kept (below) | 5, of 4 seconds | 89–253 ms | The site's four functions, in the same order each time: 45–47%, 19–23%, 13–15% and 7–10%, including what they call |
+
+- **Why the names were missing.** The functions had been inlined into their callers. Both the compiler and `wasm-opt`, which `worker-build` runs after it, can do this. With `#[inline(never)]` on the four functions alone, the compiler kept them and `wasm-opt` still inlined them.
+- **Keeping them, to look into one function.** On a branch for measuring, `#[inline(never)]` on the functions, and this in the site's `Cargo.toml`. It is not for production: the code is then not the code production runs, and it can be faster or slower. The Wasm grew from 303,668 to 312,645 bytes after gzip.
+
+  ```toml
+  [package.metadata.wasm-pack.profile.release]
+  wasm-opt = ["-O", "--all-features", "-g", "--one-caller-inline-max-function-size=0"]
+  ```
+
+- **`latest` and a deployment's ID** gave the same: 8 captures each of the first site, in turns, under the same requests. All had samples.
+- **After a deployment**, both answered 404 (code 10393, "No recent executions were found for this Worker") for a while, although requests were being answered. In the one run that was timed, the first capture succeeded about 80 seconds after the deployment.
+- **Heap**: 6 captures of 3 seconds, of an API that allocates 4 MB for each request. Four were empty, and two had one function of the JavaScript around the Wasm (`__wbg_cf_…`). What Rust allocated was in none.
+
+For these reasons Hermet has no command of its own for profiles: it could not bring back a name that the build took out, and Cloudflare's dashboard and CLI show the rest.
+
+Not checked: the dashboard's view and the `cf` command (the API was used); a page's route, a form and a Durable Object.
+
 ## When things took their current form
 
 The list of "since when" items left out of the README.

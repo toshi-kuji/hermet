@@ -42,7 +42,10 @@ use hermet_syntax::prerender::{
     check_page, header_blocks, headers_problems, parse_headers, served_url,
 };
 
-use crate::Diagnostic;
+use crate::{
+    kept_build::{self, Inputs},
+    Diagnostic,
+};
 
 /// The environment variable the render program is given the mode's public origin in (`hermet::PUBLIC_ORIGIN_ENV`).
 const PUBLIC_ORIGIN_ENV: &str = "HERMET_PUBLIC_ORIGIN";
@@ -57,7 +60,7 @@ pub struct Options<'a> {
 /// the one of the render program). The caller's, so that what it takes is not among the dependencies of a site, whose
 /// build script is made with this crate.
 pub trait SharedJobs: Sync {
-    /// Called with each of the two commands before it is started.
+    /// Called with each command before it is started: the render program's, and for the Worker Cargo and then worker-build.
     fn give_to(&self, command: &mut Command);
     /// Called when one of them has ended: the other can run what is left of the limit.
     fn one_ended(&self);
@@ -451,7 +454,10 @@ fn steps(
         fs::create_dir_all(public).map_err(|e| format!("cannot create {}: {e}", public.display()))
     };
     if matches!(order, Rendering::After) {
-        command(root, build, &build_env, Some(lock)).map_err(at(Step::Build))?;
+        let worker = prepared(root, build, &build_env, None);
+        let (argv, status) = build_worker(root, worker, &|c| inherit_lock(c, lock), opts)
+            .map_err(at(Step::Build))?;
+        ended(&argv, status).map_err(at(Step::Build))?;
         built().map_err(at(Step::Build))?;
     }
     let _ = fs::remove_dir_all(staging);
@@ -503,12 +509,11 @@ fn steps(
             Rendering::Beside(jobs) => Some(jobs),
             _ => None,
         };
-        let sharing = |argv: &[String], env: &[(&str, &std::ffi::OsStr)]| {
-            let mut c = prepared(root, argv, env, Some(lock));
+        let ready = |c: &mut Command| {
+            inherit_lock(c, lock);
             if let Some(jobs) = jobs {
-                jobs.give_to(&mut c);
+                jobs.give_to(c);
             }
-            c
         };
         let one_ended = || {
             if let Some(jobs) = jobs {
@@ -518,11 +523,14 @@ fn steps(
         let printed = Held::default();
         std::thread::scope(|threads| {
             let render = threads.spawn(|| {
-                let rendered = run_held(sharing(&argv, &render_env), &argv, &printed);
+                let mut program = prepared(root, &argv, &render_env, None);
+                ready(&mut program);
+                let rendered = run_held(program, &argv, &printed);
                 one_ended();
                 rendered
             });
-            let worker = run(sharing(build, &build_env), build);
+            let worker = build_worker(root, prepared(root, build, &build_env, None), &ready, opts)
+                .and_then(|(argv, status)| ended(&argv, status));
             one_ended();
             if worker.is_ok() {
                 rendering();
@@ -851,7 +859,7 @@ fn lock_and_recover(hermet: &Path, public: &Path, opts: &Options) -> Result<Site
 /// Worker names are published ([`crate::assets::publish`]).
 pub fn run_worker_build(
     root: &Path,
-    mut command: Command,
+    command: Command,
     main: Option<&str>,
     base_path: &str,
     opts: &Options,
@@ -862,17 +870,146 @@ pub fn run_worker_build(
     remove_previous(&hermet, &public)?;
     crate::rebuild_if_public_is_stale(root)
         .map_err(|e| format!("cannot write {}: {e}", crate::REBUILD_STAMP))?;
-    inherit_lock(&mut command, &lock.file);
-    let status = command.status().map_err(|e| {
-        format!(
-            "cannot start {}: {e}",
-            command.get_program().to_string_lossy()
-        )
-    })?;
+    let (_, status) = build_worker(root, command, &|c| inherit_lock(c, &lock.file), opts)?;
     if let (true, Some(main)) = (status.success(), main) {
         crate::assets::publish(root, main, base_path)?;
     }
     Ok(status)
+}
+
+/// Starts the build command of the site, and before worker-build the Cargo it would start ([`cargo_before`]). `ready` is
+/// called with each command before it is started. The command that ended last, and how: worker-build is not started after
+/// a Cargo that failed, and not when what it would write is kept from a build before ([`crate::kept_build`]).
+fn build_worker(
+    root: &Path,
+    mut build: Command,
+    ready: &dyn Fn(&mut Command),
+    opts: &Options,
+) -> Result<(Vec<String>, std::process::ExitStatus), String> {
+    let argv = |c: &Command| -> Vec<String> {
+        std::iter::once(c.get_program())
+            .chain(c.get_args())
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    let cannot = |argv: &[String], e: std::io::Error| format!("cannot start {}: {e}", argv[0]);
+    let mut made = None;
+    if let Some(mut cargo) = cargo_of(root, &build) {
+        let named = argv(&cargo);
+        // Cargo says on its standard output which file it compiled. What is for a person is on standard error, as always
+        cargo
+            .arg("--message-format=json-render-diagnostics")
+            .stdout(Stdio::piped());
+        ready(&mut cargo);
+        let (inputs, out) = std::thread::scope(|threads| {
+            let inputs = threads.spawn(|| Inputs::of(root, &build));
+            let out = cargo.spawn().and_then(|c| c.wait_with_output());
+            (inputs.join().expect("reading does not panic"), out)
+        });
+        let out = out.map_err(|e| cannot(&named, e))?;
+        if !out.status.success() {
+            return Ok((named, out.status));
+        }
+        made = inputs
+            .zip(kept_build::compiled(root, &out.stdout))
+            .map(|(inputs, compiled)| (inputs, compiled, out.stdout));
+        if let Some((inputs, compiled, _)) = &made {
+            if inputs.put_back(root, &build, compiled) {
+                (opts.progress)("worker-build is not needed: the Wasm is the same as in the build before, and what worker-build made of it was kept");
+                return Ok((named, out.status));
+            }
+        }
+    }
+    let named = argv(&build);
+    if let Some((inputs, compiled, messages)) = made {
+        if let Some(folder) = kept_build::fresh(root, &build) {
+            // Before the others: worker-build gives Cargo what follows the options it knows
+            let mut apart = like(root, &build, build.get_program());
+            apart.arg("--out-dir").arg(folder).args(build.get_args());
+            ready(&mut apart);
+            let status = apart.status().map_err(|e| cannot(&named, e))?;
+            if !status.success() || inputs.take(root, &build, &compiled, &messages) {
+                return Ok((named, status));
+            }
+        }
+    }
+    ready(&mut build);
+    let status = build.status().map_err(|e| cannot(&named, e))?;
+    Ok((named, status))
+}
+
+/// The Cargo command that worker-build, started with `build`, compiles the site with. `None` for another command, and for
+/// arguments of worker-build other than the ones Hermet's own build command has (the profile, then the features).
+///
+/// Hermet runs it before worker-build, which then finds the site compiled (Issue #686):
+///
+/// - worker-build keeps a lock in the folder it writes, and ends a whole number of seconds after it took it. What it does
+///   after Cargo takes less than one second for a small site, and together with Cargo a little more than one.
+/// - A worker-build that stops on an error leaves that lock, and the next one waits about 5 seconds before it takes it.
+///   An error in the site's code is now found before worker-build is started.
+///
+/// If it is not the command worker-build runs, the site is only compiled twice (`tests/worker_build_cargo.rs` compares them).
+fn cargo_before(build: &[String]) -> Option<Vec<String>> {
+    let (program, mut rest) = build.split_first()?;
+    if !crate::is_worker_build(program) {
+        return None;
+    }
+    let mut argv = ["cargo", "build", "--lib"].map(String::from).to_vec();
+    match rest.first().map(String::as_str) {
+        Some("--dev") => rest = &rest[1..],
+        Some("--release") => {
+            argv.push("--release".into());
+            rest = &rest[1..];
+        }
+        // worker-build without a profile builds for release
+        _ => argv.push("--release".into()),
+    }
+    argv.extend(["--target".into(), WORKER_TARGET.into()]);
+    match rest {
+        [] => {}
+        [option, _] if option == "--features" => argv.extend_from_slice(rest),
+        _ => return None,
+    }
+    Some(argv)
+}
+
+const WORKER_TARGET: &str = "wasm32-unknown-unknown";
+/// worker-build sets it for its Cargo, and the macro of wasm-bindgen reads it.
+const WORKER_BUILD_CARGO_ENV: (&str, &str) = ("WASM_BINDGEN_USE_JS_SYS", "1");
+
+/// `program`, without arguments, in the environment of `worker_build`.
+fn like(root: &Path, worker_build: &Command, program: &std::ffi::OsStr) -> Command {
+    let mut c = child(program);
+    c.current_dir(root);
+    for (k, v) in worker_build.get_envs() {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    c
+}
+
+/// [`cargo_before`] for `worker_build`, in the same environment. `None` also when the Rust of the site does not have the
+/// Worker's target: worker-build adds it before it compiles.
+fn cargo_of(root: &Path, worker_build: &Command) -> Option<Command> {
+    let build: Vec<String> = std::iter::once(worker_build.get_program())
+        .chain(worker_build.get_args())
+        .map(|a| a.to_str().map(String::from))
+        .collect::<Option<_>>()?;
+    let argv = cargo_before(&build)?;
+    let found = like(root, worker_build, "rustc".as_ref())
+        .args(["--print", "target-libdir", "--target", WORKER_TARGET])
+        .output()
+        .ok()?;
+    let libdir = String::from_utf8(found.stdout).ok()?;
+    if !found.status.success() || !Path::new(libdir.trim()).is_dir() {
+        return None;
+    }
+    let mut cargo = like(root, worker_build, argv[0].as_ref());
+    cargo.args(&argv[1..]);
+    cargo.env(WORKER_BUILD_CARGO_ENV.0, WORKER_BUILD_CARGO_ENV.1);
+    Some(cargo)
 }
 
 /// Takes the site's build lock (`.hermet/prerender.lock`, an OS file lock). If someone else holds it, waits up to `wait` for it to be
@@ -2681,6 +2818,31 @@ mod tests {
         assert!(public.join("notes.html").is_file());
     }
 
+    #[test]
+    fn cargo_runs_before_worker_build_for_the_arguments_of_hermets_own_build_command() {
+        let of = |command: &str| {
+            let build: Vec<String> = command.split(' ').map(String::from).collect();
+            cargo_before(&build).map(|argv| argv.join(" "))
+        };
+        let release = "cargo build --lib --release --target wasm32-unknown-unknown";
+        assert_eq!(of("worker-build --release").as_deref(), Some(release));
+        assert_eq!(of("/tools/bin/worker-build").as_deref(), Some(release));
+        assert_eq!(
+            of("worker-build --dev --features a,dep/b").as_deref(),
+            Some("cargo build --lib --target wasm32-unknown-unknown --features a,dep/b")
+        );
+        for other in [
+            "sh build.sh",
+            "worker-build --release --panic-unwind",
+            "worker-build --profiling",
+            "worker-build --release --features a --no-opt",
+            "worker-build --features a --release",
+            "worker-build sub --release",
+        ] {
+            assert_eq!(of(other), None, "{other}");
+        }
+    }
+
     /// What the render program prints beside the build of the Worker: nothing before that one has ended, and nothing at all
     /// when it failed.
     #[test]
@@ -2741,6 +2903,13 @@ mod tests {
                         .collect::<String>(),
                 );
             }
+            // What Cargo compiles before worker-build
+            write(&site.join("src/lib.rs"), "");
+            let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+            write(
+                &site.join("Cargo.toml"),
+                &format!("{toml}[features]\nx = []\n"),
+            );
             assert_eq!(names_build(&site), Ok(build.is_some()));
             let run = if development {
                 generate_development
@@ -2766,6 +2935,7 @@ mod tests {
             &site.join("Cargo.lock"),
             "version = 4\n\n[[package]]\nname = \"x\"\nversion = \"0.0.0\"\n",
         );
+        write(&site.join("src/lib.rs"), "");
         write(
             &site.join("src/main.rs"),
             &format!("fn main() {{\n{main}\n}}\n"),
@@ -2773,12 +2943,25 @@ mod tests {
         site
     }
 
-    /// Counts the calls: how many commands it was given to, and how many have ended.
+    /// The commands it was given to, and how many of the two builds have ended.
     #[derive(Default)]
-    struct Counted(Mutex<(usize, usize)>);
+    struct Counted(Mutex<(Vec<String>, usize)>);
+    impl Counted {
+        /// Both builds were given the limit: the render program's Cargo, and worker-build. The Cargo before worker-build
+        /// is left out, because it is started only where the Worker's target is installed.
+        fn of_both(&self) -> bool {
+            let (given, ended) = &*self.0.lock().unwrap();
+            let count = |text: &str| given.iter().filter(|c| c.contains(text)).count();
+            (count("cargo run"), count("worker-build"), *ended) == (1, 1, 2)
+        }
+    }
     impl SharedJobs for Counted {
         fn give_to(&self, command: &mut Command) {
-            self.0.lock().unwrap().0 += 1;
+            let words: Vec<_> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|a| a.to_string_lossy())
+                .collect();
+            self.0.lock().unwrap().0.push(words.join(" "));
             command.env("HERMET_TEST_SHARED", "1");
         }
         fn one_ended(&self) {
@@ -2800,7 +2983,7 @@ mod tests {
         let site = site_with_render_program("beside", main);
         let jobs = Counted::default();
         generate_sharing_jobs(&site, &opts, Some(&bin), &resolved_dev(), &jobs).unwrap();
-        assert_eq!(*jobs.0.lock().unwrap(), (2, 2));
+        assert!(jobs.of_both());
         let read = |file: &str| fs::read_to_string(site.join(file)).unwrap();
         assert_eq!(
             (read("given"), read("rendered")),
@@ -2816,7 +2999,7 @@ mod tests {
         write(&site.join("Cargo.toml"), &format!("{toml}{build}\n"));
         let jobs = Counted::default();
         generate_sharing_jobs(&site, &opts, None, &resolved_dev(), &jobs).unwrap();
-        assert_eq!(*jobs.0.lock().unwrap(), (0, 0));
+        assert_eq!(*jobs.0.lock().unwrap(), (vec![], 0));
     }
 
     /// Whichever of the two fails, also after the other has ended, the run fails at that step and the previous pages are
@@ -2849,7 +3032,61 @@ mod tests {
             assert_eq!(failures[0].step, step, "{i}: {failures:?}");
             assert_eq!(site_state(&site), before, "{i}");
             assert!(!site.join(".hermet/previous").exists(), "{i}");
-            assert_eq!(*jobs.0.lock().unwrap(), (2, 2), "{i}");
+            assert!(jobs.of_both(), "{i}");
+        }
+    }
+
+    /// Without the Worker's target, worker-build is started first as before: it adds the target.
+    #[test]
+    #[cfg(unix)]
+    fn cargo_waits_for_worker_build_to_add_the_target() {
+        let d = tmp("wasm-target");
+        let libdir = d.join("lib");
+        write(
+            &d.join("rustc"),
+            &format!("#!/bin/sh\necho {}\n", libdir.display()),
+        );
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(d.join("rustc"), executable).unwrap();
+        let mut build = Command::new("worker-build");
+        build
+            .arg("--release")
+            .env("PATH", format!("{}:/bin", d.display()));
+        assert!(cargo_of(&d, &build).is_none());
+        fs::create_dir_all(&libdir).unwrap();
+        assert!(cargo_of(&d, &build).is_some());
+    }
+
+    /// An error in the site's code is Cargo's to find: worker-build, which would leave its lock, is not started. Stand-ins
+    /// for all three programs, so the Worker's target need not be installed.
+    #[test]
+    #[cfg(unix)]
+    fn worker_build_is_not_started_for_a_site_that_does_not_compile() {
+        let opts = Options { progress: &|_| {} };
+        let bin = tmp("not-started-bin");
+        for (program, body) in [
+            ("rustc", format!("echo {}", bin.display())),
+            ("cargo", "test ! -e broken".to_string()),
+            ("worker-build", "touch started".to_string()),
+        ] {
+            write(&bin.join(program), &format!("#!/bin/sh\n{body}\n"));
+            let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            fs::set_permissions(bin.join(program), executable).unwrap();
+        }
+        let site = previous_site("not-started", "[]");
+        for compiles in [true, false] {
+            let _ = fs::remove_file(site.join("started"));
+            if !compiles {
+                write(&site.join("broken"), "");
+            }
+            let mut build = Command::new(bin.join("worker-build"));
+            build
+                .arg("--release")
+                .current_dir(&site)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+            let status = run_worker_build(&site, build, None, "", &opts).unwrap();
+            assert_eq!(status.success(), compiles);
+            assert_eq!(site.join("started").exists(), compiles);
         }
     }
 

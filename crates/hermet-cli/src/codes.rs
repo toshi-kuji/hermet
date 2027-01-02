@@ -24,7 +24,7 @@ pub(crate) const VALUE_TOO_LARGE: i64 = 10054;
 /// 5 KB read as 5,000 bytes and as 5,120: Cloudflare writes "5 KB" and does not say which. A variable above the
 /// second is over the limit either way, one at or below the first is under it, and one between is said to be close
 const KB5_LOW: usize = 5000;
-const KB5_HIGH: usize = 5 * 1024;
+pub(crate) const KB5_HIGH: usize = 5 * 1024;
 /// The code for a Worker with more variables and secrets than Cloudflare takes (64 on Workers Free, 128 on Workers
 /// Paid; text variables and secrets counted together).
 pub(crate) const TOO_MANY_VALUES: i64 = 10055;
@@ -79,17 +79,21 @@ pub(crate) fn upload(codes: &[i64], sent: &Upload) -> Vec<String> {
     lines
 }
 
+/// How to make room for a secret on the Worker of a mode.
+pub(crate) const ROOM_ON_WORKER: &str = "Delete a secret the site no longer uses (in the Cloudflare dashboard), or take out a variable in cloudflare.rs and deploy";
+
 /// The explanations for the codes of a refused write of a secret (`hermet secret put`, `hermet session-key add`), one
-/// line each. `again` is the command to run again.
-pub(crate) fn secret(codes: &[i64], worker: &str, again: &str) -> Vec<String> {
+/// line each. `of` is what has the secrets (`the Worker <name>`), `room` how to have fewer variables
+/// and secrets there, and `again` the command to run again.
+pub(crate) fn secret(codes: &[i64], of: &str, room: &str, again: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for code in unique(codes) {
         let line = match code {
-            BUSY => format!("Cloudflare was changing the Worker {worker} for another request at the same time (a deploy, or a change in the dashboard). Run {again} again once that has finished"),
+            BUSY => format!("Cloudflare was changing {of} for another request at the same time (a deploy, or a change in the dashboard). Run {again} again once that has finished"),
             // Not KV, D1 or R2: what reads those is not what reads a Worker's secrets, so a credential put there can
             // be read by people and tools that have access to the data
             VALUE_TOO_LARGE => "the value is larger than Cloudflare takes for a secret (5 KB). Make it smaller; a credential that cannot be made smaller belongs in a secret manager suited to it, not in a store for the site's data".to_string(),
-            TOO_MANY_VALUES => format!("the Worker {worker} has as many variables and secrets as Cloudflare takes (64 on Workers Free, 128 on Workers Paid, the two counted together), so it takes no new one. Delete a secret the site no longer uses (in the Cloudflare dashboard), or take out a variable in cloudflare.rs and deploy, then run {again} again"),
+            TOO_MANY_VALUES => format!("{of} has as many variables and secrets as Cloudflare takes (64 on Workers Free, 128 on Workers Paid, the two counted together), so it takes no new one. {room}, then run {again} again"),
             _ => continue,
         };
         lines.push(format!("code {code}: {line}"));
@@ -185,24 +189,32 @@ mod tests {
         assert!(upload(&[VALUE_TOO_LARGE], &over)[0]
             .contains("D (5121 bytes), is over 5 KB: make it smaller"));
         // No line names KV, D1 or R2 for a secret: only for a variable over the limit, and not for a credential
-        for line in [empty, under, close]
-            .into_iter()
-            .chain(&secret(&[VALUE_TOO_LARGE], "w", "x"))
-        {
+        for line in [empty, under, close].into_iter().chain(&secret(
+            &[VALUE_TOO_LARGE],
+            "the Worker w",
+            "deploy",
+            "x",
+        )) {
             assert!(!line.contains("KV, D1 or R2"), "{line}");
         }
         assert!(
             upload(&[TOO_MANY_VALUES], &none)[0].contains("This upload sent 0 text variables, and")
         );
-        assert!(secret(&[BUSY], "w", "hermet secret put")
-            .iter()
-            .any(|l| l.ends_with("Run hermet secret put again once that has finished")));
         assert!(
-            secret(&[VALUE_TOO_LARGE], "w", "x")[0].starts_with("code 10054: the value is larger")
-                && secret(&[VALUE_TOO_LARGE], "w", "x")[0].contains("secret manager")
+            secret(&[BUSY], "the Worker w", ROOM_ON_WORKER, "hermet secret put")
+                .iter()
+                .any(|l| l.ends_with("Run hermet secret put again once that has finished"))
         );
-        assert!(secret(&[TOO_MANY_VALUES], "w", "x")[0]
-            .contains("the Worker w has as many variables and secrets"));
+        assert!(
+            secret(&[VALUE_TOO_LARGE], "the Worker w", ROOM_ON_WORKER, "x")[0]
+                .starts_with("code 10054: the value is larger")
+                && secret(&[VALUE_TOO_LARGE], "the Worker w", ROOM_ON_WORKER, "x")[0]
+                    .contains("secret manager")
+        );
+        assert!(
+            secret(&[TOO_MANY_VALUES], "the Worker w", ROOM_ON_WORKER, "x")[0]
+                .contains("the Worker w has as many variables and secrets")
+        );
     }
 
     #[test]
@@ -210,7 +222,13 @@ mod tests {
         let s = sent();
         // Codes Hermet does not explain: nothing; a code that comes twice: once; several: in their order
         assert!(upload(&[10013, 100402], &s).is_empty());
-        assert!(secret(&[STARTUP_FAILED, TOO_LARGE, 10007], "w", "x").is_empty());
+        assert!(secret(
+            &[STARTUP_FAILED, TOO_LARGE, 10007],
+            "the Worker w",
+            "deploy",
+            "x"
+        )
+        .is_empty());
         assert_eq!(upload(&[BUSY, BUSY], &s).len(), 1);
         let both = upload(&[TOO_MANY_VALUES, 9999, VALUE_TOO_LARGE], &s);
         assert!(

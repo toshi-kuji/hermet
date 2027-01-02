@@ -1710,7 +1710,7 @@ fn database(checked: &Checked, binding: &str) -> Result<(String, Option<String>)
 
 /// The options that say what this run is about, for a command to run next: the database (`flag`, ` --preview` or
 /// ` --mode <name>`), the folder of the files and the site. Those that were not given are left out.
-fn target_options(flag: &str, from: Option<&Path>, dir: &Path) -> String {
+pub(crate) fn target_options(flag: &str, from: Option<&Path>, dir: &Path) -> String {
     let mut options = flag.to_string();
     for (name, path) in [
         ("--from", from),
@@ -1725,7 +1725,7 @@ fn target_options(flag: &str, from: Option<&Path>, dir: &Path) -> String {
 }
 
 /// A path as one word of a command to copy: in single quotes unless every character is an ordinary one.
-fn shell_word(path: &str) -> String {
+pub(crate) fn shell_word(path: &str) -> String {
     let ordinary =
         |c: char| c.is_alphanumeric() || "/._-+:@".contains(c) || (cfg!(windows) && c == '\\');
     if !path.is_empty() && path.chars().all(ordinary) {
@@ -1739,7 +1739,7 @@ fn shell_word(path: &str) -> String {
 /// production's part of `cloudflare.rs` was made when the configuration was evaluated.
 fn not_in_production(api: &Api, checked: &Checked, binding: &str, db: &str) -> Result<(), String> {
     let name = deploy::worker_name(&checked.me)?;
-    let used = production::databases(api, &name).map_err(|why| format!("whether production uses this database is not known, as what the Worker {name} connects to could not be read ({why})"))?;
+    let used = production::connections(api, &name, &[production::Kind::D1]).map_err(|why| format!("whether production uses this database is not known, as what the Worker {name} connects to could not be read ({why})"))?;
     match used.iter().find(|d| d.id.eq_ignore_ascii_case(db)) {
         None => Ok(()),
         Some(production) => Err(format!(
@@ -2070,7 +2070,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     let auth = Authentication::prepare(&dir, input)?;
     let checked = if preview {
-        deploy::guard_preview(&dir, deploy::NO_API)?
+        deploy::guard_preview(&dir, false, deploy::NO_API)?
     } else {
         deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)?
     };

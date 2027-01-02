@@ -1075,26 +1075,121 @@ impl Resolved {
         assets: Option<&AssetsUpload>,
         secrets: &[(&str, &str)],
     ) -> String {
+        let bindings: Vec<String> = self
+            .upload_bindings(assets.is_some(), secrets)
+            .iter()
+            .map(|(name, fields)| format!("{{\"name\":{},{fields}}}", json_string(name)))
+            .collect();
+        let mut fields = self.upload_fields(main_module);
+        // observability: put the [observability] table in as is (same as createWorkerUploadForm in Wrangler 4.172.1; since 2026-11-22.
+        // Previously it was "not applied, with a warning", so the deployed Worker's logging settings differed from wrangler.toml)
+        if let Some(v) = self.observability_json() {
+            fields.push(format!("\"observability\":{v}"));
+        }
+        fields.push(format!("\"bindings\":[{}]", bindings.join(",")));
+        fields.push("\"keep_bindings\":[\"secret_text\",\"secret_key\"]".to_string());
+        // Public files (same shape as createWorkerUploadForm in Wrangler 4.172.1): assets.jwt is the upload completion token,
+        // assets.config is the [assets] settings plus the contents of _redirects and _headers in the public directory (omitted when absent)
+        if let Some(a) = assets {
+            let mut config = self.assets_config();
+            for (key, text) in [("_redirects", &a.redirects), ("_headers", &a.headers)] {
+                if let Some(t) = text {
+                    config.push(format!("{}:{}", json_string(key), json_string(t)));
+                }
+            }
+            fields.push(format!(
+                "\"assets\":{{\"jwt\":{},\"config\":{{{}}}}}",
+                json_string(&a.jwt),
+                config.join(",")
+            ));
+        }
+        format!("{{{}}}", fields.join(","))
+    }
+
+    /// The metadata of a deployment to a Worker Preview (`POST …/previews/{id}/deployments`). Its bindings are in `env`, by
+    /// name. What is not sent is gone, or is kept when the Preview was made while the Worker had a Previews Base (checked
+    /// on Cloudflare, 2027-01-01). So both are said: `kept` names the secrets taken over from the Preview's last
+    /// deployment, and `removed` the bindings the Preview no longer has. `jwt`: the upload completion token of the public
+    /// files; their `_headers` and `_redirects` are sent as files.
+    pub fn preview_metadata(
+        &self,
+        main_module: &str,
+        jwt: Option<&str>,
+        secrets: &[(&str, &str)],
+        kept: &[String],
+        removed: &[String],
+    ) -> String {
+        let env: Vec<String> = self
+            .upload_bindings(jwt.is_some(), secrets)
+            .iter()
+            .map(|(name, fields)| format!("{}:{{{fields}}}", json_string(name)))
+            .chain(
+                kept.iter()
+                    .map(|name| format!("{}:{{\"type\":\"inherit\"}}", json_string(name))),
+            )
+            .chain(
+                removed
+                    .iter()
+                    .map(|name| format!("{}:null", json_string(name))),
+            )
+            .collect();
+        let mut fields = self.upload_fields(main_module);
+        fields.push(format!("\"env\":{{{}}}", env.join(",")));
+        if let Some(jwt) = jwt {
+            fields.push(format!(
+                "\"assets\":{{\"jwt\":{},\"config\":{{{}}}}}",
+                json_string(jwt),
+                self.assets_config().join(",")
+            ));
+        }
+        format!("{{{}}}", fields.join(","))
+    }
+
+    /// The bindings an upload has, without secrets: each name with its fields, as Cloudflare names them.
+    pub fn sent_bindings(&self) -> Vec<(String, crate::json::Json)> {
+        self.upload_bindings(self.has_assets(), &[])
+            .into_iter()
+            .filter_map(|(name, fields)| {
+                Some((name, crate::json::Json::parse(&format!("{{{fields}}}"))?))
+            })
+            .collect()
+    }
+
+    /// `Worker::observability(…)`, as JSON.
+    pub fn observability_json(&self) -> Option<String> {
+        self.table.get("observability").map(to_json)
+    }
+
+    fn assets_config(&self) -> Vec<String> {
+        ["html_handling", "not_found_handling", "base_path"]
+            .iter()
+            .filter_map(|key| {
+                let value = lookup(&self.table, &["assets", key])?.as_str()?;
+                Some(format!("{}:{}", json_string(key), json_string(value)))
+            })
+            .collect()
+    }
+
+    /// The bindings of an upload, each as its name and its fields (`"type":…`, without the braces). `assets`: with the
+    /// binding of the public files.
+    fn upload_bindings(&self, assets: bool, secrets: &[(&str, &str)]) -> Vec<(String, String)> {
         let mut bindings = Vec::new();
         for (name, value) in secrets {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"secret_text\",\"text\":{}}}",
-                json_string(name),
-                json_string(value)
+            bindings.push((
+                name.to_string(),
+                format!("\"type\":\"secret_text\",\"text\":{}", json_string(value)),
             ));
         }
         if let Some(vars) = self.table.get("vars").and_then(|v| v.as_table()) {
             for (name, value) in vars {
                 bindings.push(match value {
-                    toml::Value::String(text) => format!(
-                        "{{\"name\":{},\"type\":\"plain_text\",\"text\":{}}}",
-                        json_string(name),
-                        json_string(text)
+                    toml::Value::String(text) => (
+                        name.to_string(),
+                        format!("\"type\":\"plain_text\",\"text\":{}", json_string(text)),
                     ),
-                    other => format!(
-                        "{{\"name\":{},\"type\":\"json\",\"json\":{}}}",
-                        json_string(name),
-                        to_json(other)
+                    other => (
+                        name.to_string(),
+                        format!("\"type\":\"json\",\"json\":{}", to_json(other)),
                     ),
                 });
             }
@@ -1113,17 +1208,21 @@ impl Resolved {
                 .to_string()
         };
         for b in each("kv_namespaces") {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"kv_namespace\",\"namespace_id\":{}}}",
-                json_string(&s(b, "binding")),
-                json_string(&s(b, "id"))
+            bindings.push((
+                s(b, "binding"),
+                format!(
+                    "\"type\":\"kv_namespace\",\"namespace_id\":{}",
+                    json_string(&s(b, "id"))
+                ),
             ));
         }
         for b in each("d1_databases") {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"d1\",\"id\":{}}}",
-                json_string(&s(b, "binding")),
-                json_string(&s(b, "database_id"))
+            bindings.push((
+                s(b, "binding"),
+                format!(
+                    "\"type\":\"d1\",\"id\":{}",
+                    json_string(&s(b, "database_id"))
+                ),
             ));
         }
         for b in each("r2_buckets") {
@@ -1131,18 +1230,17 @@ impl Resolved {
                 Some(j) => format!(",\"jurisdiction\":{}", json_string(j)),
                 None => String::new(),
             };
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"r2_bucket\",\"bucket_name\":{}{jurisdiction}}}",
-                json_string(&s(b, "binding")),
-                json_string(&s(b, "bucket_name"))
+            bindings.push((
+                s(b, "binding"),
+                format!(
+                    "\"type\":\"r2_bucket\",\"bucket_name\":{}{jurisdiction}",
+                    json_string(&s(b, "bucket_name"))
+                ),
             ));
         }
         // Email sending: the binding's name, and the restrictions that are set (the keys are those of `[[send_email]]`)
         for b in each("send_email") {
-            let mut fields = format!(
-                "{{\"name\":{},\"type\":\"send_email\"",
-                json_string(&s(b, "name"))
-            );
+            let mut fields = "\"type\":\"send_email\"".to_string();
             for key in [
                 "destination_address",
                 "allowed_destination_addresses",
@@ -1152,8 +1250,7 @@ impl Resolved {
                     fields.push_str(&format!(",\"{key}\":{}", to_json(v)));
                 }
             }
-            fields.push('}');
-            bindings.push(fields);
+            bindings.push((s(b, "name"), fields));
         }
         // Rate Limiting: the namespace as text, and `simple` (limit and period) as written
         for b in each("ratelimits") {
@@ -1161,61 +1258,60 @@ impl Resolved {
                 .get("simple")
                 .map(to_json)
                 .unwrap_or_else(|| "{}".to_string());
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"ratelimit\",\"namespace_id\":{},\"simple\":{simple}}}",
-                json_string(&s(b, "name")),
-                json_string(&s(b, "namespace_id"))
+            bindings.push((
+                s(b, "name"),
+                format!(
+                    "\"type\":\"ratelimit\",\"namespace_id\":{},\"simple\":{simple}",
+                    json_string(&s(b, "namespace_id"))
+                ),
             ));
         }
         // A queue to send to: the queue by its name
         for (binding, queue) in self.queue_producers() {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"queue\",\"queue_name\":{}}}",
-                json_string(&binding),
-                json_string(&queue)
+            bindings.push((
+                binding.to_string(),
+                format!("\"type\":\"queue\",\"queue_name\":{}", json_string(&queue)),
             ));
         }
         // A Durable Object class of this Worker: the class by its name. The classes themselves are in `exports`
         for (binding, class) in self.durable_object_bindings() {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"durable_object_namespace\",\"class_name\":{}}}",
-                json_string(&binding),
-                json_string(&class)
+            bindings.push((
+                binding.to_string(),
+                format!(
+                    "\"type\":\"durable_object_namespace\",\"class_name\":{}",
+                    json_string(&class)
+                ),
             ));
         }
         // Workers AI: the binding's name and nothing else. There is nothing to create beforehand
         if let Some(name) = self.ai_binding() {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"ai\"}}",
-                json_string(&name)
-            ));
+            bindings.push((name.to_string(), "\"type\":\"ai\"".to_string()));
         }
         // Cloudflare Images: the same shape
         if let Some(name) = self.images_binding() {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"images\"}}",
-                json_string(&name)
-            ));
+            bindings.push((name.to_string(), "\"type\":\"images\"".to_string()));
         }
         // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.172.1)
         if let Some(name) =
             lookup(&self.table, &["version_metadata", "binding"]).and_then(|v| v.as_str())
         {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"version_metadata\"}}",
-                json_string(name)
+            bindings.push((
+                name.to_string(),
+                "\"type\":\"version_metadata\"".to_string(),
             ));
         }
         // [assets] binding (how the Worker reads the public files). Only when uploading
         if let (Some(_), Some(name)) = (
-            assets,
+            assets.then_some(()),
             lookup(&self.table, &["assets", "binding"]).and_then(|v| v.as_str()),
         ) {
-            bindings.push(format!(
-                "{{\"name\":{},\"type\":\"assets\"}}",
-                json_string(name)
-            ));
+            bindings.push((name.to_string(), "\"type\":\"assets\"".to_string()));
         }
+        bindings
+    }
+
+    /// The fields of an upload that a deploy and a Preview have in common: the main module, and how it runs.
+    fn upload_fields(&self, main_module: &str) -> Vec<String> {
         let mut fields = vec![format!("\"main_module\":{}", json_string(main_module))];
         if let Some(date) = self
             .table
@@ -1224,41 +1320,16 @@ impl Resolved {
         {
             fields.push(format!("\"compatibility_date\":{}", json_string(date)));
         }
-        // observability: put the [observability] table in as is (same as createWorkerUploadForm in Wrangler 4.172.1; since 2026-11-22.
-        // Previously it was "not applied, with a warning", so the deployed Worker's logging settings differed from wrangler.toml)
         for (key, name) in [
             ("compatibility_flags", "compatibility_flags"),
             ("cache", "cache_options"),
             ("exports", "exports"),
-            ("observability", "observability"),
         ] {
             if let Some(v) = self.table.get(key) {
                 fields.push(format!("\"{name}\":{}", to_json(v)));
             }
         }
-        fields.push(format!("\"bindings\":[{}]", bindings.join(",")));
-        fields.push("\"keep_bindings\":[\"secret_text\",\"secret_key\"]".to_string());
-        // Public files (same shape as createWorkerUploadForm in Wrangler 4.172.1): assets.jwt is the upload completion token,
-        // assets.config is the [assets] settings plus the contents of _redirects and _headers in the public directory (omitted when absent)
-        if let Some(a) = assets {
-            let mut config = Vec::new();
-            for key in ["html_handling", "not_found_handling", "base_path"] {
-                if let Some(v) = lookup(&self.table, &["assets", key]).and_then(|v| v.as_str()) {
-                    config.push(format!("{}:{}", json_string(key), json_string(v)));
-                }
-            }
-            for (key, text) in [("_redirects", &a.redirects), ("_headers", &a.headers)] {
-                if let Some(t) = text {
-                    config.push(format!("{}:{}", json_string(key), json_string(t)));
-                }
-            }
-            fields.push(format!(
-                "\"assets\":{{\"jwt\":{},\"config\":{{{}}}}}",
-                json_string(&a.jwt),
-                config.join(",")
-            ));
-        }
-        format!("{{{}}}", fields.join(","))
+        fields
     }
 }
 

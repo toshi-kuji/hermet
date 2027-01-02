@@ -48,6 +48,8 @@ pub(crate) struct Paths {
     pub(crate) pages: Vec<String>,
     /// Everything else, with the method (`GET:/api/users`)
     pub(crate) endpoints: Vec<String>,
+    /// Whether any of them lets in only whom a Cloudflare Access application does (`cloudflare_access`)
+    pub(crate) access: bool,
 }
 
 /// What the check found.
@@ -366,7 +368,13 @@ fn ask(port: u16, timeout: Duration) -> Result<Answer, Asked> {
             };
             let paths = list(hermet_syntax::MANIFEST_CHECK_PAGES_HEADER)
                 .zip(list(hermet_syntax::MANIFEST_CHECK_ENDPOINTS_HEADER))
-                .map(|(pages, endpoints)| Paths { pages, endpoints });
+                .map(|(pages, endpoints)| Paths {
+                    pages,
+                    endpoints,
+                    access: r
+                        .headers()
+                        .contains_key(hermet_syntax::MANIFEST_CHECK_ACCESS_HEADER),
+                });
             r.text().map(|body| (status, body, sessions, paths))
         }) {
             Ok(answer) => return Ok(answer),

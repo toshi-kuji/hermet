@@ -202,8 +202,8 @@ Locally, `hermet dev` applies the same files to local storage when it starts, an
 Storage for Previews
 Preview用のストレージ
 
-Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) run a branch's code under production's Worker name, at an address of their own. In `cloudflare.rs`, give them a database of their own with `.preview(preview)`. Hermet has no command that makes a Preview yet. For now, you can check this configuration and prepare the database.
-Cloudflareの[Worker Previews](https://developers.cloudflare.com/workers/previews/)（英語）は、ブランチのコードを、本番と同じWorker名のまま、別のURLで動かす機能です。Preview用のデータベースは、`cloudflare.rs`に`.preview(preview)`で設定します。Previewを作るコマンドは、Hermetにはまだありません。今できるのは、この設定の確認と、データベースの準備です。
+Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) run a branch's code under production's Worker name, at an address of their own. In `cloudflare.rs`, give them a database of their own with `.preview(preview)`. [`hermet preview`](#preview-a-branch) makes the Preview. It applies no migration, so prepare the database first.
+Cloudflareの[Worker Previews](https://developers.cloudflare.com/workers/previews/)（英語）は、ブランチのコードを、本番と同じWorker名のまま、別のURLで動かす機能です。Preview用のデータベースは、`cloudflare.rs`に`.preview(preview)`で設定します。Previewは[`hermet preview`](#preview-a-branch)で作ります。このコマンドはマイグレーションを適用しないので、先にデータベースを準備しておきます。
 
 Give Previews their own version of everything production has of these, under the same names: D1, KV, R2, queues to send to, Rate Limiting, email, and the values of `bindings::text` and `bindings::json`. A site that uses none of them needs no `.preview(preview)`. The rest is taken from the `default` mode.
 本番で次のものを使っている場合は、同じバインディング名で、Preview用のものをすべて設定します。D1、KV、R2、送信先のキュー、Rate Limiting、メール送信、`bindings::text`と`bindings::json`の値です。どれも使っていないサイトでは、`.preview(preview)`は要りません。ほかの設定は、`default`モードから引き継ぎます。
@@ -216,6 +216,57 @@ With `--preview`, `hermet d1 migrate` also reads which D1 databases the deployed
 
 An email that a Preview sends is really sent. Limit where it can go with `.allowed_destination_addresses([...])`.
 Previewから送ったメールは、実際に届きます。`.allowed_destination_addresses([...])`で、送り先を限定してください。
+
+Preview a branch
+ブランチをPreviewで確認する
+
+`hermet preview` builds the branch you are on and puts it at an address of its own on Cloudflare. What production serves does not change.
+`hermet preview`は、いまのブランチをビルドして、Cloudflareの専用のURLで見られるようにします。本番の表示は変わりません。
+
+The name is the Git branch. To choose another one, add `--name`. Two addresses are printed: one always shows the latest version, and the other stays with this version.
+Previewの名前は、Gitのブランチ名です。別の名前にするには、`--name`を付けます。URLは2つ表示されます。1つは常に最新の内容になり、もう1つは今回の内容のまま変わりません。
+
+A static site needs no setting for storage. A site with a database or other storage needs [storage for Previews](#storage-for-previews).
+静的サイトでは、ストレージの設定は要りません。データベースなどのストレージを使うサイトでは、[Preview用のストレージ](#storage-for-previews)を設定します。
+
+Previews answer on [a domain for Previews](#a-domain-for-previews), or on `workers.dev` with `.preview_urls(true)`. `hermet preview` does not change these settings. If Previews have no address, it stops and says what to write. `.preview_urls(true)` also opens the preview URLs of versions of production, which use the data of production. Before the first `hermet deploy`, only `workers.dev` works.
+Previewは、[Preview専用のドメイン](#a-domain-for-previews)か、`.preview_urls(true)`を付けた`workers.dev`で表示します。`hermet preview`は、この設定を変えません。Previewを表示できるURLがなければ、書くべき設定を示して止まります。`.preview_urls(true)`を付けると、本番の各バージョンのプレビューURLも有効になります。そちらは本番のデータを使います。最初の`hermet deploy`の前は、`workers.dev`だけが使えます。
+
+Secrets of production are not used. Set those a Preview needs with `hermet secret put API_TOKEN --preview`. Every Preview made after that starts with it. For one Preview that exists, add `--name fix-login`. The value is read from standard input, and production’s secrets do not change.
+本番のシークレットは、Previewでは使いません。Previewに必要なシークレットは、`hermet secret put API_TOKEN --preview`で設定します。設定したあとに作るPreviewには、すべてこの値が入ります。すでにあるPreviewに設定するには、`--name fix-login`のように名前を付けます。値は標準入力から読みます。本番のシークレットは変わりません。
+
+A secret set without `--name` can be read by the code of every branch you make a Preview of later. Use a value made for testing. Do not make Previews of code you do not trust, such as a pull request from a fork, while such a secret is set.
+`--name`を付けずに設定したシークレットは、そのあとPreviewを作るすべてのブランチのコードから読めます。テスト用の値を使ってください。このようなシークレットを設定している間は、フォークからのプルリクエストなど、信頼できないコードのPreviewを作らないでください。
+
+Anyone who knows the address can open it. To limit who can, protect the host with Cloudflare Access. Parts with `cloudflare_access` answer 403 until the Access application covers the host of the Preview too. Search engines are told not to index a Preview (`X-Robots-Tag: noindex`).
+URLを知っている人は、だれでも開けます。見られる人を限るには、そのホストをCloudflare Accessで保護します。`cloudflare_access`を付けた部分は、Accessのアプリケーションの対象にPreviewのホストも加えるまで、403を返します。検索エンジンには、Previewを登録しないように伝えます（`X-Robots-Tag: noindex`）。
+
+Before anything is sent, Hermet compares D1, KV, R2, queues and Rate Limiting with what production uses now. If a Preview would share any of them, it stops.
+データを送る前に、D1、KV、R2、キュー、Rate Limitingを、本番がいま使っているものと比べます。Previewと本番で同じものを使う設定なら、そこで止まります。
+
+Hermet does not stop these: emails are really sent, writes to APIs elsewhere really happen, and Workers AI and Cloudflare Images can be billed. `hermet dev` calls no model and resizes no image, so it costs nothing for these.
+次のものは、Previewからでも実際に動きます。メールは届き、外部のAPIへの書き込みも行われます。Workers AIとCloudflare Imagesは、料金がかかることがあります。`hermet dev`では、AIモデルの呼び出しも画像のリサイズもしないので、この2つの料金はかかりません。
+
+Each Preview has a session key of its own, and updates keep it, so a login goes on. Cron triggers and queue consumers do not run in a Preview.
+セッションキーは、Previewごとに別のものを使います。更新しても変わらないので、ログインは続きます。Cronトリガーとキューのコンシューマーは、Previewでは動きません。
+
+Find what uses CPU time in a Preview
+PreviewでCPU時間を使っている処理を調べる
+
+Cloudflare can record which functions of a Preview use CPU time, in the dashboard or with its CLI, `cf`. Follow the steps in [Profile a Preview](https://developers.cloudflare.com/workers/previews/test-and-debug/#profile-a-preview).
+Cloudflareでは、Previewのどの関数がCPU時間を使っているかを、ダッシュボードかCLI（`cf`）で記録できます。手順は{en:[Profile a Preview](https://developers.cloudflare.com/workers/previews/test-and-debug/#profile-a-preview)}（英語）にあります。
+
+Send requests to the Preview before and during the capture. On a cache hit, the shared part of the page is not rendered. Use requests that run the work you want to measure.
+記録する前から記録が終わるまで、Previewにリクエストを送り続けます。キャッシュにヒットすると、共有部分の描画は省略されます。調べたい処理が実際に実行されるリクエストを送ってください。
+
+Right after `hermet preview`, a capture can fail with “No recent executions were found for this Worker”. Keep sending requests and try again after a minute or two.
+`hermet preview`の直後は、「{en:No recent executions were found for this Worker}」と出て、記録できないことがあります。リクエストを送り続けて、1〜2分後にもう一度試してください。
+
+Look for the route that uses the most CPU time first. In a release build, optimization can inline functions, and the profile may then not show their names. For light work, the name of the route may be missing too.
+まず、CPU時間を多く使っているルートを探します。リリースビルドでは、最適化によって関数がインライン化され、プロファイルに関数名が表示されないことがあります。処理が軽い場合は、ルート名も表示されないことがあります。
+
+In our check, heap profiles did not show the memory that Rust allocated.
+今回の検証では、ヒーププロファイルからRust側のメモリ割り当てを確認できませんでした。
 
 Separate build and deploy in CI
 CIでビルドとデプロイを分ける
@@ -310,8 +361,8 @@ Write the host name alone: no `https://`, no path and no `*`. To put a Worker on
 A domain for Previews
 Preview専用のドメイン
 
-Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) can answer on a domain of your own. Name a host for them with `.preview_domain("preview.example.com")`. A Preview named `fix-login` is then at `fix-login.preview.example.com`. The host itself does not answer, and production does not use it, unless it serves production already (see below). Hermet has no command that makes a Preview yet.
-Cloudflareの[Worker Previews](https://developers.cloudflare.com/workers/previews/)（英語）は、自分のドメインでも表示できます。そのためのホスト名を、`.preview_domain("preview.example.com")`で決めます。`fix-login`という名前のPreviewは、`fix-login.preview.example.com`になります。このホスト自体は応答せず、本番でも使いません（すでに本番にも使っているドメインは、下の説明のとおり、例外です）。Previewを作るコマンドは、Hermetにはまだありません。
+Cloudflare's [Worker Previews](https://developers.cloudflare.com/workers/previews/) can answer on a domain of your own. Name a host for them with `.preview_domain("preview.example.com")`. A Preview named `fix-login` is then at `fix-login.preview.example.com`. The host itself does not answer, and production does not use it, unless it serves production already (see below). [`hermet preview`](#preview-a-branch) makes the Previews. Cloudflare takes a domain for Previews only after the first `hermet deploy`.
+Cloudflareの[Worker Previews](https://developers.cloudflare.com/workers/previews/)（英語）は、自分のドメインでも表示できます。そのためのホスト名を、`.preview_domain("preview.example.com")`で決めます。`fix-login`という名前のPreviewは、`fix-login.preview.example.com`になります。このホスト自体は応答せず、本番でも使いません（すでに本番にも使っているドメインは、下の説明のとおり、例外です）。Previewは[`hermet preview`](#preview-a-branch)で作ります。Preview専用のドメインは、最初の`hermet deploy`が済むまで、Cloudflareに登録できません。
 
 `.domains` is about production, and `.preview_domain` is about Previews. If you write only one of them, a deploy leaves the domains of the other kind as they are. The same name in both is an error.
 `.domains`は本番用、`.preview_domain`はPreview用の設定です。片方だけを書いた場合、もう片方のドメインは、デプロイしてもそのまま残ります。同じ名前を両方に書くとエラーになります。
@@ -489,6 +540,15 @@ It does not turn Web Analytics on or off. You do that in the Cloudflare dashboar
 
 # applies the SQL files not applied yet
 # まだ適用していないSQLファイルを適用する
+
+# makes the Preview of this branch, or updates it, and prints its addresses
+# このブランチのPreviewを作る。すでにあれば更新する。URLも表示する
+
+# lists the Previews
+# Previewの一覧を表示する
+
+# removes one Preview; its storage stays
+# Previewを1つ削除する。ストレージは残る
 
 # 1. Build job (no token; sends nothing to Cloudflare)
 # 1. ビルドのジョブ（トークンなし。Cloudflareには何も送らない）

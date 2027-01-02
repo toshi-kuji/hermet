@@ -72,6 +72,48 @@ pub const GROUPS: &[Group] = &[
                 },
             },
             Question {
+                id: "rust",
+                en: Text {
+                    question: "Why Rust?",
+                    answer: &[
+                        P("Hermet is built specifically for Cloudflare Workers. Rust is one of the languages Cloudflare officially supports for Workers, and Cloudflare maintains its own Rust SDK, workers-rs. This was a major reason we chose Rust."),
+                        P("Rust's type system also fits Hermet's design well. For example, trying to access a visitor's session from a shared page's `load` or referring to a nonexistent field in an HTML template results in a compile-time error."),
+                        P("One trade-off is the time it takes to learn Rust if you're new to it."),
+                    ],
+                    more: "",
+                },
+                ja: Text {
+                    question: "なぜRustなのですか？",
+                    answer: &[
+                        P("HermetはCloudflare Workers専用のフレームワークです。RustはCloudflareがWorkersで公式にサポートする言語の1つで、Rust SDKのworkers-rsもCloudflare自身が開発しています。これがRustを選んだ大きな理由です。"),
+                        P("Rustの型システムは、Hermetの設計にもよく合っています。たとえば、共有ページの`load`から訪問者のセッションを読み取ろうとしたり、HTMLテンプレートから存在しないフィールドを参照したりすると、コンパイルエラーになります。"),
+                        P("一方で、Rustに馴染みのない開発者には、学習コストがかかります。"),
+                    ],
+                    more: "",
+                },
+            },
+            Question {
+                id: "rust-v8",
+                en: Text {
+                    question: "Can Rust still be fast if Cloudflare Workers runs on V8?",
+                    answer: &[
+                        P("Yes. V8 supports both JavaScript and WebAssembly. Rust compiles to WebAssembly, which V8 then compiles to machine code. Computationally intensive tasks can benefit from Rust's performance."),
+                        P("However, Rust is not always faster than JavaScript. Passing data between JavaScript and WebAssembly when calling Workers APIs adds some overhead. Rust also cannot reduce the time spent waiting for a database or a network response."),
+                        P("Many of Rust's benefits also come at compile time. For example, passing an unchecked string to `href` in a Hermet template is a compile-time error."),
+                    ],
+                    more: "",
+                },
+                ja: Text {
+                    question: "WorkersはV8で動くのに、Rustの速さを活かせるのですか？",
+                    answer: &[
+                        P("はい。V8はJavaScriptとWebAssemblyの両方を実行できます。RustのコードはWebAssemblyにコンパイルされ、V8がさらにマシンコードにコンパイルします。計算量の多い処理では、Rustの性能を活かせる場合があります。"),
+                        P("ただし、JavaScriptより速くなるとは限りません。WorkersのAPIを呼び出す際には、JavaScriptとWebAssemblyの間でデータを受け渡すコストもかかります。また、データベースやネットワークの応答を待つ時間は、Rustを使っても短くなりません。"),
+                        P("Rustの利点の多くは、WebAssemblyになる前にも得られます。たとえば、Hermetのテンプレートの`href`にURLとして検証されていない文字列を渡すと、コンパイルエラーになります。"),
+                    ],
+                    more: "",
+                },
+            },
+            Question {
                 id: "javascript",
                 en: Text {
                     question: "Does Hermet replace JavaScript?",

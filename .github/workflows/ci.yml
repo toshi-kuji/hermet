@@ -863,6 +863,20 @@ jobs:
           for marker in HERMET_PRERENDER_WORKER_FRAME: HERMET_PRERENDER_WORKER_ON_REQUEST; do
             grep -q -a "$marker" build/index_bg.wasm || { echo "$marker is not in build/index_bg.wasm: the Worker lost the layout or the page it renders on request" >&2; exit 1; }
           done
+      # A site's Worker has the code of forms, APIs, sessions and limits only when its manifest has them (Issue #773). This
+      # sample has none of them. Each text is of a log line of that code, and is looked for in the source first: a line
+      # written anew would make the check look for nothing
+      - name: The Worker of examples/prerender-worker has no code for forms, APIs, sessions and limits
+        working-directory: examples/prerender-worker
+        run: |
+          for text in "cross-origin POST " "the page shown for input that was not accepted" "form redirect to" \
+              "cross-origin GET " "is not on the public text allowlist" "public file " \
+              "treating a session with undeclared member type" "the declared limit cannot be applied"; do
+            grep -q "$text" ../../crates/hermet/src/runtime.rs || { echo "\"$text\" is not in runtime.rs: give this check another line of that code" >&2; exit 1; }
+            if grep -q -a "$text" build/index_bg.wasm; then
+              echo "\"$text\" is in build/index_bg.wasm: the Worker carries code for what its manifest does not have" >&2; exit 1
+            fi
+          done
       # hermet dev serves a copy of the public files of the build it started with: a generated page still answers after
       # its file is gone from .hermet/public, as it is while the next build runs. One test of deploy_rust.rs, by name
       # (the others of that file are not run here)
@@ -883,6 +897,11 @@ jobs:
           # 2026-11-23. Before, each copy was built from scratch and this step took about 6 min. Locally, about 2 min with this setting)
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked -p hermet-build --test generate -- --nocapture
+      # Hermet compiles the site before worker-build does: with the command worker-build runs, or the site is compiled twice
+      - name: Cargo is started as worker-build starts it (crates/hermet-build/tests/worker_build_cargo.rs)
+        env:
+          HERMET_GENERATE_TEST: "1"
+        run: cargo test --locked -p hermet-build --test worker_build_cargo -- --nocapture
       - name: Types of the GET entry points (their contexts cannot call sessions() or purge())
         run: node scripts/check-get-deps.mjs
       # hermet dev's R2 stand-in (crates/hermet-cli/src/dev/r2.js) against what Wrangler 4.177.0's local R2 gave for the same
@@ -1002,3 +1021,9 @@ jobs:
         # Fresh sites and locked samples can require different wasm-bindgen CLIs.
         # worker-build evicts other versions on download, so run these tests one at a time.
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --nocapture --test-threads=1
+      # A Worker Preview of the login sample: made, updated, refused and deleted. What is sent and in which order, and that
+      # no request changes production
+      - name: Run hermet preview against the mock API (crates/hermet-cli/tests/preview.rs; nothing is sent to a real account)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test preview -- --nocapture

@@ -946,27 +946,7 @@ pub fn postprocess_rendered_html_with_lazy<'a>(
     Ok(PostprocessedHtml { html, styles_mask })
 }
 
-/// Finds the first `</{lower_name}` (ASCII case-insensitive) at or after `from` where the name ends (`name_ends`).
-fn find_end_tag_ci(b: &[u8], lower_name: &[u8], mut i: usize) -> Option<usize> {
-    let pat_len = 2 + lower_name.len();
-    while i + pat_len <= b.len() {
-        let rel = b[i..].iter().position(|&c| c == b'<')?;
-        let pos = i + rel;
-        if pos + pat_len > b.len() {
-            return None;
-        }
-        if b[pos + 1] == b'/'
-            && b[pos + 2..pos + pat_len].eq_ignore_ascii_case(lower_name)
-            && name_ends(b.get(pos + pat_len))
-        {
-            return Some(pos);
-        }
-        i = pos + 1;
-    }
-    None
-}
-
-/// Same as [`find_end_tag_ci`], also matching at EOF (matching `prerender::scan`'s `RAW_TEXT` close check).
+/// Same as [`html::find_end_tag_ci`], also matching at EOF (matching `prerender::scan`'s `RAW_TEXT` close check).
 fn find_end_tag_ci_or_eof(b: &[u8], lower_name: &[u8], mut i: usize) -> Option<usize> {
     let pat_len = 2 + lower_name.len();
     while i + pat_len <= b.len() {
@@ -1282,7 +1262,7 @@ enum HtmlEvent<'a> {
 /// Shared zero-copy HTML tag scanner backing [`mask_html`], [`postprocess_rendered_html`], and script-module pruning.
 ///
 /// Walks `html` once in a forward pass, skipping HTML comments (`<!-- ... -->`), quoted and unquoted attribute values
-/// (treating a leading `=` as part of the attribute name), and `<script>`/`<style>` bodies (via [`find_end_tag_ci`]).
+/// (treating a leading `=` as part of the attribute name), and `<script>`/`<style>` bodies (via [`html::find_end_tag_ci`]).
 /// Start tags inside `<template>` are visited normally; callers that ignore `<template>` track nesting depth via
 /// `StartTagEnd` and `EndTag`.
 fn scan_html<'a>(html: &'a str, on_event: impl FnMut(HtmlEvent<'a>) -> std::ops::ControlFlow<()>) {
@@ -1409,7 +1389,7 @@ fn scan_html_inner<'a>(
             j = next_j;
         }
         if tag_name.eq_ignore_ascii_case("script") {
-            let end = find_end_tag_ci(b, b"script", j).unwrap_or(n);
+            let end = html::find_end_tag_ci(b, b"script", j).unwrap_or(n);
             if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
                 return;
             }
@@ -1417,7 +1397,7 @@ fn scan_html_inner<'a>(
             continue;
         }
         if tag_name.eq_ignore_ascii_case("style") {
-            let end = find_end_tag_ci(b, b"style", j).unwrap_or(n);
+            let end = html::find_end_tag_ci(b, b"style", j).unwrap_or(n);
             if on_event(HtmlEvent::RawText { start: j, end }).is_break() {
                 return;
             }
@@ -4249,21 +4229,38 @@ pub const PRERENDER_IMAGES_ENV: &str = "HERMET_PRERENDER_IMAGES";
 /// the entry point when it was named `Renderer` (Issue #318): a Worker that answers it has no `SharedRenderer` to ask.
 pub const MANIFEST_CHECK_VERSION: u8 = 2;
 
-/// SHA-256. Used only at build time (not included in the Wasm).
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+/// Streaming SHA-256 (FIPS 180-4) using a fixed 64-byte internal block buffer and zero heap allocations.
+#[derive(Clone)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
     }
-    msg.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for chunk in msg.chunks(64) {
+}
+
+impl Sha256 {
+    /// Creates a new SHA-256 hasher initialized with the FIPS 180-4 initial hash value.
+    pub fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (i, word) in chunk.chunks(4).enumerate() {
+        for (i, word) in block.chunks_exact(4).enumerate() {
             w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for i in 16..64 {
@@ -4274,7 +4271,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let mut v = h;
+        let mut v = *state;
         for i in 0..64 {
             let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
             let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
@@ -4298,14 +4295,61 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
             ];
         }
         for i in 0..8 {
-            h[i] = h[i].wrapping_add(v[i]);
+            state[i] = state[i].wrapping_add(v[i]);
         }
     }
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+
+    /// Feeds `data` into the hasher without allocating.
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = data.len().min(64 - self.buf_len);
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                Self::compress(&mut self.state, &self.buf);
+                self.buf_len = 0;
+            }
+        }
+        let chunks = data.chunks_exact(64);
+        let remainder = chunks.remainder();
+        for chunk in chunks {
+            let block: &[u8; 64] = chunk.try_into().expect("chunks_exact(64) yields 64 bytes");
+            Self::compress(&mut self.state, block);
+        }
+        if !remainder.is_empty() {
+            self.buf[..remainder.len()].copy_from_slice(remainder);
+            self.buf_len = remainder.len();
+        }
     }
-    out
+
+    /// Finishes the hash and returns the 32-byte SHA-256 digest.
+    pub fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            Self::compress(&mut self.state, &self.buf);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        Self::compress(&mut self.state, &self.buf);
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+/// SHA-256 (FIPS 180-4) computed in-place with zero heap allocations.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize()
 }
 
 pub fn base64(data: &[u8]) -> String {
@@ -4357,19 +4401,34 @@ pub fn base64url(data: &[u8]) -> String {
 
 /// HMAC-SHA256 (RFC 2104). The Gate makes and checks the MAC of a session cookie with it.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    hmac_sha256_parts(key, &[data])
+}
+
+/// [`hmac_sha256`] of `parts` one after another, without a copy that holds them together.
+pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
         block[..32].copy_from_slice(&sha256(key));
     } else {
         block[..key.len()].copy_from_slice(key);
     }
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend(block.iter().map(|b| b ^ 0x36));
-    inner.extend_from_slice(data);
-    let mut outer = Vec::with_capacity(64 + 32);
-    outer.extend(block.iter().map(|b| b ^ 0x5c));
-    outer.extend_from_slice(&sha256(&inner));
-    sha256(&outer)
+    let mut ipad = [0u8; 64];
+    let mut opad = [0u8; 64];
+    for i in 0..64 {
+        ipad[i] = block[i] ^ 0x36;
+        opad[i] = block[i] ^ 0x5c;
+    }
+    let mut inner = Sha256::new();
+    inner.update(&ipad);
+    for part in parts {
+        inner.update(part);
+    }
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(&opad);
+    outer.update(&inner_digest);
+    outer.finalize()
 }
 
 /// What the names of the secrets that hold a site's session keys begin with: `HERMET_SESSION_KEY_<number>`. A
@@ -8008,6 +8067,19 @@ mod tests {
             hex(&sha256(b"")),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+        // NIST FIPS 180-4 448-bit (56-byte) and 896-bit (112-byte) multi-block vectors
+        assert_eq!(
+            hex(&sha256(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        assert_eq!(
+            hex(&sha256(
+                b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+            )),
+            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
+        );
         let long = vec![b'a'; 1000];
         assert_eq!(
             hex(&sha256(&long)),
@@ -8019,6 +8091,68 @@ mod tests {
         );
         assert_eq!(base64(b"a"), "YQ==");
         assert_eq!(base64(b"ab"), "YWI=");
+    }
+
+    #[test]
+    fn sha256_streaming_boundaries_and_chunk_splits() {
+        // Known digests for repeated 'a' at every SHA-256 block-padding boundary
+        let expected = [
+            (
+                0usize,
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                55,
+                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+            ),
+            (
+                56,
+                "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+            ),
+            (
+                63,
+                "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+            ),
+            (
+                64,
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
+                65,
+                "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0",
+            ),
+            (
+                119,
+                "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+            ),
+            (
+                120,
+                "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c",
+            ),
+            (
+                128,
+                "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e",
+            ),
+        ];
+        for (len, want) in expected {
+            let input = vec![b'a'; len];
+            let one_shot = sha256(&input);
+            assert_eq!(hex(&one_shot), want, "one-shot mismatch for len={len}");
+            for chunk_size in [1usize, 2, 3, 7, 13, 31, 55, 56, 63, 64, 65, 128] {
+                let mut hasher = Sha256::new();
+                // Also test empty updates interleaved with data chunks
+                hasher.update(b"");
+                for chunk in input.chunks(chunk_size) {
+                    hasher.update(chunk);
+                    hasher.update(b"");
+                }
+                assert_eq!(
+                    hasher.finalize(),
+                    one_shot,
+                    "streaming mismatch for len={len}, chunk_size={chunk_size}"
+                );
+            }
+        }
     }
 
     fn legacy_postprocess(
